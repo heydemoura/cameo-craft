@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-cameo5a = { path = "/Users/heyde/Code/cameo5a-test" }
+cameo5a = { path = "../cameo5a" }
 craft = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02", features = ["ui-app", "theme-store", "dialogs"] }
 egui = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f", default-features = false, features = ["accesskit"] }
