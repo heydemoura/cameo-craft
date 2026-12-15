@@ -202,7 +202,9 @@ async fn connect() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
 
 impl App {
     fn log(&mut self, s: impl Into<String>) {
-        self.log.push(s.into());
+        let s = s.into();
+        append_log_file(&s);
+        self.log.push(s);
         if self.log.len() > 200 {
             self.log.remove(0);
         }
@@ -571,6 +573,20 @@ impl eframe::App for App {
         if self.cutting || self.conn == Conn::Connecting {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+    }
+}
+
+/// Mirror log lines to ~/Library/Logs/cameo5a.log (macOS) or the temp dir,
+/// so problems can be read without the window.
+fn append_log_file(line: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join("Library/Logs"))
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("cameo5a.log")) {
+        let _ = writeln!(f, "{secs} {line}");
     }
 }
 

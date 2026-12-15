@@ -28,7 +28,9 @@ sends stop.
 set depth/force/speed, Cut (with a confirm step) and a big Stop that cancels
 mid-job (ESC 09 ×2). Shows model, blade, live status and progress; Cut stays
 disabled until connected, Ready, AutoBlade in holder 1 and the design fits.
-`cameo5a-app design.svg --demo` runs without a machine.
+`cameo5a-app design.svg --demo` runs without a machine. Accessibility (AccessKit) is on, so
+VoiceOver and UI automation can see the controls. Log lines also go to
+`~/Library/Logs/cameo5a.log` (temp dir elsewhere).
 
 macOS: Bluetooth only works from an .app bundle (TCC denies bare Terminal processes).
 Run `macos/bundle.sh`: it builds `target/CAMEO 5 Alpha.app` (the desktop app) and
