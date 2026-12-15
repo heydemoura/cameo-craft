@@ -116,7 +116,7 @@ pub fn check_command(cmd: &str) -> Result<()> {
                 "TG" => ints(rest, 1).is_some_and(|v| in_range(v[0], 1, 2)),
                 "\\" | "Z" | "M" | "D" => ints(rest, 2)
                     .is_some_and(|v| v.iter().all(|&c| in_range(c, 0, MAX_COORD))),
-                "J" => ints(rest, 1).is_some_and(|v| in_range(v[0], 0, 2)),
+                "J" => ints(rest, 1).is_some_and(|v| in_range(v[0], 1, 2)),
                 "!" => ints(rest, 2).is_some_and(|v| in_range(v[0], 1, 30)),
                 "FX" => ints(rest, 2).is_some_and(|v| in_range(v[0], 1, 40)),
                 "TJ" => ints(rest, 1).is_some_and(|v| in_range(v[0], 1, 10)),

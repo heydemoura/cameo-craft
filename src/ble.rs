@@ -136,22 +136,29 @@ impl Cutter {
         Ok(Status::parse(&self.esc_query(Esc::Status).await?))
     }
 
-    /// Poll every 0.4 s until ready. Busy/paused wait; anything else fails.
+    /// Poll ESC 05 every 0.4 s until ready. Busy waits up to `max`; Paused
+    /// waits indefinitely (time paused doesn't count) — only ESC 05 goes out
+    /// while paused. Anything else fails.
     pub async fn wait_ready(&mut self, max: Duration) -> Result<()> {
-        let deadline = Instant::now() + max;
-        let mut said_paused = false;
+        let mut deadline = Instant::now() + max;
+        let mut paused = false;
         loop {
-            match self.status().await? {
+            let s = self.status().await?;
+            if paused && s != Status::Paused {
+                eprintln!("resumed");
+            }
+            match s {
                 Status::Ready => return Ok(()),
                 Status::Busy => {}
                 Status::Paused => {
-                    if !said_paused {
-                        eprintln!("machine paused — resume it on the machine");
-                        said_paused = true;
+                    if !paused {
+                        eprintln!("machine paused — resume on the machine, or Ctrl-C to stop");
                     }
+                    deadline += Duration::from_millis(400);
                 }
                 s => bail!("machine not ready: {s:?}"),
             }
+            paused = s == Status::Paused;
             if Instant::now() > deadline {
                 bail!("timed out waiting for ready");
             }

@@ -31,7 +31,9 @@ impl Mat {
     pub fn expected_u(self) -> Option<(i64, i64)> {
         match self {
             Mat::M12x12 => Some((6100, 6100)),
-            Mat::M12x24 => None, // not verified on the machine yet
+            // opencutter's inferred 12200,6100 — not verified on our machine yet,
+            // so it is only printed, never enforced.
+            Mat::M12x24 => None,
         }
     }
     /// Cut area in mm (width = carriage axis x, height = feed axis y).
@@ -60,6 +62,10 @@ pub struct Settings {
     /// AutoBlade depth 0..10
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=10))]
     pub depth: u8,
+    /// On closed shapes, start this many mm before the start point and end
+    /// this many mm past it so the cut closes cleanly (0 = off)
+    #[arg(long, default_value_t = 1.0)]
+    pub overlap: f64,
 }
 
 /// A polyline in mm: x to the right, y down, origin at the mat's top-left.
@@ -120,9 +126,50 @@ pub struct Job {
     pub body: Vec<String>,
 }
 
+/// Point `d` mm along `c` walking from index 0 (forward) — used to extend
+/// closed contours past their start.
+fn walk_forward(c: &[(f64, f64)], mut d: f64) -> Vec<(f64, f64)> {
+    let mut out = vec![];
+    for w in c.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+        if len >= d {
+            let t = if len > 0.0 { d / len } else { 0.0 };
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+            return out;
+        }
+        out.push(b);
+        d -= len;
+    }
+    out
+}
+
+/// Closed contour (first == last point): lead in `mm` along the closing
+/// segment and run `mm` past the start.
+pub fn with_overlap(c: &Contour, mm: f64) -> Contour {
+    let closed = c.len() >= 3 && {
+        let (a, b) = (c[0], c[c.len() - 1]);
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    };
+    if mm <= 0.0 || !closed {
+        return c.clone();
+    }
+    let rev: Vec<_> = c.iter().rev().copied().collect();
+    let lead_in = walk_forward(&rev, mm).last().copied().unwrap_or(c[0]);
+    let mut out = vec![lead_in];
+    // Lead-in point may sit past earlier vertices on tiny shapes; include
+    // those vertices so the blade still follows the outline.
+    let skipped: Vec<_> = walk_forward(&rev, mm);
+    out.extend(skipped.iter().rev().skip(1).copied());
+    out.extend(c.iter().copied());
+    out.extend(walk_forward(c, mm));
+    out
+}
+
 pub fn build(s: &Settings, cs: &[Contour]) -> Result<Job> {
     let mut body = setup(s);
-    body.extend(contours(s.mat, cs)?);
+    let cs: Vec<Contour> = cs.iter().map(|c| with_overlap(c, s.overlap)).collect();
+    body.extend(contours(s.mat, &cs)?);
     body.extend(trailer());
     Ok(Job { header: header(s.mat), body })
 }
@@ -132,7 +179,7 @@ mod tests {
     use super::*;
 
     fn defaults() -> Settings {
-        Settings { mat: Mat::M12x12, speed: 5, force: 10, accel: 3, offset: 18, depth: 1 }
+        Settings { mat: Mat::M12x12, speed: 5, force: 10, accel: 3, offset: 18, depth: 1, overlap: 0.0 }
     }
 
     #[test]
@@ -145,6 +192,17 @@ mod tests {
         // x right / y down → M<y>,<x>
         assert!(body.contains("M200,200\x03D200,1200\x03D1200,1200\x03D200,200\x03"));
         assert!(body.ends_with("\\0,0\x03M0,0\x03FN0\x03TB50,0\x03"));
+    }
+
+    #[test]
+    fn overlap_on_closed_square() {
+        let sq = vec![(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 60.0), (10.0, 10.0)];
+        let o = with_overlap(&sq, 1.0);
+        assert_eq!(o.first(), Some(&(10.0, 11.0)), "lead-in 1 mm back along the closing edge");
+        assert_eq!(o.last(), Some(&(11.0, 10.0)), "runs 1 mm past the start");
+        assert_eq!(&o[1..6], &sq[..]);
+        let open = vec![(0.0, 0.0), (5.0, 0.0)];
+        assert_eq!(with_overlap(&open, 1.0), open);
     }
 
     #[test]
