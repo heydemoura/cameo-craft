@@ -8,6 +8,7 @@ mod doc;
 mod machine;
 mod ops;
 mod text;
+mod trace;
 
 use cameo5a::job::{Mat as JobMat, Settings};
 use cameo5a::protocol::Status;
@@ -124,6 +125,7 @@ enum Conn {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
     OpenSvg,
+    TraceImage,
 }
 
 struct Studio {
@@ -157,6 +159,8 @@ struct Studio {
     auto_connect: bool,
     /// The installed font families, for the text font picker (filled on first use).
     font_entries: Vec<Entry<String>>,
+    /// Files named on the command line, opened on the first frame.
+    open_args: Vec<PathBuf>,
 }
 
 /// A cut the user is about to confirm.
@@ -203,6 +207,7 @@ impl Studio {
             dialogs: None,
             auto_connect: std::env::args().any(|a| a == "--connect"),
             font_entries: { text::warm_up(); vec![] },
+            open_args: std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from).collect(),
         }
     }
 
@@ -314,6 +319,34 @@ impl Studio {
             }
             Ok(_) => self.note = "That SVG has no paths to cut".into(),
             Err(e) => self.note = format!("Couldn't open the SVG: {e:#}"),
+        }
+    }
+
+    /// Traces a picture into a new shape, 100 mm on its longest side.
+    fn trace_image(&mut self, path: PathBuf) {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let picture = match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| trace::load(&b)) {
+            Ok(r) => r,
+            Err(e) => {
+                self.note = format!("Couldn't open {name}: {e:#}");
+                return;
+            }
+        };
+        let (pw, ph) = (picture.width as f64, picture.height as f64);
+        let spec = trace::TraceSpec::new(name.clone(), picture);
+        match trace::outline(&spec) {
+            Ok(cs) => {
+                let id = self.doc.next_id();
+                if let Some(mut s) = Shape::new(id, Kind::Trace(spec), cs) {
+                    // pixels → mm: the picture's longest side becomes 100 mm
+                    let k = 100.0 / pw.max(ph).max(1.0);
+                    (s.w, s.h) = (s.w * k, s.h * k);
+                    (s.x, s.y) = (10.0, 10.0);
+                    self.doc.add(s);
+                    self.note = format!("Traced {name}: adjust it in the Shape panel");
+                }
+            }
+            Err(e) => self.note = format!("Couldn't trace {name}: {e:#}"),
         }
     }
 
@@ -434,6 +467,28 @@ fn num(ui: &mut Ui, label: &str, value: f64) -> Option<f64> {
     (v != before).then_some(v).flatten()
 }
 
+/// The settings of a traced picture.
+fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &mut Shape) {
+    let mut t = spec.clone();
+    let mut threshold = t.threshold as f64;
+    SliderField::new("Threshold", Bind::bound(&mut threshold), 1.0..=254.0).step(1.0).show(ui);
+    t.threshold = threshold.round() as u8;
+    let mut noise = t.noise as f64;
+    SliderField::new("Ignore specks (px)", Bind::bound(&mut noise), 0.0..=500.0).step(5.0).show(ui);
+    t.noise = noise.round() as u32;
+    SliderField::new("Smoothness", Bind::bound(&mut t.smooth), 0.0..=100.0).step(5.0).show(ui);
+    Switch::new(Bind::bound(&mut t.invert)).label("Cut around the light parts").show(ui);
+    if t != *spec {
+        match trace::outline(&t) {
+            Ok(cs) => {
+                edited.rebase(cs);
+            }
+            Err(e) => s.note = format!("{e:#}"),
+        }
+        edited.kind = Kind::Trace(t);
+    }
+}
+
 /// The text of a text shape: what it says, the font, style and size.
 fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut Shape) {
     let mut t = spec.clone();
@@ -490,6 +545,9 @@ fn shape_panel(ui: &mut Ui, s: &mut Studio) {
         edited.cut = cut;
         if let Kind::Text(spec) = &sh.kind {
             text_fields(ui, s, spec, &mut edited);
+        }
+        if let Kind::Trace(spec) = &sh.kind {
+            trace_fields(ui, s, spec, &mut edited);
         }
         if edited != sh {
             s.doc.checkpoint();
@@ -687,6 +745,13 @@ fn options_bar(ui: &mut Ui, s: &mut Studio) {
             let ctx = ui.ctx().clone();
             s.dialogs(&ctx).ask(FileDialog::open().title("Open SVG").filter("SVG", &["svg"]), Ask::OpenSvg);
         }
+        if IconButton::new(icon("image")).label("Trace an image…").show(ui).clicked() {
+            let ctx = ui.ctx().clone();
+            s.dialogs(&ctx).ask(
+                FileDialog::open().title("Trace an image").filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+                Ask::TraceImage,
+            );
+        }
         ui.separator();
         if IconButton::new(icon("undo")).label("Undo").enabled(s.doc.can_undo()).show(ui).clicked() {
             s.doc.undo();
@@ -767,6 +832,15 @@ impl ShellApp for Studio {
     fn ui(&mut self, ui: &mut Ui) {
         self.events();
         let ctx = ui.ctx().clone();
+        if !self.open_args.is_empty() {
+            for p in std::mem::take(&mut self.open_args) {
+                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+                    self.open_svg(p);
+                } else {
+                    self.trace_image(p);
+                }
+            }
+        }
         if std::mem::take(&mut self.auto_connect) {
             self.conn = Conn::Connecting;
             self.link.get_or_insert_with(|| Link::spawn(ctx.clone())).send(Cmd::Connect);
@@ -800,7 +874,11 @@ impl ShellApp for Studio {
         // files dropped on the window open as designs
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
-            self.open_svg(p);
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+                self.open_svg(p);
+            } else {
+                self.trace_image(p);
+            }
         }
 
         AppShell::new(WindowKey::main())
@@ -819,10 +897,13 @@ impl ShellApp for Studio {
             d.show_pending(None::<&winit::window::Window>);
             let answers = d.take_answers();
             for (ask, answer) in answers {
-                if let (Ask::OpenSvg, Answer::Paths(paths)) = (ask, answer)
+                if let Answer::Paths(paths) = answer
                     && let Some(p) = paths.into_iter().next()
                 {
-                    self.open_svg(p);
+                    match ask {
+                        Ask::OpenSvg => self.open_svg(p),
+                        Ask::TraceImage => self.trace_image(p),
+                    }
                 }
             }
         }

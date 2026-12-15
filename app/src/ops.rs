@@ -22,9 +22,14 @@ fn to_path(cs: &[Contour]) -> PathData {
 }
 
 fn from_path(p: &PathData) -> Vec<Contour> {
+    flatten_path(p, TOL)
+}
+
+/// A path's subpaths as polylines, curves flattened to `tol`.
+pub(crate) fn flatten_path(p: &PathData, tol: f64) -> Vec<Contour> {
     let mut out: Vec<Contour> = vec![];
     let mut cur: Contour = vec![];
-    craft::geom::flatten(p.to_bezpath(), TOL, |el| match el {
+    craft::geom::flatten(p.to_bezpath(), tol, |el| match el {
         craft::geom::PathEl::MoveTo(q) => {
             if cur.len() >= 2 {
                 out.push(std::mem::take(&mut cur));

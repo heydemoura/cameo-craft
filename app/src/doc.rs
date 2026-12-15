@@ -23,6 +23,8 @@ pub enum Kind {
     Path(String),
     /// Text in an installed font; its outline is redone when it changes.
     Text(crate::text::TextSpec),
+    /// A traced picture; its outline is redone when a trace setting changes.
+    Trace(crate::trace::TraceSpec),
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Kind::Polygon(n) => format!("Polygon ({n} sides)"),
             Kind::Star(n) => format!("Star ({n} points)"),
             Kind::Imported(f) | Kind::Path(f) => f.clone(),
+            Kind::Trace(t) => format!("Trace of {}", t.name),
             Kind::Text(t) => {
                 let first = t.text.lines().next().unwrap_or("");
                 let short: String = first.chars().take(24).collect();
@@ -62,7 +65,7 @@ impl Kind {
             Kind::Line => vec![vec![(0.0, 0.0), (1.0, 1.0)]],
             Kind::Polygon(n) => vec![ring((*n).max(3), &|_| 1.0)],
             Kind::Star(n) => vec![ring((*n).max(3) * 2, &|i| if i % 2 == 0 { 1.0 } else { 0.45 })],
-            Kind::Imported(_) | Kind::Path(_) | Kind::Text(_) => vec![],
+            Kind::Imported(_) | Kind::Path(_) | Kind::Text(_) | Kind::Trace(_) => vec![],
         }
     }
 }
