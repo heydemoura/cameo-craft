@@ -11,6 +11,7 @@ cameo5a = { workspace = true, features = ["ble"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 craft = { workspace = true }
+harfrust = "0.13"
 egui = { workspace = true }
 eframe = { workspace = true }
 winit = { workspace = true }

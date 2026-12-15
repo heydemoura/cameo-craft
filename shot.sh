@@ -7,7 +7,7 @@ K="$HOME/.ssh/playbot_192_168_0_109"; H=heyde@192.168.0.109; B=/mnt/tank/build/c
 cat > /tmp/shot-inner.sh <<IN
 #!/bin/sh
 cd /w/cameo5a-gui
-CAMEO_DEBUG_KEYS=1 ./target/debug/cameo-craft > /w/app.log 2>&1 &
+CAMEO_DEBUG_KEYS=1 ./target/${BIN:-release}/cameo-craft > /w/app.log 2>&1 &
 sleep 8
 $1
 sleep 1

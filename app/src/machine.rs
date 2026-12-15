@@ -138,8 +138,28 @@ fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: C
                     match r {
                         Ok(s) => send(Event::Status(s)),
                         Err(e) => {
+                            // Idle only (a cut holds the worker), so it is safe to
+                            // reconnect: nothing is resumed, the user sends again.
                             if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
-                            send(Event::Disconnected(Some(format!("Lost the machine: {e:#}"))));
+                            send(Event::Connecting);
+                            send(Event::Note("The machine dropped the link: reconnecting…".into()));
+                            let mut again = None;
+                            for _ in 0..3 {
+                                tokio::time::sleep(Duration::from_secs(2)).await;
+                                if let Ok(ok) = connect().await {
+                                    again = Some(ok);
+                                    break;
+                                }
+                            }
+                            match again {
+                                Some((c, model, holders)) => {
+                                    send(Event::Connected { model, holders, cancel: c.cancel.clone() });
+                                    send(Event::Note("Reconnected after the link dropped".into()));
+                                    cutter = Some(c);
+                                    tick.reset_immediately();
+                                }
+                                None => send(Event::Disconnected(Some(format!("Lost the machine: {e:#}")))),
+                            }
                         }
                     }
                 }

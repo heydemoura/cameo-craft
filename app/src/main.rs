@@ -7,6 +7,7 @@ mod canvas;
 mod doc;
 mod machine;
 mod ops;
+mod text;
 
 use cameo5a::job::{Mat as JobMat, Settings};
 use cameo5a::protocol::Status;
@@ -27,7 +28,8 @@ use craft::ui::docking::{DockConfig, DockPanels, GroupAt, PanelSpec, PanelSpecs}
 use craft::ui::form::{Field, SliderField};
 use craft::ui::notices::Notice;
 use craft::ui::patterns::dock::DockArea;
-use craft::ui::pickers::Select;
+use craft::ui::pickers::{ComboBox, Select};
+use craft::ui::text::TextField;
 use craft::ui::contract::Entry;
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::contract::CommandSet as _;
@@ -153,6 +155,8 @@ struct Studio {
     dialogs: Option<Dialogs<Ask>>,
     /// `--connect`: connect to the cutter on the first frame
     auto_connect: bool,
+    /// The installed font families, for the text font picker (filled on first use).
+    font_entries: Vec<Entry<String>>,
 }
 
 /// A cut the user is about to confirm.
@@ -198,6 +202,7 @@ impl Studio {
             note: "Not connected".into(),
             dialogs: None,
             auto_connect: std::env::args().any(|a| a == "--connect"),
+            font_entries: { text::warm_up(); vec![] },
         }
     }
 
@@ -352,6 +357,12 @@ impl DockPanels<Panel> for Bodies<'_> {
         let s = &mut *self.0;
         let mat = Mat { area: s.mat_area(), dark: s.env.appearance(ui.ctx()).mode == craft::theme::Mode::Dark };
         s.view.show(ui, rect, &mut s.doc, &mat, &mut s.tool);
+        if let Some(e) = s.view.error.take() {
+            s.note = e;
+        }
+        if s.view.new_text.take().is_some() {
+            s.note = "Text placed: change it in the Shape panel".into();
+        }
         Some(rect.height())
     }
 }
@@ -423,6 +434,42 @@ fn num(ui: &mut Ui, label: &str, value: f64) -> Option<f64> {
     (v != before).then_some(v).flatten()
 }
 
+/// The text of a text shape: what it says, the font, style and size.
+fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut Shape) {
+    let mut t = spec.clone();
+    Field::new("Text").show(ui, |ui, _| {
+        TextField::new("Text", Bind::bound(&mut t.text)).show(ui);
+    });
+    if s.font_entries.is_empty() {
+        s.font_entries = text::families().iter().map(|f| Entry::new(f.clone(), f.clone())).collect();
+    }
+    let fonts = &s.font_entries;
+    Field::new("Font").show(ui, |ui, _| {
+        ComboBox::new("Font", Bind::bound(&mut t.family), fonts).show(ui);
+    });
+    let names = text::styles(&t.family);
+    if !names.contains(&t.style) {
+        t.style = text::regular_of(&names);
+    }
+    let styles: Vec<Entry<String>> = names.iter().map(|x| Entry::new(x.clone(), x.clone())).collect();
+    if styles.len() > 1 {
+        Field::new("Style").show(ui, |ui, _| {
+            Select::new("Style", Bind::bound(&mut t.style), &styles).show(ui);
+        });
+    }
+    if let Some(v) = num(ui, "Font size (mm)", t.size_mm) { t.size_mm = v.clamp(1.0, 500.0) }
+    if let Some(v) = num(ui, "Letter spacing (mm)", t.spacing_mm) { t.spacing_mm = v.clamp(-50.0, 100.0) }
+    if t != *spec {
+        match text::outline(&t) {
+            Ok(cs) => {
+                edited.rebase(cs);
+            }
+            Err(e) => s.note = format!("{e:#}"),
+        }
+        edited.kind = Kind::Text(t);
+    }
+}
+
 fn shape_panel(ui: &mut Ui, s: &mut Studio) {
     let n = s.doc.selected.len();
     if n == 0 {
@@ -441,6 +488,9 @@ fn shape_panel(ui: &mut Ui, s: &mut Studio) {
         let mut cut = sh.cut;
         Switch::new(Bind::bound(&mut cut)).label("Cut this shape").show(ui);
         edited.cut = cut;
+        if let Kind::Text(spec) = &sh.kind {
+            text_fields(ui, s, spec, &mut edited);
+        }
         if edited != sh {
             s.doc.checkpoint();
             if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {

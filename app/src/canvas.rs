@@ -16,10 +16,11 @@ pub enum Tool {
     Line,
     Polygon,
     Star,
+    Text,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 7] = [Tool::Select, Tool::Pan, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star];
+    pub const ALL: [Tool; 8] = [Tool::Select, Tool::Pan, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -30,6 +31,7 @@ impl Tool {
             Tool::Line => "Line",
             Tool::Polygon => "Polygon",
             Tool::Star => "Star",
+            Tool::Text => "Text",
         }
     }
 
@@ -42,6 +44,7 @@ impl Tool {
             Tool::Line => "slash",
             Tool::Polygon => "pentagon",
             Tool::Star => "star",
+            Tool::Text => "text",
         }
     }
 
@@ -52,7 +55,7 @@ impl Tool {
             Tool::Line => Kind::Line,
             Tool::Polygon => Kind::Polygon(sides),
             Tool::Star => Kind::Star(sides),
-            Tool::Select | Tool::Pan => return None,
+            Tool::Select | Tool::Pan | Tool::Text => return None,
         })
     }
 }
@@ -89,11 +92,15 @@ pub struct View {
     pub sides: u32,
     /// The last drag's marquee/new-shape box, drawn while dragging.
     rubber: Option<(Pt, Pt)>,
+    /// A text just placed, for the Shape panel to focus.
+    pub new_text: Option<u64>,
+    /// A problem to show in the status bar (e.g. no fonts).
+    pub error: Option<String>,
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { zoom: 2.0, pan: Vec2::new(40.0, 40.0), fitted: false, drag: Drag::None, pointer: None, show_grid: true, snap: 0.0, sides: 5, rubber: None }
+        View { zoom: 2.0, pan: Vec2::new(40.0, 40.0), fitted: false, drag: Drag::None, pointer: None, show_grid: true, snap: 0.0, sides: 5, rubber: None, new_text: None, error: None }
     }
 }
 
@@ -198,6 +205,7 @@ impl View {
         let to_s = |p: Pt| Pos2::new(origin.x + p.0 as f32 * z, origin.y + p.1 as f32 * z);
         let to_m = |p: Pos2| (((p.x - origin.x) / z) as f64, ((p.y - origin.y) / z) as f64);
         let mut changed = false;
+        let mut placed = false;
 
         // --- mat and grid
         painter.rect_filled(rect, 0.0, ink.back);
@@ -323,6 +331,25 @@ impl View {
         let shift = ui.input(|i| i.modifiers.shift);
         if resp.drag_started_by(egui::PointerButton::Middle) || (resp.drag_started() && *tool == Tool::Pan) {
             self.drag = Drag::Pan;
+        } else if *tool == Tool::Text && (resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary)) {
+            // place a text where clicked, then edit it in the Shape panel
+            let p = resp.interact_pointer_pos().unwrap_or(rect.center());
+            let at = self.snap_pt(to_m(p));
+            let spec = crate::text::TextSpec::new("Text");
+            match crate::text::outline(&spec) {
+                Ok(cs) => {
+                    let id = doc.next_id();
+                    if let Some(mut s) = Shape::new(id, Kind::Text(spec), cs) {
+                        (s.x, s.y) = at;
+                        doc.add(s);
+                        self.new_text = Some(id);
+                        changed = true;
+                    }
+                }
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
+            *tool = Tool::Select;
+            placed = true;
         } else if resp.drag_started_by(egui::PointerButton::Primary) {
             let p = resp.interact_pointer_pos().unwrap_or(rect.center());
             let m = to_m(p);
@@ -445,7 +472,7 @@ impl View {
             self.rubber = None;
         }
 
-        if resp.clicked() && *tool == Tool::Select {
+        if resp.clicked() && *tool == Tool::Select && !placed {
             let m = to_m(resp.interact_pointer_pos().unwrap_or(rect.center()));
             match doc.pick(m, tol) {
                 Some(id) if shift => {
@@ -461,7 +488,7 @@ impl View {
             }
             doc.touched();
         }
-        if resp.double_clicked() && *tool == Tool::Select && doc.pick(to_m(resp.interact_pointer_pos().unwrap_or(rect.center())), tol).is_none() {
+        if resp.double_clicked() && *tool == Tool::Select && !placed && doc.pick(to_m(resp.interact_pointer_pos().unwrap_or(rect.center())), tol).is_none() {
             self.refit();
         }
 

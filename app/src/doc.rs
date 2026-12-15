@@ -21,6 +21,8 @@ pub enum Kind {
     Imported(String),
     /// The result of an operation (weld, offset…), named after it.
     Path(String),
+    /// Text in an installed font; its outline is redone when it changes.
+    Text(crate::text::TextSpec),
 }
 
 impl Kind {
@@ -32,6 +34,11 @@ impl Kind {
             Kind::Polygon(n) => format!("Polygon ({n} sides)"),
             Kind::Star(n) => format!("Star ({n} points)"),
             Kind::Imported(f) | Kind::Path(f) => f.clone(),
+            Kind::Text(t) => {
+                let first = t.text.lines().next().unwrap_or("");
+                let short: String = first.chars().take(24).collect();
+                format!("Text \u{201c}{short}{}\u{201d}", if short.len() < t.text.len() { "\u{2026}" } else { "" })
+            }
         }
     }
 
@@ -55,7 +62,7 @@ impl Kind {
             Kind::Line => vec![vec![(0.0, 0.0), (1.0, 1.0)]],
             Kind::Polygon(n) => vec![ring((*n).max(3), &|_| 1.0)],
             Kind::Star(n) => vec![ring((*n).max(3) * 2, &|i| if i % 2 == 0 { 1.0 } else { 0.45 })],
-            Kind::Imported(_) | Kind::Path(_) => vec![],
+            Kind::Imported(_) | Kind::Path(_) | Kind::Text(_) => vec![],
         }
     }
 }
@@ -114,6 +121,20 @@ impl Shape {
 
     pub fn name(&self) -> String {
         self.kind.name()
+    }
+
+    /// A new outline for the same shape (edited text): keeps the box's
+    /// top-left and its scale, so a resized text stays resized.
+    pub fn rebase(&mut self, base: Vec<Contour>) -> bool {
+        let Some(b) = bounds(&base) else { return false };
+        let (ow, oh) = (self.bounds.1.0 - self.bounds.0.0, self.bounds.1.1 - self.bounds.0.1);
+        let sx = if ow > 1e-9 { self.w / ow } else { 1.0 };
+        let sy = if oh > 1e-9 { self.h / oh } else { 1.0 };
+        self.base = base;
+        self.bounds = b;
+        self.w = (b.1.0 - b.0.0) * sx;
+        self.h = (b.1.1 - b.0.1) * sy;
+        true
     }
 
     pub fn center(&self) -> Pt {
