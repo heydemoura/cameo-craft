@@ -19,6 +19,8 @@ pub enum Kind {
     Polygon(u32),
     Star(u32),
     Imported(String),
+    /// The result of an operation (weld, offset…), named after it.
+    Path(String),
 }
 
 impl Kind {
@@ -29,7 +31,7 @@ impl Kind {
             Kind::Line => "Line".into(),
             Kind::Polygon(n) => format!("Polygon ({n} sides)"),
             Kind::Star(n) => format!("Star ({n} points)"),
-            Kind::Imported(f) => f.clone(),
+            Kind::Imported(f) | Kind::Path(f) => f.clone(),
         }
     }
 
@@ -53,7 +55,7 @@ impl Kind {
             Kind::Line => vec![vec![(0.0, 0.0), (1.0, 1.0)]],
             Kind::Polygon(n) => vec![ring((*n).max(3), &|_| 1.0)],
             Kind::Star(n) => vec![ring((*n).max(3) * 2, &|i| if i % 2 == 0 { 1.0 } else { 0.45 })],
-            Kind::Imported(_) => vec![],
+            Kind::Imported(_) | Kind::Path(_) => vec![],
         }
     }
 }

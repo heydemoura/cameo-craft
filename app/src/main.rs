@@ -6,6 +6,7 @@
 mod canvas;
 mod doc;
 mod machine;
+mod ops;
 
 use cameo5a::job::{Mat as JobMat, Settings};
 use cameo5a::protocol::Status;
@@ -29,7 +30,9 @@ use craft::ui::patterns::dock::DockArea;
 use craft::ui::pickers::Select;
 use craft::ui::contract::Entry;
 use craft::ui::runtime::env::{RootEnv, WindowKey};
-use craft::ui::runtime::frame::FrameInput;
+use craft::ui::contract::CommandSet as _;
+use craft::ui::runtime::commands::EditCommands;
+use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::sections::Section;
 use craft::ui::shell::AppShell;
 use craft::ui::shell::app::{AppSpec, ShellApp};
@@ -137,6 +140,8 @@ struct Studio {
     accel: f64,
     passes: f64,
     overlap: bool,
+    offset_mm: f64,
+    offset_round: bool,
     link: Option<Link>,
     conn: Conn,
     status: Option<Status>,
@@ -179,6 +184,8 @@ impl Studio {
             accel: 3.0,
             passes: m.passes as f64,
             overlap: true,
+            offset_mm: 2.0,
+            offset_round: true,
             link: None,
             conn: Conn::Off,
             status: None,
@@ -469,6 +476,31 @@ fn shape_panel(ui: &mut Ui, s: &mut Studio) {
             s.doc.delete_selected();
         }
     });
+    if n >= 2 {
+        Section::fixed("Combine").show(ui, |ui, _| {
+            ui.horizontal_wrapped(|ui| {
+                for (label, op) in [("Weld", ops::Combine::Weld), ("Subtract", ops::Combine::Subtract), ("Intersect", ops::Combine::Intersect)] {
+                    if Button::new(label).show(ui).clicked() {
+                        s.note = match ops::combine(&mut s.doc, op) {
+                            Ok(()) => format!("{label} done"),
+                            Err(e) => e,
+                        };
+                    }
+                }
+            });
+            Text::new("Subtract cuts the upper shapes out of the bottom one.").show(ui);
+        });
+    }
+    Section::fixed("Offset").show(ui, |ui, _| {
+        SliderField::new("Distance (mm)", Bind::bound(&mut s.offset_mm), -10.0..=10.0).step(0.5).show(ui);
+        Switch::new(Bind::bound(&mut s.offset_round)).label("Round corners").show(ui);
+        if Button::new("Add offset outline").enabled(s.offset_mm != 0.0).show(ui).clicked() {
+            s.note = match ops::offset(&mut s.doc, s.offset_mm, s.offset_round) {
+                Ok(()) => format!("Offset {:+.1} mm added", s.offset_mm),
+                Err(e) => e,
+            };
+        }
+    });
 }
 
 fn objects_panel(ui: &mut Ui, s: &mut Studio) {
@@ -663,9 +695,37 @@ impl ShellApp for Studio {
         FrameInput::new(self.env.clone())
     }
 
+    /// The framework's edit commands (from keys, menus or the palette).
+    fn output(&mut self, output: FrameOutput) {
+        for fired in output.fired {
+            if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
+                eprintln!("fired {:?}", fired.command);
+            }
+            match EditCommands::from_ref(&fired.command) {
+                Some(EditCommands::Undo) => self.doc.undo(),
+                Some(EditCommands::Redo) => self.doc.redo(),
+                Some(EditCommands::SelectAll) => self.doc.select_all(),
+                Some(EditCommands::Delete) => self.doc.delete_selected(),
+                _ => {}
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui) {
         self.events();
         let ctx = ui.ctx().clone();
+        if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
+            ctx.input(|i| for e in &i.raw.events {
+                if matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)) {
+                    eprintln!("raw {e:?}");
+                }
+            });
+            ctx.input(|i| for e in &i.events {
+                if matches!(e, egui::Event::Key { .. }) {
+                    eprintln!("egui {e:?}");
+                }
+            });
+        }
         // shortcuts (the canvas handles Delete, arrows and Escape itself)
         let (undo, redo, dup, all) = ctx.input(|i| {
             let c = i.modifiers.command;

@@ -3,6 +3,8 @@
 //! come from the window's visuals so every theme applies.
 
 use crate::doc::{Doc, Kind, Pt, Shape, rotate};
+use craft::keymap::{Chord, Key, Mods};
+use craft::ui::runtime::focus::{KeyUse, host_canvas};
 use craft::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Shape as EShape, Stroke, StrokeKind, Ui, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +184,13 @@ impl View {
         if !self.fitted {
             self.fit(rect, mat);
         }
-        let resp = ui.interact(rect, ui.scope_id().with("design-view"), Sense::click_and_drag());
+        let id = ui.scope_id().with("design-view");
+        let resp = ui.interact(rect, id, Sense::click_and_drag());
+        // The window's document canvas. Edit keys (undo, select all, delete)
+        // fire the framework's edit commands, handled in `Studio::output`;
+        // Ctrl+D (duplicate) is claimed for the canvas.
+        const CLAIMS: &[Chord] = &[Chord::new(Mods::CMD, Key::D)];
+        host_canvas(ui.ctx(), id, KeyUse::CANVAS.with_claims(CLAIMS));
         let painter = ui.painter_at(rect);
         let ink = Ink::of(mat.dark);
         let origin = rect.min + self.pan;
@@ -309,6 +317,9 @@ impl View {
             }
         }
 
+        if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() && (resp.drag_started() || resp.drag_stopped() || resp.clicked()) {
+            eprintln!("canvas: started={} stopped={} clicked={} tool={:?}", resp.drag_started(), resp.drag_stopped(), resp.clicked(), tool);
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         if resp.drag_started_by(egui::PointerButton::Middle) || (resp.drag_started() && *tool == Tool::Pan) {
             self.drag = Drag::Pan;
@@ -463,7 +474,7 @@ impl View {
                 if i.key_pressed(egui::Key::ArrowRight) { d.0 += step }
                 if i.key_pressed(egui::Key::ArrowUp) { d.1 -= step }
                 if i.key_pressed(egui::Key::ArrowDown) { d.1 += step }
-                (i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace), d, i.key_pressed(egui::Key::Escape))
+                (false, d, i.key_pressed(egui::Key::Escape))
             });
             if del {
                 doc.delete_selected();
