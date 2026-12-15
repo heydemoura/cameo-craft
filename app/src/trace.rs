@@ -149,4 +149,39 @@ mod tests {
         let s = shrink(img);
         assert!(s.width <= MAX_SIDE && s.height <= MAX_SIDE / 2 + 1, "{}x{}", s.width, s.height);
     }
+
+    /// Text and traced shapes take the same road to the machine as SVGs:
+    /// job::build (1 mm overlap on closed contours, mat bounds) and
+    /// protocol::pack (every command through check_command).
+    #[test]
+    fn text_and_trace_go_through_the_same_checks() {
+        use crate::doc::{Doc, Kind, Shape};
+        use cameo5a::job::{self, Mat, Settings};
+        let img = Raster::from_fn(100, 100, |x, y| {
+            if (20..80).contains(&x) && (20..80).contains(&y) { [0, 0, 0, 255] } else { [255, 255, 255, 255] }
+        });
+        let spec = TraceSpec::new("t".into(), img);
+        let mut d = Doc::default();
+        let id = d.next_id();
+        let mut sh = Shape::new(id, Kind::Trace(spec.clone()), outline(&spec).unwrap()).unwrap();
+        (sh.x, sh.y) = (10.0, 10.0);
+        d.add(sh);
+        if !crate::text::families().is_empty() {
+            let t = crate::text::TextSpec::new("Ab");
+            let id = d.next_id();
+            let mut sh = Shape::new(id, Kind::Text(t.clone()), crate::text::outline(&t).unwrap()).unwrap();
+            (sh.x, sh.y) = (100.0, 100.0);
+            d.add(sh);
+        }
+        let cs = d.cut_contours();
+        assert!(cs.iter().all(|c| c.first() == c.last()), "all closed, so all get the overlap");
+        let settings = |overlap| Settings { mat: Mat::M12x12, speed: 5, force: 10, accel: 3, offset: 18, depth: 1, overlap };
+        let plain = job::build(&settings(0.0), &cs).unwrap();
+        let lapped = job::build(&settings(1.0), &cs).unwrap();
+        assert!(lapped.body.len() > plain.body.len(), "closed contours get the lead-in/out");
+        cameo5a::protocol::pack(&lapped.body).expect("every command passes the allowlist");
+        // off the mat is refused, as for SVGs
+        let far: Vec<_> = cs.iter().map(|c| c.iter().map(|&(x, y)| (x + 400.0, y)).collect()).collect();
+        assert!(job::build(&settings(1.0), &far).is_err());
+    }
 }
