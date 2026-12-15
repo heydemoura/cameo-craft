@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>br.app.playbot.cameo5a</string>
+  <key>CFBundleName</key><string>cameo5a</string><!--name-->
+  <key>CFBundleExecutable</key><string>cameo5a</string><!--exe-->
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>LSUIElement</key><true/><!--uielement-->
+  <key>NSHighResolutionCapable</key><true/>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>cameo5a talks to your CAMEO cutter over Bluetooth.</string>
+</dict>
+</plist>
