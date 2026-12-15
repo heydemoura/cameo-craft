@@ -1,10 +1,13 @@
 //! BLE transport (btleplug: macOS CoreBluetooth, Linux BlueZ, Windows WinRT).
 
+use crate::job::{Job, Mat};
 use crate::protocol::{self, hex, Esc, Status, ETX};
 use anyhow::{anyhow, bail, Context, Result};
 use btleplug::api::{Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType};
 use btleplug::platform::{Manager, Peripheral};
 use futures::StreamExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout, Instant};
@@ -14,8 +17,20 @@ fn uuid(s: &str) -> Uuid {
     Uuid::parse_str(s).expect("static uuid")
 }
 
+/// Set to true (from any thread) to abort a running `send`/`wait_ready`;
+/// the cutter then gets ESC 09 twice.
+pub type Cancel = Arc<AtomicBool>;
+
+#[derive(Debug, Clone, Copy)]
+pub enum Progress {
+    Batch { done: usize, total: usize },
+    Paused,
+    Resumed,
+}
+
 pub struct Cutter {
     dev: Peripheral,
+    pub cancel: Cancel,
     write_char: Characteristic,
     replies: mpsc::UnboundedReceiver<Vec<u8>>,
     pub status: watch::Receiver<Option<Status>>,
@@ -83,7 +98,7 @@ impl Cutter {
             }
         });
         sleep(Duration::from_millis(500)).await;
-        Ok(Cutter { dev, write_char, replies, status, verbose })
+        Ok(Cutter { dev, cancel: Cancel::default(), write_char, replies, status, verbose })
     }
 
     async fn write(&self, data: &[u8]) -> Result<()> {
@@ -140,19 +155,36 @@ impl Cutter {
     /// waits indefinitely (time paused doesn't count) — only ESC 05 goes out
     /// while paused. Anything else fails.
     pub async fn wait_ready(&mut self, max: Duration) -> Result<()> {
+        self.wait_ready_with(max, &mut |p| match p {
+            Progress::Paused => eprintln!("machine paused — resume on the machine, or Ctrl-C to stop"),
+            Progress::Resumed => eprintln!("resumed"),
+            Progress::Batch { .. } => {}
+        })
+        .await
+    }
+
+    fn check_cancel(&self) -> Result<()> {
+        if self.cancel.load(Ordering::SeqCst) {
+            bail!(Cancelled);
+        }
+        Ok(())
+    }
+
+    async fn wait_ready_with(&mut self, max: Duration, on: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
         let mut deadline = Instant::now() + max;
         let mut paused = false;
         loop {
+            self.check_cancel()?;
             let s = self.status().await?;
             if paused && s != Status::Paused {
-                eprintln!("resumed");
+                on(Progress::Resumed);
             }
             match s {
                 Status::Ready => return Ok(()),
                 Status::Busy => {}
                 Status::Paused => {
                     if !paused {
-                        eprintln!("machine paused — resume on the machine, or Ctrl-C to stop");
+                        on(Progress::Paused);
                     }
                     deadline += Duration::from_millis(400);
                 }
@@ -168,19 +200,45 @@ impl Cutter {
 
     /// Send pre-packed commands (whole commands per write), waiting for
     /// ready after each batch.
-    pub async fn send(&mut self, cmds: &[String], progress: bool) -> Result<()> {
+    pub async fn send(&mut self, cmds: &[String], on: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
         let batches = protocol::pack(cmds)?;
-        let n = batches.len();
+        let total = batches.len();
         for (i, batch) in batches.into_iter().enumerate() {
             for w in batch {
+                self.check_cancel()?;
                 self.write(&w).await?;
             }
-            self.wait_ready(Duration::from_secs(600)).await?;
-            if progress {
-                eprintln!("batch {}/{n} done", i + 1);
-            }
+            self.wait_ready_with(Duration::from_secs(600), on).await?;
+            on(Progress::Batch { done: i + 1, total });
         }
         Ok(())
+    }
+
+    /// The full cut sequence: status → tool → status → header → U check →
+    /// job body. On cancel (or any error after the header) the machine is
+    /// sent stop.
+    pub async fn run_job(&mut self, j: &Job, mat: Mat, on: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
+        self.cancel.store(false, Ordering::SeqCst);
+        self.wait_ready(Duration::from_secs(5)).await?;
+        let tools = protocol::parse_numbers(&self.esc_query(Esc::Tool).await?);
+        let t1 = tools.first().copied().unwrap_or(0);
+        if t1 != 2 {
+            bail!("expected the AutoBlade in holder 1, found {}", protocol::tool_name(t1));
+        }
+        self.wait_ready(Duration::from_secs(5)).await?;
+        self.send(&j.header, on).await?;
+        let u = protocol::parse_numbers(&self.query("U").await?);
+        match mat.expected_u() {
+            Some((a, b)) if u != [a, b] => bail!("unit check: got {u:?}, expected [{a}, {b}] — is the right mat loaded?"),
+            Some(_) => {}
+            None => eprintln!("unit check: {u:?} (not verified for this mat)"),
+        }
+        let r = self.send(&j.body, on).await;
+        if r.is_err() {
+            self.cancel.store(false, Ordering::SeqCst);
+            let _ = self.stop().await;
+        }
+        r
     }
 
     pub async fn stop(&mut self) -> Result<()> {
@@ -193,3 +251,15 @@ impl Cutter {
         self.dev.disconnect().await.map_err(Into::into)
     }
 }
+
+/// Error returned when a job is cancelled through [`Cutter::cancel`].
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled")
+    }
+}
+
+impl std::error::Error for Cancelled {}

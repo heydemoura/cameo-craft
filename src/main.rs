@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::Result;
 use cameo5a::{job, protocol, svg};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -86,15 +86,14 @@ fn print_dry_run(j: &job::Job) -> Result<()> {
 
 #[cfg(not(feature = "ble"))]
 fn run_ble(_: &Cli, _: Option<job::Job>) -> Result<()> {
-    bail!("built without the `ble` feature")
+    anyhow::bail!("built without the `ble` feature")
 }
 
 #[cfg(feature = "ble")]
 #[tokio::main]
 async fn run_ble(cli: &Cli, job: Option<job::Job>) -> Result<()> {
-    use cameo5a::ble::Cutter;
+    use cameo5a::ble::{Cutter, Progress};
     use protocol::{parse_numbers, tool_name, Esc, Status};
-    use std::time::Duration;
 
     let mut c = Cutter::connect(cli.name.as_deref(), cli.scan, cli.verbose).await?;
     let result = async {
@@ -116,32 +115,19 @@ async fn run_ble(cli: &Cli, job: Option<job::Job>) -> Result<()> {
             }
             Cmd::Cut { settings, .. } => {
                 let j = job.expect("job built");
-                c.wait_ready(Duration::from_secs(5)).await?;
-                let tools = parse_numbers(&c.esc_query(Esc::Tool).await?);
-                let t1 = tools.first().copied().unwrap_or(0);
-                eprintln!("holder 1: {}", tool_name(t1));
-                if t1 != 2 {
-                    bail!("expected the AutoBlade in holder 1 (TF depth applies to it)");
-                }
-                c.wait_ready(Duration::from_secs(5)).await?;
-                c.send(&j.header, false).await?;
-                let u = parse_numbers(&c.query("U").await?);
-                if let Some((a, b)) = settings.mat.expected_u() {
-                    if u != [a, b] {
-                        bail!("unit check: got {u:?}, expected [{a}, {b}] — is the right mat loaded?");
-                    }
-                } else {
-                    eprintln!("unit check: {u:?}");
-                }
-                let ctrl_c = tokio::signal::ctrl_c();
-                tokio::select! {
-                    r = c.send(&j.body, true) => r?,
-                    _ = ctrl_c => {
+                let cancel = c.cancel.clone();
+                tokio::spawn(async move {
+                    if tokio::signal::ctrl_c().await.is_ok() {
                         eprintln!("interrupted — stopping");
-                        c.stop().await?;
-                        bail!("cancelled");
+                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
-                }
+                });
+                c.run_job(&j, settings.mat, &mut |p| match p {
+                    Progress::Batch { done, total } => eprintln!("batch {done}/{total} done"),
+                    Progress::Paused => eprintln!("machine paused — resume on the machine, or Ctrl-C to stop"),
+                    Progress::Resumed => eprintln!("resumed"),
+                })
+                .await?;
                 println!("done: {:?}", c.status().await.unwrap_or(Status::Unknown(0)));
             }
         }

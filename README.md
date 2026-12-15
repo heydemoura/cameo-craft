@@ -22,8 +22,17 @@ dangerous codes can't be sent. `cut` checks status, that holder 1 has the
 AutoBlade, and the `U` unit reply (6100,6100 for 12x12) before cutting. Ctrl-C
 sends stop.
 
+## Desktop app
+
+`cameo5a-app` (feature `gui`, egui): open or drop an SVG, drag it on the mat,
+set depth/force/speed, Cut (with a confirm step) and a big Stop that cancels
+mid-job (ESC 09 ×2). Shows model, blade, live status and progress; Cut stays
+disabled until connected, Ready, AutoBlade in holder 1 and the design fits.
+`cameo5a-app design.svg --demo` runs without a machine.
+
 macOS: Bluetooth only works from an .app bundle (TCC denies bare Terminal processes).
-Run `macos/bundle.sh` once, then `macos/run.sh info -v` (same args as the CLI).
+Run `macos/bundle.sh`: it builds `target/CAMEO 5 Alpha.app` (the desktop app) and
+`target/cameo5a.app` (the CLI, run as `macos/run.sh info -v`, same args).
 
 Build: `cargo build --release` (Linux needs `libdbus-1-dev`; `--no-default-features`
 builds without BLE for dry runs/tests).
