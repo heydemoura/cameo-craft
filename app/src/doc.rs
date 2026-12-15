@@ -1,0 +1,411 @@
+//! The design document: shapes on the mat, the selection and undo.
+//!
+//! Every shape keeps its outline once, in its own units (`base`), and a box
+//! on the mat it is fitted to (`x`, `y`, `w`, `h`), turned by `rot` degrees
+//! about the box centre and optionally mirrored. Moving, resizing, turning
+//! and mirroring only edit the box, so nothing degrades with repeated edits.
+
+/// A point in millimetres: x to the right, y down, (0,0) at the mat's top-left.
+pub type Pt = (f64, f64);
+/// A polyline; closed when its last point equals its first.
+pub type Contour = Vec<Pt>;
+
+/// What a shape was made as: decides its name and how it redraws.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Rect,
+    Ellipse,
+    Line,
+    Polygon(u32),
+    Star(u32),
+    Imported(String),
+}
+
+impl Kind {
+    pub fn name(&self) -> String {
+        match self {
+            Kind::Rect => "Rectangle".into(),
+            Kind::Ellipse => "Ellipse".into(),
+            Kind::Line => "Line".into(),
+            Kind::Polygon(n) => format!("Polygon ({n} sides)"),
+            Kind::Star(n) => format!("Star ({n} points)"),
+            Kind::Imported(f) => f.clone(),
+        }
+    }
+
+    /// The outline in a unit box (0..1), for the drawn kinds.
+    pub fn outline(&self) -> Vec<Contour> {
+        use std::f64::consts::{FRAC_PI_2, TAU};
+        let ring = |n: u32, r: &dyn Fn(u32) -> f64| -> Contour {
+            let mut c: Contour = (0..n)
+                .map(|i| {
+                    let a = i as f64 / n as f64 * TAU - FRAC_PI_2;
+                    let k = r(i);
+                    (0.5 + 0.5 * k * a.cos(), 0.5 + 0.5 * k * a.sin())
+                })
+                .collect();
+            c.push(c[0]);
+            c
+        };
+        match self {
+            Kind::Rect => vec![vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]],
+            Kind::Ellipse => vec![ring(96, &|_| 1.0)],
+            Kind::Line => vec![vec![(0.0, 0.0), (1.0, 1.0)]],
+            Kind::Polygon(n) => vec![ring((*n).max(3), &|_| 1.0)],
+            Kind::Star(n) => vec![ring((*n).max(3) * 2, &|i| if i % 2 == 0 { 1.0 } else { 0.45 })],
+            Kind::Imported(_) => vec![],
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub id: u64,
+    pub kind: Kind,
+    /// Outline in its own units; `bounds` is its box.
+    pub base: Vec<Contour>,
+    bounds: (Pt, Pt),
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    /// Degrees, clockwise on screen, about the box centre.
+    pub rot: f64,
+    pub flip_x: bool,
+    pub flip_y: bool,
+    /// Whether the blade cuts this shape (off: shown, not sent).
+    pub cut: bool,
+}
+
+pub fn bounds(cs: &[Contour]) -> Option<(Pt, Pt)> {
+    let mut it = cs.iter().flatten();
+    let first = *it.next()?;
+    Some(it.fold((first, first), |(lo, hi), &(x, y)| ((lo.0.min(x), lo.1.min(y)), (hi.0.max(x), hi.1.max(y)))))
+}
+
+impl Shape {
+    /// A shape whose outline `base` is placed at its own size and position.
+    pub fn new(id: u64, kind: Kind, base: Vec<Contour>) -> Option<Shape> {
+        let b = bounds(&base)?;
+        Some(Shape {
+            id,
+            kind,
+            base,
+            bounds: b,
+            x: b.0.0,
+            y: b.0.1,
+            w: b.1.0 - b.0.0,
+            h: b.1.1 - b.0.1,
+            rot: 0.0,
+            flip_x: false,
+            flip_y: false,
+            cut: true,
+        })
+    }
+
+    /// A drawn kind fitted to a box.
+    pub fn drawn(id: u64, kind: Kind, x: f64, y: f64, w: f64, h: f64) -> Shape {
+        let mut s = Shape::new(id, kind.clone(), kind.outline()).expect("drawn kinds have outlines");
+        (s.x, s.y, s.w, s.h) = (x, y, w, h);
+        s
+    }
+
+    pub fn name(&self) -> String {
+        self.kind.name()
+    }
+
+    pub fn center(&self) -> Pt {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    /// Box-local point (unrotated, on the mat) → mat point.
+    pub fn turn(&self, p: Pt) -> Pt {
+        rotate(p, self.center(), self.rot)
+    }
+
+    /// The outline on the mat.
+    pub fn world(&self) -> Vec<Contour> {
+        let (b0, b1) = self.bounds;
+        let (bw, bh) = (b1.0 - b0.0, b1.1 - b0.1);
+        self.base
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|&(px, py)| {
+                        let mut u = if bw > 0.0 { (px - b0.0) / bw } else { 0.5 };
+                        let mut v = if bh > 0.0 { (py - b0.1) / bh } else { 0.5 };
+                        if self.flip_x {
+                            u = 1.0 - u;
+                        }
+                        if self.flip_y {
+                            v = 1.0 - v;
+                        }
+                        self.turn((self.x + u * self.w, self.y + v * self.h))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The four box corners on the mat (top-left, top-right, bottom-right, bottom-left).
+    pub fn corners(&self) -> [Pt; 4] {
+        let (x0, y0, x1, y1) = (self.x, self.y, self.x + self.w, self.y + self.h);
+        [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| self.turn(p))
+    }
+
+    /// Axis-aligned bounds of the outline on the mat.
+    pub fn world_bounds(&self) -> (Pt, Pt) {
+        bounds(&self.world()).unwrap_or(((self.x, self.y), (self.x, self.y)))
+    }
+
+    /// Whether `p` lies on the outline (within `tol` mm) or inside a closed contour.
+    pub fn hit(&self, p: Pt, tol: f64) -> bool {
+        let world = self.world();
+        for c in &world {
+            for s in c.windows(2) {
+                if seg_dist(p, s[0], s[1]) <= tol {
+                    return true;
+                }
+            }
+        }
+        world.iter().filter(|c| c.len() > 2 && c.first() == c.last()).any(|c| inside(p, c))
+    }
+}
+
+pub fn rotate(p: Pt, c: Pt, deg: f64) -> Pt {
+    if deg == 0.0 {
+        return p;
+    }
+    let (s, co) = deg.to_radians().sin_cos();
+    let (dx, dy) = (p.0 - c.0, p.1 - c.1);
+    (c.0 + dx * co - dy * s, c.1 + dx * s + dy * co)
+}
+
+fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
+    ((p.0 - qx).powi(2) + (p.1 - qy).powi(2)).sqrt()
+}
+
+fn inside(p: Pt, c: &[Pt]) -> bool {
+    let mut odd = false;
+    for s in c.windows(2) {
+        let (a, b) = (s[0], s[1]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < a.0 + (p.1 - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// The document: shapes in drawing order (last is on top), selection, undo.
+#[derive(Default)]
+pub struct Doc {
+    pub shapes: Vec<Shape>,
+    pub selected: Vec<u64>,
+    next_id: u64,
+    undo: Vec<(Vec<Shape>, Vec<u64>)>,
+    redo: Vec<(Vec<Shape>, Vec<u64>)>,
+    /// Bumped on every change, so views can tell when to re-read.
+    pub revision: u64,
+}
+
+impl Doc {
+    pub fn next_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Saves the current state as an undo step. Call before an edit.
+    pub fn checkpoint(&mut self) {
+        self.undo.push((self.shapes.clone(), self.selected.clone()));
+        if self.undo.len() > 200 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.revision += 1;
+    }
+
+    pub fn touched(&mut self) {
+        self.revision += 1;
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(s) = self.undo.pop() {
+            self.redo.push((std::mem::take(&mut self.shapes), std::mem::take(&mut self.selected)));
+            (self.shapes, self.selected) = s;
+            self.revision += 1;
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(s) = self.redo.pop() {
+            self.undo.push((std::mem::take(&mut self.shapes), std::mem::take(&mut self.selected)));
+            (self.shapes, self.selected) = s;
+            self.revision += 1;
+        }
+    }
+
+    pub fn add(&mut self, s: Shape) {
+        self.checkpoint();
+        self.selected = vec![s.id];
+        self.shapes.push(s);
+    }
+
+    pub fn is_selected(&self, id: u64) -> bool {
+        self.selected.contains(&id)
+    }
+
+    pub fn selection(&self) -> impl Iterator<Item = &Shape> {
+        self.shapes.iter().filter(|s| self.selected.contains(&s.id))
+    }
+
+    pub fn selection_mut(&mut self) -> impl Iterator<Item = &mut Shape> {
+        let sel = self.selected.clone();
+        self.shapes.iter_mut().filter(move |s| sel.contains(&s.id))
+    }
+
+    /// Bounds of the selected shapes on the mat.
+    pub fn selection_bounds(&self) -> Option<(Pt, Pt)> {
+        let cs: Vec<Contour> = self.selection().flat_map(|s| {
+            let (a, b) = s.world_bounds();
+            [vec![a, b]]
+        }).collect();
+        bounds(&cs)
+    }
+
+    /// Topmost shape at `p`.
+    pub fn pick(&self, p: Pt, tol: f64) -> Option<u64> {
+        self.shapes.iter().rev().find(|s| s.hit(p, tol)).map(|s| s.id)
+    }
+
+    pub fn delete_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let sel = std::mem::take(&mut self.selected);
+        self.shapes.retain(|s| !sel.contains(&s.id));
+    }
+
+    pub fn duplicate_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let copies: Vec<Shape> = self.selection().cloned().collect();
+        let mut ids = vec![];
+        for mut s in copies {
+            s.id = self.next_id();
+            s.x += 5.0;
+            s.y += 5.0;
+            ids.push(s.id);
+            self.shapes.push(s);
+        }
+        self.selected = ids;
+    }
+
+    /// Mirrors the selection across its own centre line.
+    pub fn mirror_selected(&mut self, horizontal: bool) {
+        let Some((lo, hi)) = self.selection_bounds() else { return };
+        self.checkpoint();
+        let mid = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+        for s in self.selection_mut() {
+            let c = s.center();
+            if horizontal {
+                s.flip_x = !s.flip_x;
+                s.x = 2.0 * mid.0 - c.0 - s.w / 2.0;
+            } else {
+                s.flip_y = !s.flip_y;
+                s.y = 2.0 * mid.1 - c.1 - s.h / 2.0;
+            }
+            s.rot = -s.rot;
+        }
+    }
+
+    /// Moves the selection by `d` mm.
+    pub fn nudge(&mut self, d: Pt) {
+        for s in self.selection_mut() {
+            s.x += d.0;
+            s.y += d.1;
+        }
+        self.revision += 1;
+    }
+
+    pub fn select_all(&mut self) {
+        self.selected = self.shapes.iter().map(|s| s.id).collect();
+        self.revision += 1;
+    }
+
+    /// Brings the selection to the front (`true`) or sends it to the back.
+    pub fn restack(&mut self, front: bool) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let sel = self.selected.clone();
+        let (mut picked, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shapes).into_iter().partition(|s| sel.contains(&s.id));
+        self.shapes = if front {
+            let mut v = rest;
+            v.append(&mut picked);
+            v
+        } else {
+            picked.extend(rest);
+            picked
+        };
+    }
+
+    /// The outlines the blade follows, top to bottom of the drawing order.
+    pub fn cut_contours(&self) -> Vec<Contour> {
+        self.shapes.iter().filter(|s| s.cut).flat_map(|s| s.world()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mirror_keeps_selection_in_place() {
+        let mut d = Doc::default();
+        let id = d.next_id();
+        d.add(Shape::drawn(id, Kind::Line, 10.0, 10.0, 20.0, 10.0));
+        let before = d.selection_bounds().unwrap();
+        d.mirror_selected(true);
+        let after = d.selection_bounds().unwrap();
+        assert!((before.0.0 - after.0.0).abs() < 1e-9 && (before.1.1 - after.1.1).abs() < 1e-9);
+        // the line now runs the other way: its first point is at the right
+        assert!(d.shapes[0].world()[0][0].0 > d.shapes[0].world()[0][1].0);
+    }
+
+    #[test]
+    fn rotated_hit_follows_the_outline() {
+        let mut s = Shape::drawn(1, Kind::Rect, 0.0, 0.0, 40.0, 4.0);
+        assert!(s.hit((38.0, 2.0), 0.5));
+        s.rot = 90.0;
+        assert!(!s.hit((38.0, 2.0), 0.5), "turned upright, its far end moved away");
+        assert!(s.hit((20.0, 20.0), 0.5));
+    }
+
+    #[test]
+    fn undo_redo_round_trip() {
+        let mut d = Doc::default();
+        let id = d.next_id();
+        d.add(Shape::drawn(id, Kind::Rect, 0.0, 0.0, 10.0, 10.0));
+        d.delete_selected();
+        assert!(d.shapes.is_empty());
+        d.undo();
+        assert_eq!(d.shapes.len(), 1);
+        d.redo();
+        assert!(d.shapes.is_empty());
+    }
+}

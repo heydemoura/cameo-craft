@@ -4,11 +4,12 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Silhouette-style cut studio built on the Craft framework"
+description = "Design and cut studio for the CAMEO 5 Alpha, built on the Craft framework"
 
 [dependencies]
 cameo5a = { workspace = true, features = ["ble"] }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 craft = { workspace = true }
 egui = { workspace = true }
 eframe = { workspace = true }

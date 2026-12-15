@@ -1,364 +1,724 @@
-//! Cameo Craft — a Silhouette-style cut studio on the Craft framework.
-//!
-//! MVP: a dock with the mat canvas, a Design panel (cut settings) and a
-//! Machine panel (status and Send). The layout follows the familiar cut
-//! studio: settings on the left, the mat in the middle, machine and Send on
-//! the right, status bar at the bottom. Machine access goes through the
-//! `cameo5a` protocol crate over BLE.
+//! Cameo Craft: design and cut studio for the CAMEO 5 Alpha on the Craft
+//! framework. Tools on the left, the mat in the middle, Machine / Shape /
+//! Objects / Send / Page panels on the right, an options bar on top and a
+//! status bar below. Machine access goes through the `cameo5a` core.
 
-#![warn(missing_docs)]
+mod canvas;
+mod doc;
+mod machine;
 
-use std::sync::Arc;
-
-use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+use cameo5a::job::{Mat as JobMat, Settings};
+use cameo5a::protocol::Status;
+use canvas::{Mat, Tool, View};
+use craft::behavior::IconId;
+use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft::behavior::flow::Axis;
 use craft::behavior::placement::Defaults;
-use craft::behavior::dock::Permissions as DockPermissions;
-use craft::ui::contract::{Bind, BodyCx, Tracked};
+use craft::dialogs::{Answer, Dialogs, FileDialog, Wake};
+use craft::egui::{self, Ui};
+use craft::theme::Variant;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::choice::Switch;
+use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, SizeLimits, Tracked};
+use craft::ui::display::{Progress, Text};
+use craft::ui::docking::{DockConfig, DockPanels, GroupAt, PanelSpec, PanelSpecs};
+use craft::ui::form::{Field, SliderField};
+use craft::ui::notices::Notice;
 use craft::ui::patterns::dock::DockArea;
-use craft::ui::docking::{DockConfig, GroupAt, PanelSpec, PanelSpecs};
-use craft::ui::contract::SizeLimits;
+use craft::ui::pickers::Select;
+use craft::ui::contract::Entry;
 use craft::ui::runtime::env::{RootEnv, WindowKey};
-use craft::ui::runtime::frame::{FrameInput, FrameOutput};
+use craft::ui::runtime::frame::FrameInput;
+use craft::ui::sections::Section;
 use craft::ui::shell::AppShell;
 use craft::ui::shell::app::{AppSpec, ShellApp};
-use craft::ui::shell::embed::CloseDecision;
-use egui::Ui;
-
-mod machine;
-use cameo5a::job::Mat;
+use doc::{Doc, Kind, Shape};
 use machine::{Cmd, Event, Link};
+use std::path::PathBuf;
+use std::sync::Arc;
 
-/// The window's default size, in points.
-const WINDOW: [f32; 2] = [1280.0, 800.0];
-const WINDOW_MIN: [f32; 2] = [960.0, 640.0];
+const SIDE: f32 = 300.0;
+const TOOLS: f32 = 56.0;
 
-/// The side columns' width, in points.
-const SIDE_WIDTH: f32 = 260.0;
-
-fn spec() -> AppSpec {
-    AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new(WINDOW, WINDOW_MIN))
-}
-
-/// The dock's panels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
 enum Panel {
-    /// Cut settings: mat, speed, force, tool, depth.
-    Settings,
-    /// The mat canvas with the design.
-    Mat,
-    /// Machine status and Send.
-    Machine,
+    Tools,
+    Design,
+    Shape,
+    Objects,
+    Send,
+    Page,
 }
 
-/// One closed/open polyline on the mat, in millimetres.
-type Contour = Vec<(f64, f64)>;
-
-/// The design on the mat and the cut settings.
-#[derive(Default)]
-struct Doc {
-    /// Design contours in mm, mat coordinates (0,0 at top-left).
-    contours: Vec<Contour>,
-    /// Mat size in mm: 12x12 in = 304.8.
-    mat_mm: f64,
-    speed: u8,
-    force: u8,
-    accel: u8,
-    depth: u8,
-}
-
-impl Doc {
-    fn default_with_design() -> Self {
-        Doc { contours: demo_design(), mat_mm: 304.8, speed: 5, force: 10, accel: 3, depth: 1 }
-    }
-}
-
-/// A 50 mm square with a 20 mm circle inside, the test design.
-fn demo_design() -> Vec<Contour> {
-    let square = [(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 60.0), (10.0, 10.0)];
-    let circle: Contour = (0..=48)
-        .map(|i| {
-            let t = i as f64 / 48.0 * std::f64::consts::TAU;
-            let (s, c) = t.sin_cos();
-            (45.0 + 10.0 * c, 45.0 + 10.0 * s)
-        })
-        .collect();
-    vec![square.to_vec(), circle]
-}
-
-/// The app state.
-struct App {
-    env: RootEnv,
-    doc: Doc,
-    note: String,
-    workspace: Arc<Workspace<Panel>>,
-    specs: Tracked<Specs>,
-    link: Link,
-    model: Option<String>,
-    holder1: Option<String>,
-    status: Option<cameo5a::protocol::Status>,
-    position: Option<Vec<i64>>,
-    cutting: bool,
-}
-
-impl App {
-    fn new() -> Self {
-        // Settings | Mat | Machine: the cut-studio layout.
-        let settings = Column::new(vec![Group::new(vec![Panel::Settings], 0)]).with_width(SIDE_WIDTH);
-        let machine = Column::new(vec![Group::new(vec![Panel::Machine], 0)]).with_width(SIDE_WIDTH);
-        let root = Node::split(Axis::X, SplitSize::FixedFirst(SIDE_WIDTH), Node::dock(DockEdge::Start, vec![settings]), Node::dock(DockEdge::End, vec![machine]));
-        App {
-            env: RootEnv::default(),
-            doc: Doc::default_with_design(),
-            note: "Not connected".into(),
-            workspace: Arc::new(Workspace::new(Layout::new(Some(root), Vec::new()))),
-            specs: Tracked::new(Specs),
-            link: machine::link(),
-            model: None,
-            holder1: None,
-            status: None,
-            position: None,
-            cutting: false,
-        }
-    }
-
-    /// Applies worker events, returns whether the machine state changed.
-    fn apply_events(&mut self) -> bool {
-        let mut changed = false;
-        for event in machine::drain(&self.link, std::time::Duration::ZERO) {
-            match event {
-                Event::Connected { model, holder1 } => { self.model = Some(model); self.holder1 = Some(holder1); self.note = "Connected".into(); changed = true; }
-                Event::Disconnected => { self.model = None; self.holder1 = None; self.status = None; self.note = "Not connected".into(); changed = true; }
-                Event::Status(s) => { self.status = Some(s); changed = true; }
-                Event::Position(p) => self.position = Some(p),
-                Event::Note(n) => { self.note = n; changed = true; }
-                Event::Progress { done, total } => { self.note = format!("Cutting… batch {done}/{total}"); changed = true; }
-                Event::JobDone(r) => {
-                    self.cutting = false;
-                    self.note = match r { Ok(()) => "Cut finished".into(), Err(e) => format!("Cut failed: {e}") };
-                    changed = true;
-                }
-            }
-        }
-        changed
-    }
-}
-
-/// The dock's panel specs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, craft::ui::contract::PlainData)]
 struct Specs;
 
 impl PanelSpecs<Panel> for Specs {
-    fn spec(&self, panel: &Panel) -> PanelSpec {
-        let spec = PanelSpec::new(match panel {
-            Panel::Settings => "Cut Settings",
-            Panel::Mat => "Mat",
-            Panel::Machine => "Machine",
-        })
-        .limits(SizeLimits::default());
-        match panel {
-            Panel::Mat => spec.canvas(),
-            _ => spec,
-        }
-    }
-
-    fn permissions(&self, panel: &Panel) -> DockPermissions {
-        match panel {
-            Panel::Mat => DockPermissions::PROTECTED,
-            _ => DockPermissions::ALL,
-        }
-    }
-}
-
-/// The left panel: cut settings.
-fn settings_body(ui: &mut Ui, doc: &mut Doc) {
-    ui.heading("Cut Settings");
-    ui.separator();
-    ui.add_space(4.0);
-    ui.label("Material");
-    egui::ComboBox::from_label("Mat")
-        .selected_text(format!("{:.0} mm mat", doc.mat_mm))
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut doc.mat_mm, 304.8, "12 × 12 in (304.8 mm)");
-            ui.selectable_value(&mut doc.mat_mm, 609.6, "12 × 24 in (609.6 mm)");
-        });
-    ui.add_space(8.0);
-    ui.label("Tool");
-    ui.add(egui::Slider::new(&mut doc.speed, 1..=30u8).text("Speed (cm/s)"));
-    ui.add(egui::Slider::new(&mut doc.force, 1..=40u8).text("Force"));
-    ui.add(egui::Slider::new(&mut doc.accel, 1..=10u8).text("Acceleration"));
-    ui.add(egui::Slider::new(&mut doc.depth, 0..=10u8).text("Blade depth (0.1 mm)"));
-    ui.add_space(8.0);
-    let pts: usize = doc.contours.iter().map(Vec::len).sum();
-    ui.label(format!("{} contours, {pts} points", doc.contours.len()));
-}
-
-/// The right panel: machine state and Send.
-fn machine_body(ui: &mut Ui, app: &mut MachineView) {
-    let out = machine_body_inner(ui, &MachineViewRef { model: app.model, holder1: app.holder1, status: app.status, position: app.position, note: app.note, contours: app.contours, settings: app.settings.clone(), mat: app.mat });
-    *app.cmd = out;
-}
-
-fn machine_body_inner(ui: &mut Ui, app: &MachineViewRef) -> Option<Cmd> {
-    ui.heading("Machine");
-    ui.separator();
-    match (&app.model, &app.status) {
-        (Some(model), Some(status)) => {
-            ui.strong(model);
-            if let Some(t) = &app.holder1 { ui.label(format!("Holder 1: {t}")); }
-            ui.label(format!("Status: {status:?}"));
-            if let Some(p) = &app.position { ui.label(format!("Position: {:?}", p)); }
-        }
-        (Some(_), None) => { ui.label("Reading status…"); }
-        _ => { ui.label("Not connected"); }
-    }
-    ui.colored_label(egui::Color32::GRAY, app.note);
-    ui.add_space(8.0);
-    let mut cmd = None;
-    ui.horizontal(|ui| {
-        if app.model.is_none() {
-            if ui.button("Connect").clicked() { cmd = Some(Cmd::Connect); }
-        } else if ui.button("Disconnect").clicked() { cmd = Some(Cmd::Disconnect); }
-        if ui.button("Refresh").clicked() { cmd = Some(Cmd::Refresh); }
-    });
-    ui.add_space(8.0);
-    let ready = app.model.is_some() && matches!(app.status, Some(cameo5a::protocol::Status::Ready));
-    if ui.add_enabled(ready, egui::Button::new(egui::RichText::new("⬇ Send to Machine").size(14.0))).clicked() {
-        cmd = Some(Cmd::Cut { contours: app.contours.to_vec(), settings: app.settings.clone(), mat: app.mat });
-    }
-    cmd
-}
-
-/// What the machine panel needs each frame.
-struct MachineView<'a> {
-    model: &'a Option<String>,
-    holder1: &'a Option<String>,
-    status: &'a Option<cameo5a::protocol::Status>,
-    position: &'a Option<Vec<i64>>,
-    note: &'a mut String,
-    contours: &'a [Vec<(f64, f64)>],
-    settings: cameo5a::job::Settings,
-    mat: cameo5a::job::Mat,
-    cmd: &'a mut Option<Cmd>,
-}
-
-/// The machine panel's read-only view for drawing.
-struct MachineViewRef<'a> {
-    model: &'a Option<String>,
-    holder1: &'a Option<String>,
-    status: &'a Option<cameo5a::protocol::Status>,
-    position: &'a Option<Vec<i64>>,
-    note: &'a str,
-    contours: &'a [Vec<(f64, f64)>],
-    settings: cameo5a::job::Settings,
-    mat: cameo5a::job::Mat,
-}
-
-impl ShellApp for App {
-    fn frame_input(&mut self) -> FrameInput {
-        FrameInput::new(self.env.clone())
-    }
-
-    fn output(&mut self, _output: FrameOutput) {}
-
-    fn ui(&mut self, ui: &mut Ui) {
-        self.apply_events();
-        if self.cutting {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
-        }
-        let App { doc, note, workspace, specs, link, model, holder1, status, position, cutting, .. } = self;
-        let contours = doc.contours.clone();
-        let cutting_now = *cutting;
-        let note_text = note.clone();
-        let settings_job = cameo5a::job::Settings { mat: if doc.mat_mm > 400.0 { Mat::M12x24 } else { Mat::M12x12 }, speed: doc.speed, force: doc.force, accel: doc.accel, offset: 18, depth: doc.depth, overlap: 1.0 };
-        let mat_job = if doc.mat_mm > 400.0 { Mat::M12x24 } else { Mat::M12x12 };
-        let mut cmd: Option<Cmd> = None;
-        let mut panels = PanelViews {
-            doc,
-            machine: MachineView { model, holder1, status, position, note, contours: &contours, settings: settings_job, mat: mat_job, cmd: &mut cmd },
+    fn spec(&self, p: &Panel) -> PanelSpec {
+        let name = match p {
+            Panel::Tools => "Tools",
+            Panel::Design => "Design",
+            Panel::Shape => "Shape",
+            Panel::Objects => "Objects",
+            Panel::Send => "Send",
+            Panel::Page => "Page",
         };
-        AppShell::new(WindowKey::main())
-            .status(true, move |_| Some(0), move |ui, _, _: &mut ()| {
-                ui.horizontal(|ui| {
-                    ui.label(if cutting_now { "Busy" } else { "Ready" });
-                    ui.separator();
-                    ui.label(note_text.as_str());
-                });
-            })
-            .body(|ui, _, _| {
-                let mut area = DockArea::new("Dock", Bind::bound(workspace), specs, &mut panels, DockConfig::default().native_windows(false));
-                area.show(ui);
-            })
-            .show(ui, &mut ());
-        if let Some(cmd) = cmd.take() {
-            match cmd {
-                Cmd::Connect => { *note = "Connecting…".into(); *cutting = false; }
-                Cmd::Cut { .. } => { *note = "Sending…".into(); *cutting = true; }
-                _ => {}
+        let s = PanelSpec::new(name).limits(SizeLimits::default());
+        if *p == Panel::Design { s.canvas() } else { s }
+    }
+    fn permissions(&self, p: &Panel) -> Permissions {
+        match p {
+            Panel::Design => Permissions::PROTECTED,
+            Panel::Tools => Permissions::ALL.collapses(false).shares_column(false),
+            _ => Permissions::ALL,
+        }
+    }
+}
+
+fn workspace() -> Arc<Workspace<Panel>> {
+    let tools = Column::new(vec![Group::new(vec![Panel::Tools], 0)]).with_width(TOOLS);
+    let side = Column::new(vec![
+        Group::new(vec![Panel::Shape, Panel::Objects], 0),
+        Group::new(vec![Panel::Send, Panel::Page], 0),
+    ])
+    .with_width(SIDE);
+    let centre = Node::split(Axis::X, SplitSize::FixedSecond(SIDE), Node::tabs(vec![Panel::Design], 0), Node::dock(DockEdge::End, vec![side]));
+    let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLS), Node::dock(DockEdge::Start, vec![tools]), centre);
+    Arc::new(Workspace::new(Layout::new(Some(root), vec![])))
+}
+
+/// A material: blade settings to start from. Our own starting points — a
+/// test cut on the real material is the way to tune them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Material {
+    name: &'static str,
+    depth: u8,
+    force: u8,
+    speed: u8,
+    passes: u8,
+}
+
+const MATERIALS: [Material; 7] = [
+    Material { name: "Copy paper", depth: 1, force: 10, speed: 5, passes: 1 },
+    Material { name: "Cardstock (heavy)", depth: 3, force: 22, speed: 4, passes: 1 },
+    Material { name: "Cardstock (light)", depth: 2, force: 16, speed: 5, passes: 1 },
+    Material { name: "Adhesive vinyl", depth: 1, force: 8, speed: 6, passes: 1 },
+    Material { name: "Heat transfer vinyl", depth: 2, force: 12, speed: 5, passes: 1 },
+    Material { name: "Sticker paper", depth: 2, force: 14, speed: 5, passes: 1 },
+    Material { name: "Custom", depth: 1, force: 10, speed: 5, passes: 1 },
+];
+
+#[derive(Clone, Debug, PartialEq)]
+enum Conn {
+    Off,
+    Connecting,
+    On { model: String, holders: Vec<i64> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ask {
+    OpenSvg,
+}
+
+struct Studio {
+    env: RootEnv,
+    dock: Arc<Workspace<Panel>>,
+    specs: Tracked<Specs>,
+    doc: Doc,
+    view: View,
+    tool: Tool,
+    mat: JobMat,
+    // cut settings, as f64 for the slider fields
+    material: usize,
+    depth: f64,
+    force: f64,
+    speed: f64,
+    accel: f64,
+    passes: f64,
+    overlap: bool,
+    link: Option<Link>,
+    conn: Conn,
+    status: Option<Status>,
+    cutting: bool,
+    paused: bool,
+    progress: Option<(usize, usize)>,
+    confirm: Option<Job>,
+    note: String,
+    dialogs: Option<Dialogs<Ask>>,
+}
+
+/// A cut the user is about to confirm.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Job {
+    Design,
+    Test,
+}
+
+impl Studio {
+    fn new() -> Studio {
+        let mut doc = Doc::default();
+        // a first design to cut: the verified test square with a circle
+        let a = doc.next_id();
+        doc.shapes.push(Shape::drawn(a, Kind::Rect, 10.0, 10.0, 50.0, 50.0));
+        let b = doc.next_id();
+        doc.shapes.push(Shape::drawn(b, Kind::Ellipse, 25.0, 25.0, 20.0, 20.0));
+        let m = MATERIALS[0];
+        Studio {
+            env: RootEnv::default(),
+            dock: workspace(),
+            specs: Tracked::new(Specs),
+            doc,
+            view: View::default(),
+            tool: Tool::Select,
+            mat: JobMat::M12x12,
+            material: 0,
+            depth: m.depth as f64,
+            force: m.force as f64,
+            speed: m.speed as f64,
+            accel: 3.0,
+            passes: m.passes as f64,
+            overlap: true,
+            link: None,
+            conn: Conn::Off,
+            status: None,
+            cutting: false,
+            paused: false,
+            progress: None,
+            confirm: None,
+            note: "Not connected".into(),
+            dialogs: None,
+        }
+    }
+
+    fn mat_area(&self) -> (f64, f64) {
+        self.mat.area_mm()
+    }
+
+    fn settings(&self) -> Settings {
+        Settings {
+            mat: self.mat,
+            speed: self.speed.round() as u8,
+            force: self.force.round() as u8,
+            accel: self.accel.round() as u8,
+            offset: 18,
+            depth: self.depth.round() as u8,
+            overlap: if self.overlap { 1.0 } else { 0.0 },
+        }
+    }
+
+    fn job_contours(&self, job: Job) -> Vec<doc::Contour> {
+        let once = match job {
+            Job::Design => self.doc.cut_contours(),
+            Job::Test => test_cut(),
+        };
+        let n = if job == Job::Test { 1 } else { self.passes.round().max(1.0) as usize };
+        (0..n).flat_map(|_| once.clone()).collect()
+    }
+
+    /// Why a cut can't start now, if it can't.
+    fn blocked(&self, job: Job) -> Option<String> {
+        let Conn::On { holders, .. } = &self.conn else { return Some("Connect to the machine first.".into()) };
+        if holders.first() != Some(&2) {
+            return Some("Put the AutoBlade in holder 1.".into());
+        }
+        match self.status {
+            Some(Status::Ready) => {}
+            Some(Status::NoMat) => return Some("Load the mat on the machine.".into()),
+            Some(s) => return Some(format!("The machine isn't ready ({s:?}).")),
+            None => return Some("Reading the machine's status…".into()),
+        }
+        let cs = self.job_contours(job);
+        if cs.is_empty() {
+            return Some("Nothing to cut: every shape is set to not cut.".into());
+        }
+        let (w, h) = self.mat_area();
+        let margin = if self.overlap { 1.0 } else { 0.0 };
+        let out = cs.iter().flatten().any(|&(x, y)| x < margin || y < margin || x > w - margin || y > h - margin);
+        out.then(|| "Part of the design is outside the cut area.".into())
+    }
+
+    fn start(&mut self, job: Job) {
+        let Some(link) = &self.link else { return };
+        self.cutting = true;
+        self.paused = false;
+        self.progress = None;
+        self.note = if job == Job::Test { "Test cut…".into() } else { "Cutting…".into() };
+        link.send(Cmd::Cut { contours: self.job_contours(job), settings: self.settings() });
+    }
+
+    fn events(&mut self) {
+        let Some(link) = &mut self.link else { return };
+        for e in link.drain() {
+            match e {
+                Event::Connecting => {
+                    self.conn = Conn::Connecting;
+                    self.note = "Looking for the CAMEO…".into();
+                }
+                Event::Connected { model, holders, .. } => {
+                    self.note = format!("Connected to {model}");
+                    self.conn = Conn::On { model, holders };
+                }
+                Event::Disconnected(why) => {
+                    self.conn = Conn::Off;
+                    self.status = None;
+                    self.cutting = false;
+                    self.note = why.unwrap_or_else(|| "Disconnected".into());
+                }
+                Event::Status(s) => self.status = Some(s),
+                Event::Progress { done, total } => self.progress = Some((done, total)),
+                Event::Paused(p) => {
+                    self.paused = p;
+                    self.note = if p { "Paused on the machine — resume there, or Stop".into() } else { "Cutting…".into() };
+                }
+                Event::JobDone(r) => {
+                    self.cutting = false;
+                    self.paused = false;
+                    self.note = match r {
+                        Ok(()) => "Cut finished".into(),
+                        Err(e) => e,
+                    };
+                }
+                Event::Note(n) => self.note = n,
             }
-            let _ = link.tx.send(cmd);
         }
     }
 
-    fn close_requested(&mut self) -> CloseDecision {
-        CloseDecision::Close
-    }
-}
-
-/// Adapts the app state to the dock's per-panel bodies.
-struct PanelViews<'a> {
-    doc: &'a mut Doc,
-    machine: MachineView<'a>,
-}
-
-impl craft::ui::docking::DockPanels<Panel> for PanelViews<'_> {
-    fn body(&mut self, panel: &Panel, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
-        match panel {
-            Panel::Settings => settings_body(ui, self.doc),
-            Panel::Machine => machine_body(ui, &mut MachineView { model: self.machine.model, holder1: self.machine.holder1, status: self.machine.status, position: self.machine.position, note: self.machine.note, contours: self.machine.contours, settings: self.machine.settings.clone(), mat: self.machine.mat, cmd: &mut *self.machine.cmd }),
-            Panel::Mat => mat_body(ui, self.doc),
+    fn open_svg(&mut self, path: PathBuf) {
+        match cameo5a::svg::load(&path, 0.05, (0.0, 0.0)) {
+            Ok(cs) if !cs.is_empty() => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let id = self.doc.next_id();
+                if let Some(mut s) = Shape::new(id, Kind::Imported(name.clone()), cs) {
+                    // land it at the top-left of the mat, inside the margin
+                    s.x = 10.0;
+                    s.y = 10.0;
+                    self.doc.add(s);
+                    self.note = format!("Opened {name}");
+                }
+            }
+            Ok(_) => self.note = "That SVG has no paths to cut".into(),
+            Err(e) => self.note = format!("Couldn't open the SVG: {e:#}"),
         }
     }
 
-    fn group_view(&mut self, panels: &[Panel], _: usize, ui: &mut Ui, at: GroupAt, _cx: &mut BodyCx<'_>) -> Option<f32> {
-        let GroupAt::Show(rect) = at else { return None };
-        if !panels.contains(&Panel::Mat) {
+    fn dialogs(&mut self, ctx: &egui::Context) -> &mut Dialogs<Ask> {
+        self.dialogs.get_or_insert_with(|| {
+            let ctx = ctx.clone();
+            Dialogs::new(Wake::new(move || ctx.request_repaint()))
+        })
+    }
+}
+
+/// The test cut: a 10 mm square with a triangle inside, near the top-left.
+fn test_cut() -> Vec<doc::Contour> {
+    vec![
+        vec![(5.0, 5.0), (15.0, 5.0), (15.0, 15.0), (5.0, 15.0), (5.0, 5.0)],
+        vec![(10.0, 7.0), (13.0, 13.0), (7.0, 13.0), (10.0, 7.0)],
+    ]
+}
+
+/// The panels' bodies over the app state.
+struct Bodies<'a>(&'a mut Studio);
+
+impl DockPanels<Panel> for Bodies<'_> {
+    fn body(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
+        let s = &mut *self.0;
+        match p {
+            Panel::Tools => tools(ui, s),
+            Panel::Shape => shape_panel(ui, s),
+            Panel::Objects => objects_panel(ui, s),
+            Panel::Send => send_panel(ui, s),
+            Panel::Page => page_panel(ui, s),
+            Panel::Design => {}
+        }
+    }
+
+    fn group_view(&mut self, panels: &[Panel], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
+        if !panels.contains(&Panel::Design) {
             return None;
         }
-        mat_body(ui, self.doc);
+        let GroupAt::Show(rect) = at else { return None };
+        let s = &mut *self.0;
+        let mat = Mat { area: s.mat_area(), dark: s.env.appearance(ui.ctx()).mode == craft::theme::Mode::Dark };
+        s.view.show(ui, rect, &mut s.doc, &mat, &mut s.tool);
         Some(rect.height())
     }
 }
 
-/// Draws the mat with the design, scaled to fit.
-fn mat_body(ui: &mut Ui, doc: &Doc) {
-    let (avail_w, avail_h) = ui.available_size().into();
-    let margin = 40.0;
-    let scale = ((avail_w.min(avail_h) - margin) / doc.mat_mm as f32).min(6.0).max(0.5);
-    let mat_px = doc.mat_mm as f32 * scale;
-    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(mat_px), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(38, 42, 48));
-    let inches = (doc.mat_mm / 25.4).round() as i32;
-    for i in 0..=inches {
-        let t = (i as f64 * 25.4) as f32 * scale;
-        let color = if i % 2 == 0 { egui::Color32::from_rgb(70, 76, 86) } else { egui::Color32::from_rgb(56, 61, 70) };
-        painter.line_segment([egui::Pos2::new(rect.left() + t, rect.top()), egui::Pos2::new(rect.left() + t, rect.bottom())], egui::Stroke::new(1.0, color));
-        painter.line_segment([egui::Pos2::new(rect.left(), rect.top() + t), egui::Pos2::new(rect.right(), rect.top() + t)], egui::Stroke::new(1.0, color));
-    }
-    for c in &doc.contours {
-        for pair in c.windows(2) {
-            let a = egui::Pos2::new(rect.left() + pair[0].0 as f32 * scale, rect.top() + pair[0].1 as f32 * scale);
-            let b = egui::Pos2::new(rect.left() + pair[1].0 as f32 * scale, rect.top() + pair[1].1 as f32 * scale);
-            painter.line_segment([a, b], egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 90, 120)));
+fn icon(name: &'static str) -> IconId {
+    IconId::new(name)
+}
+
+fn tools(ui: &mut Ui, s: &mut Studio) {
+    ui.vertical_centered(|ui| {
+        for t in Tool::ALL {
+            let mut on = s.tool == t;
+            ToggleButton::new(t.label(), Bind::bound(&mut on)).icon(icon(t.icon())).icon_only().show(ui);
+            if on && s.tool != t {
+                s.tool = t;
+            }
+        }
+    });
+}
+
+fn machine_panel(ui: &mut Ui, s: &mut Studio) {
+    match s.conn.clone() {
+        Conn::Off => {
+            Text::new("Not connected").show(ui);
+            if Button::new("Connect").variant(Variant::PRIMARY).show(ui).clicked() {
+                let ctx = ui.ctx().clone();
+                s.link.get_or_insert_with(|| Link::spawn(ctx)).send(Cmd::Connect);
+                s.conn = Conn::Connecting;
+            }
+        }
+        Conn::Connecting => {
+            Text::new("Looking for the CAMEO…").show(ui);
+        }
+        Conn::On { model, holders } => {
+            Text::new(model).show(ui);
+            Text::new(format!("Holder 1: {}", machine::holder_name(&holders))).show(ui);
+            let (txt, tone) = status_words(s.status);
+            Notice::new(tone, txt).show(ui);
+            ui.add_enabled_ui(!s.cutting, |ui| {
+                if Button::new("Disconnect").show(ui).clicked()
+                    && let Some(l) = &s.link
+                {
+                    l.send(Cmd::Disconnect);
+                }
+            });
         }
     }
-    ui.ctx().request_repaint();
+}
+
+fn status_words(st: Option<Status>) -> (String, Tone) {
+    match st {
+        Some(Status::Ready) => ("Ready".into(), Tone::Good),
+        Some(Status::Busy) => ("Busy".into(), Tone::Info),
+        Some(Status::NoMat) => ("No mat loaded".into(), Tone::Warn),
+        Some(Status::Paused) => ("Paused".into(), Tone::Warn),
+        Some(Status::Cancelling) => ("Cancelling".into(), Tone::Warn),
+        Some(Status::Rejected) => ("Rejected the job".into(), Tone::Bad),
+        Some(Status::Unknown(_)) | None => ("Reading status…".into(), Tone::Neutral),
+    }
+}
+
+/// Edits one number of the selected shape; returns the new value when changed.
+fn num(ui: &mut Ui, label: &str, value: f64) -> Option<f64> {
+    let mut v = Some((value * 100.0).round() / 100.0);
+    let before = v;
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        craft::ui::text::NumberField::new(label.to_string(), Bind::bound(&mut v)).show(ui);
+    });
+    (v != before).then_some(v).flatten()
+}
+
+fn shape_panel(ui: &mut Ui, s: &mut Studio) {
+    let n = s.doc.selected.len();
+    if n == 0 {
+        Text::new("Select a shape on the mat to size, turn or mirror it.").show(ui);
+        return;
+    }
+    if n == 1 {
+        let Some(sh) = s.doc.selection().next().cloned() else { return };
+        Text::new(sh.name()).show(ui);
+        let mut edited = sh.clone();
+        if let Some(v) = num(ui, "X (mm)", sh.x) { edited.x = v }
+        if let Some(v) = num(ui, "Y (mm)", sh.y) { edited.y = v }
+        if let Some(v) = num(ui, "Width (mm)", sh.w) { edited.w = v.max(0.1) }
+        if let Some(v) = num(ui, "Height (mm)", sh.h) { edited.h = v.max(0.1) }
+        if let Some(v) = num(ui, "Rotation (°)", sh.rot) { edited.rot = v.rem_euclid(360.0) }
+        let mut cut = sh.cut;
+        Switch::new(Bind::bound(&mut cut)).label("Cut this shape").show(ui);
+        edited.cut = cut;
+        if edited != sh {
+            s.doc.checkpoint();
+            if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
+                *t = edited;
+            }
+        }
+    } else {
+        Text::new(format!("{n} shapes selected")).show(ui);
+        let all_cut = s.doc.selection().all(|x| x.cut);
+        let mut cut = all_cut;
+        Switch::new(Bind::bound(&mut cut)).label("Cut these shapes").show(ui);
+        if cut != all_cut {
+            s.doc.checkpoint();
+            for x in s.doc.selection_mut() {
+                x.cut = cut;
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        if IconButton::new(icon("flip_horizontal")).label("Mirror left to right").show(ui).clicked() {
+            s.doc.mirror_selected(true);
+        }
+        if IconButton::new(icon("flip_vertical")).label("Mirror top to bottom").show(ui).clicked() {
+            s.doc.mirror_selected(false);
+        }
+        if IconButton::new(icon("rotate_cw")).label("Turn 90°").show(ui).clicked() {
+            s.doc.checkpoint();
+            for x in s.doc.selection_mut() {
+                x.rot = (x.rot + 90.0).rem_euclid(360.0);
+            }
+        }
+        if IconButton::new(icon("copy")).label("Duplicate").show(ui).clicked() {
+            s.doc.duplicate_selected();
+        }
+        if IconButton::new(icon("trash")).label("Delete").show(ui).clicked() {
+            s.doc.delete_selected();
+        }
+    });
+}
+
+fn objects_panel(ui: &mut Ui, s: &mut Studio) {
+    if s.doc.shapes.is_empty() {
+        Text::new("No shapes yet. Draw one with the tools, or open an SVG.").show(ui);
+        return;
+    }
+    let rows: Vec<(u64, String, bool)> = s.doc.shapes.iter().rev().map(|x| (x.id, x.name(), x.cut)).collect();
+    for (id, name, cut) in rows {
+        let mut on = s.doc.is_selected(id);
+        let label = if cut { name } else { format!("{name} (not cut)") };
+        ToggleButton::new(label, Bind::bound(&mut on)).id_salt(("obj", id)).show(ui);
+        if on != s.doc.is_selected(id) {
+            let shift = ui.input(|i| i.modifiers.shift);
+            if on && shift {
+                s.doc.selected.push(id);
+            } else if on {
+                s.doc.selected = vec![id];
+            } else {
+                s.doc.selected.retain(|&x| x != id);
+            }
+            s.doc.touched();
+        }
+    }
+    ui.horizontal(|ui| {
+        if Button::new("Bring to front").show(ui).clicked() {
+            s.doc.restack(true);
+        }
+        if Button::new("Send to back").show(ui).clicked() {
+            s.doc.restack(false);
+        }
+    });
+}
+
+fn send_panel(ui: &mut Ui, s: &mut Studio) {
+    Section::fixed("Machine").show(ui, |ui, _| machine_panel(ui, s));
+    Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
+    Section::fixed("Cut").show(ui, |ui, _| cut_controls(ui, s));
+}
+
+fn cut_settings(ui: &mut Ui, s: &mut Studio) {
+    let entries: Vec<Entry<usize>> = MATERIALS.iter().enumerate().map(|(i, m)| Entry::new(i, m.name)).collect();
+    let before = s.material;
+    ui.add_enabled_ui(!s.cutting, |ui| {
+        Select::new("Material", Bind::bound(&mut s.material), &entries).show(ui);
+        if s.material != before {
+            let m = MATERIALS[s.material];
+            (s.depth, s.force, s.speed, s.passes) = (m.depth as f64, m.force as f64, m.speed as f64, m.passes as f64);
+        }
+        let snapshot = (s.depth, s.force, s.speed, s.passes);
+        SliderField::new("Blade depth", Bind::bound(&mut s.depth), 0.0..=10.0).step(1.0).show(ui);
+        SliderField::new("Force", Bind::bound(&mut s.force), 1.0..=40.0).step(1.0).show(ui);
+        SliderField::new("Speed", Bind::bound(&mut s.speed), 1.0..=30.0).step(1.0).show(ui);
+        SliderField::new("Passes", Bind::bound(&mut s.passes), 1.0..=5.0).step(1.0).show(ui);
+        Section::new("More").initially_open(false).show(ui, |ui, _| {
+            SliderField::new("Acceleration", Bind::bound(&mut s.accel), 1.0..=10.0).step(1.0).show(ui);
+            Switch::new(Bind::bound(&mut s.overlap)).label("Overlap closed shapes by 1 mm").show(ui);
+        });
+        if snapshot != (s.depth, s.force, s.speed, s.passes) {
+            s.material = MATERIALS.len() - 1; // edited by hand: Custom
+        }
+    });
+}
+
+fn cut_controls(ui: &mut Ui, s: &mut Studio) {
+
+    if s.cutting {
+        let (done, total) = s.progress.unwrap_or((0, 1));
+        Progress::new(done as f32 / total.max(1) as f32).show(ui);
+        if s.paused {
+            Notice::new(Tone::Warn, "Paused on the machine. Resume there, or press Stop.").show(ui);
+        }
+    } else if let Some(job) = s.confirm {
+        let what = if job == Job::Test { "a test cut (10 mm square)".to_string() } else { format!("{} shapes", s.doc.shapes.iter().filter(|x| x.cut).count()) };
+        Notice::new(Tone::Info, format!("Cut {what}? Check that the mat with your material is loaded.")).show(ui);
+        ui.horizontal(|ui| {
+            if Button::new("Cut now").variant(Variant::PRIMARY).show(ui).clicked() {
+                s.confirm = None;
+                s.start(job);
+            }
+            if Button::new("Cancel").show(ui).clicked() {
+                s.confirm = None;
+            }
+        });
+    } else {
+        let why = s.blocked(Job::Design);
+        if let Some(w) = &why {
+            Text::new(w.clone()).show(ui);
+        }
+        ui.horizontal(|ui| {
+            if Button::new("Send to machine").variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
+                s.confirm = Some(Job::Design);
+            }
+            if Button::new("Test cut").enabled(s.blocked(Job::Test).is_none()).show(ui).clicked() {
+                s.confirm = Some(Job::Test);
+            }
+        });
+    }
+    let stoppable = matches!(s.conn, Conn::On { .. });
+    if Button::new("Stop").variant(Variant::DANGER).enabled(stoppable).show(ui).clicked()
+        && let Some(l) = &s.link
+    {
+        l.stop(s.cutting);
+        s.note = "Stopping…".into();
+    }
+}
+
+fn page_panel(ui: &mut Ui, s: &mut Studio) {
+    let entries = [Entry::new(JobMat::M12x12, "12 × 12 in mat"), Entry::new(JobMat::M12x24, "12 × 24 in mat")];
+    let before = s.mat;
+    ui.add_enabled_ui(!s.cutting, |ui| {
+        Select::new("Mat", Bind::bound(&mut s.mat), &entries).show(ui);
+    });
+    if s.mat != before {
+        s.view.refit();
+    }
+    let (w, h) = s.mat_area();
+    Text::new(format!("Cut area {w:.0} × {h:.0} mm")).show(ui);
+    Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show grid").show(ui);
+    let mut snap = s.view.snap > 0.0;
+    Switch::new(Bind::bound(&mut snap)).label("Snap to 1 mm").show(ui);
+    s.view.snap = if snap { 1.0 } else { 0.0 };
+    let mut sides = s.view.sides as f64;
+    SliderField::new("Polygon and star points", Bind::bound(&mut sides), 3.0..=12.0).step(1.0).show(ui);
+    s.view.sides = sides.round() as u32;
+}
+
+fn options_bar(ui: &mut Ui, s: &mut Studio) {
+    ui.horizontal(|ui| {
+        if IconButton::new(icon("folder_open")).label("Open SVG…").show(ui).clicked() {
+            let ctx = ui.ctx().clone();
+            s.dialogs(&ctx).ask(FileDialog::open().title("Open SVG").filter("SVG", &["svg"]), Ask::OpenSvg);
+        }
+        ui.separator();
+        if IconButton::new(icon("undo")).label("Undo").enabled(s.doc.can_undo()).show(ui).clicked() {
+            s.doc.undo();
+        }
+        if IconButton::new(icon("redo")).label("Redo").enabled(s.doc.can_redo()).show(ui).clicked() {
+            s.doc.redo();
+        }
+        ui.separator();
+        let any = !s.doc.selected.is_empty();
+        if IconButton::new(icon("copy")).label("Duplicate").enabled(any).show(ui).clicked() {
+            s.doc.duplicate_selected();
+        }
+        if IconButton::new(icon("trash")).label("Delete").enabled(any).show(ui).clicked() {
+            s.doc.delete_selected();
+        }
+        if IconButton::new(icon("flip_horizontal")).label("Mirror left to right").enabled(any).show(ui).clicked() {
+            s.doc.mirror_selected(true);
+        }
+        if IconButton::new(icon("flip_vertical")).label("Mirror top to bottom").enabled(any).show(ui).clicked() {
+            s.doc.mirror_selected(false);
+        }
+        ui.separator();
+        if IconButton::new(icon("zoom_out")).label("Zoom out").show(ui).clicked() {
+            s.view.zoom_by(1.0 / 1.25, egui::Vec2::new(300.0, 300.0));
+        }
+        if IconButton::new(icon("zoom_in")).label("Zoom in").show(ui).clicked() {
+            s.view.zoom_by(1.25, egui::Vec2::new(300.0, 300.0));
+        }
+        if IconButton::new(icon("maximize_2")).label("Fit the mat").show(ui).clicked() {
+            s.view.refit();
+        }
+    });
+}
+
+fn status_bar(ui: &mut Ui, s: &mut Studio) {
+    ui.horizontal(|ui| {
+        let (st, _) = status_words(s.status);
+        let machine = match &s.conn {
+            Conn::On { .. } => st,
+            Conn::Connecting => "Connecting…".into(),
+            Conn::Off => "Not connected".into(),
+        };
+        if s.note != machine {
+            Text::new(machine).show(ui);
+            ui.separator();
+        }
+        Text::new(s.note.clone()).show(ui);
+        ui.separator();
+        Text::new(format!("{} shapes · zoom {:.0}%", s.doc.shapes.len(), s.view.zoom / 3.78 * 100.0)).show(ui);
+        if let Some((x, y)) = s.view.pointer {
+            ui.separator();
+            Text::new(format!("{x:.1}, {y:.1} mm")).show(ui);
+        }
+    });
+}
+
+impl ShellApp for Studio {
+    fn frame_input(&mut self) -> FrameInput {
+        FrameInput::new(self.env.clone())
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        self.events();
+        let ctx = ui.ctx().clone();
+        // shortcuts (the canvas handles Delete, arrows and Escape itself)
+        let (undo, redo, dup, all) = ctx.input(|i| {
+            let c = i.modifiers.command;
+            (
+                c && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
+                c && (i.key_pressed(egui::Key::Y) || (i.modifiers.shift && i.key_pressed(egui::Key::Z))),
+                c && i.key_pressed(egui::Key::D),
+                c && i.key_pressed(egui::Key::A),
+            )
+        });
+        if undo { self.doc.undo() }
+        if redo { self.doc.redo() }
+        if dup { self.doc.duplicate_selected() }
+        if all { self.doc.select_all() }
+        // files dropped on the window open as designs
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        for p in dropped {
+            self.open_svg(p);
+        }
+
+        AppShell::new(WindowKey::main())
+            .options_bar(true, |_| None, |ui: &mut Ui, _: &mut BodyCx<'_>, s: &mut Studio| options_bar(ui, s))
+            .status(true, |_| None, |ui: &mut Ui, _: &mut BodyCx<'_>, s: &mut Studio| status_bar(ui, s))
+            .body_label("Design")
+            .body(|ui: &mut Ui, _: &mut BodyCx<'_>, s: &mut Studio| {
+                let mut dock = s.dock.clone();
+                let specs = s.specs.clone();
+                DockArea::new("Dock", Bind::bound(&mut dock), &specs, &mut Bodies(s), DockConfig::default().native_windows(false)).show(ui);
+                s.dock = dock;
+            })
+            .show(ui, self);
+
+        if let Some(d) = &mut self.dialogs {
+            d.show_pending(None::<&winit::window::Window>);
+            let answers = d.take_answers();
+            for (ask, answer) in answers {
+                if let (Ask::OpenSvg, Answer::Paths(paths)) = (ask, answer)
+                    && let Some(p) = paths.into_iter().next()
+                {
+                    self.open_svg(p);
+                }
+            }
+        }
+        if self.cutting || matches!(self.conn, Conn::Connecting) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
 }
 
 fn main() {
-    if let Err(error) = craft::ui::shell::app::run(spec(), |_| App::new()) {
-        eprintln!("{error}");
+    let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]));
+    if let Err(e) = craft::ui::shell::app::run(spec, |_| Studio::new()) {
+        eprintln!("{e}");
         std::process::exit(1);
     }
 }

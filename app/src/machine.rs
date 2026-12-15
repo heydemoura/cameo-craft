@@ -1,101 +1,144 @@
-//! Machine link: the BLE worker driving the `cameo5a` core from the UI.
+//! Machine link: a worker thread that owns the BLE cutter (`cameo5a` core).
+//! Every byte still goes through the core's allowlist.
 
-use cameo5a::ble::{Cutter, Progress as BleProgress};
-use cameo5a::protocol::{parse_numbers, tool_name, Status};
-use cameo5a::job::{self, Mat, Settings as JobSettings};
+use cameo5a::ble::{Cancel, Cancelled, Cutter, Progress};
+use cameo5a::job::{self, Contour, Settings};
+use cameo5a::protocol::{Esc, Status, parse_numbers, tool_name};
+use craft::egui::Context;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
-use tokio::sync::mpsc as tmosc;
+use tokio::sync::mpsc as tmpsc;
 
-/// What the worker reports to the UI.
+/// What the worker reports.
 pub enum Event {
-    Connected { model: String, holder1: String },
-    Disconnected,
+    Connecting,
+    Connected { model: String, holders: Vec<i64>, cancel: Cancel },
+    Disconnected(Option<String>),
     Status(Status),
-    Position(Vec<i64>),
-    Note(String),
     Progress { done: usize, total: usize },
+    Paused(bool),
     JobDone(Result<(), String>),
+    Note(String),
 }
 
-/// What the UI asks the worker to do.
+/// What the UI asks for.
 pub enum Cmd {
     Connect,
     Disconnect,
-    Cut { contours: Vec<Vec<(f64, f64)>>, settings: JobSettings, mat: Mat },
     Stop,
-    Refresh,
+    Cut { contours: Vec<Contour>, settings: Settings },
 }
 
-/// The UI's handle on the worker.
+/// The UI's side of the worker.
 pub struct Link {
-    pub tx: tmosc::UnboundedSender<Cmd>,
-    pub rx: mpsc::Receiver<Event>,
+    tx: tmpsc::UnboundedSender<Cmd>,
+    rx: mpsc::Receiver<Event>,
+    /// Set while connected: Stop flips it so a running job aborts at once.
+    cancel: Option<Cancel>,
 }
 
-/// Runs the worker: owns the BLE cutter for the app's lifetime.
-fn worker(mut rx: tmosc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>) {
-    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+impl Link {
+    pub fn spawn(ctx: Context) -> Link {
+        let (tx, cmd_rx) = tmpsc::unbounded_channel();
+        let (ev_tx, rx) = mpsc::channel();
+        std::thread::spawn(move || worker(cmd_rx, ev_tx, ctx));
+        Link { tx, rx, cancel: None }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+
+    /// Aborts a running job (the worker then sends stop) or stops an idle machine.
+    pub fn stop(&self, cutting: bool) {
+        match (&self.cancel, cutting) {
+            (Some(c), true) => c.store(true, Ordering::SeqCst),
+            _ => self.send(Cmd::Stop),
+        }
+    }
+
+    /// Everything that arrived since the last call.
+    pub fn drain(&mut self) -> Vec<Event> {
+        let events: Vec<Event> = self.rx.try_iter().collect();
+        for e in &events {
+            match e {
+                Event::Connected { cancel, .. } => self.cancel = Some(cancel.clone()),
+                Event::Disconnected(_) => self.cancel = None,
+                _ => {}
+            }
+        }
+        events
+    }
+}
+
+fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: Context) {
+    let send = move |e: Event| {
+        let _ = tx.send(e);
+        ctx.request_repaint();
+    };
+    let Ok(rt) = tokio::runtime::Runtime::new() else {
+        send(Event::Note("Couldn't start the Bluetooth worker".into()));
+        return;
+    };
     rt.block_on(async move {
         let mut cutter: Option<Cutter> = None;
+        let mut tick = tokio::time::interval(Duration::from_secs(2));
         loop {
-            let Some(cmd) = rx.recv().await else { break };
-            match cmd {
-                Cmd::Connect => {
-                    let _ = tx.send(Event::Note("Looking for the CAMEO…".into()));
-                    match Cutter::connect(None, 10, false).await {
-                        Ok(mut c) => {
-                            let model = String::from_utf8_lossy(&c.query("FG").await.unwrap_or_default())
-                                .trim_end_matches('\x03').trim().to_string();
-                            let tools = parse_numbers(&c.esc_query(cameo5a::protocol::Esc::Tool).await.unwrap_or_default());
-                            let _ = tx.send(Event::Connected { model: model.clone(), holder1: tool_name(*tools.first().unwrap_or(&0)).into() });
-                            match c.status().await {
-                                Ok(s) => { let _ = tx.send(Event::Status(s)); }
-                                Err(e) => { let _ = tx.send(Event::Note(format!("status read failed: {e:#}"))); }
-                            }
-                            match c.query("G").await {
-                                Ok(g) => { let _ = tx.send(Event::Position(parse_numbers(&g))); }
-                                Err(_) => {}
-                            }
-                            cutter = Some(c);
-                        }
-                        Err(e) => {
-                            let _ = tx.send(Event::Note(format!("connect failed: {e:#}")));
-                        }
-                    }
-                }
-                Cmd::Disconnect => {
-                    if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
-                    let _ = tx.send(Event::Disconnected);
-                }
-                Cmd::Refresh => {
-                    if let Some(c) = cutter.as_mut() {
-                        if let Ok(s) = c.status().await { let _ = tx.send(Event::Status(s)); }
-                        if let Ok(g) = c.query("G").await { let _ = tx.send(Event::Position(parse_numbers(&g))); }
-                    }
-                }
-                Cmd::Stop => {
-                    if let Some(c) = cutter.as_mut() {
-                        if let Err(e) = c.stop().await { let _ = tx.send(Event::Note(format!("stop failed: {e:#}"))); }
-                    }
-                }
-                Cmd::Cut { contours, settings, mat } => {
-                    let Some(c) = cutter.as_mut() else {
-                        let _ = tx.send(Event::JobDone(Err("not connected".into())));
-                        continue;
-                    };
-                    match job::build(&settings, &contours) {
-                        Ok(j) => {
-                            let mut progress = |p: BleProgress| {
-                                if let BleProgress::Batch { done, total } = p {
-                                    let _ = tx.send(Event::Progress { done, total });
+            tokio::select! {
+                cmd = rx.recv() => {
+                    let Some(cmd) = cmd else { break };
+                    match cmd {
+                        Cmd::Connect => {
+                            send(Event::Connecting);
+                            match connect().await {
+                                Ok((c, model, holders)) => {
+                                    send(Event::Connected { model, holders, cancel: c.cancel.clone() });
+                                    cutter = Some(c);
+                                    tick.reset_immediately();
                                 }
-                            };
-                            let r = c.run_job(&j, mat, &mut progress).await;
-                            let _ = tx.send(Event::Status(c.status().await.unwrap_or(Status::Unknown(0))));
-                            let _ = tx.send(Event::JobDone(r.map_err(|e| format!("{e:#}"))));
+                                Err(e) => send(Event::Disconnected(Some(format!("Couldn't connect: {e:#}")))),
+                            }
                         }
-                        Err(e) => { let _ = tx.send(Event::JobDone(Err(format!("{e:#}")))); }
+                        Cmd::Disconnect => {
+                            if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
+                            send(Event::Disconnected(None));
+                        }
+                        Cmd::Stop => if let Some(c) = cutter.as_mut() {
+                            match c.stop().await {
+                                Ok(()) => send(Event::Note("Stop sent".into())),
+                                Err(e) => send(Event::Note(format!("Stop failed: {e:#}"))),
+                            }
+                        },
+                        Cmd::Cut { contours, settings } => {
+                            let Some(c) = cutter.as_mut() else {
+                                send(Event::JobDone(Err("Not connected".into())));
+                                continue;
+                            };
+                            let r = match job::build(&settings, &contours) {
+                                Ok(j) => {
+                                    let s2 = send.clone();
+                                    c.run_job(&j, settings.mat, &mut move |p| s2(match p {
+                                        Progress::Batch { done, total } => Event::Progress { done, total },
+                                        Progress::Paused => Event::Paused(true),
+                                        Progress::Resumed => Event::Paused(false),
+                                    })).await.map_err(|e| if e.is::<Cancelled>() { "Stopped".to_string() } else { format!("{e:#}") })
+                                }
+                                Err(e) => Err(format!("{e:#}")),
+                            };
+                            c.cancel.store(false, Ordering::SeqCst);
+                            send(Event::JobDone(r));
+                            tick.reset_immediately();
+                        }
+                    }
+                }
+                _ = tick.tick() => if let Some(c) = cutter.as_mut() {
+                    match c.status().await {
+                        Ok(s) => send(Event::Status(s)),
+                        Err(e) => {
+                            if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
+                            send(Event::Disconnected(Some(format!("Lost the machine: {e:#}"))));
+                        }
                     }
                 }
             }
@@ -103,25 +146,13 @@ fn worker(mut rx: tmosc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>) {
     });
 }
 
-/// Spawns the worker and returns the UI's link to it.
-pub fn link() -> Link {
-    let (cmd_tx, cmd_rx) = tmosc::unbounded_channel();
-    let (ev_tx, ev_rx) = mpsc::channel();
-    std::thread::spawn(move || worker(cmd_rx, ev_tx));
-    Link { tx: cmd_tx, rx: ev_rx }
+async fn connect() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
+    let mut c = Cutter::connect(None, 10, false).await?;
+    let model = String::from_utf8_lossy(&c.query("FG").await?).trim_end_matches('\x03').trim().to_string();
+    let holders = parse_numbers(&c.esc_query(Esc::Tool).await?);
+    Ok((c, model, holders))
 }
 
-/// Polls the event queue for at most `dur`, collecting what arrived.
-pub fn drain(link: &Link, dur: Duration) -> Vec<Event> {
-    let mut out = vec![];
-    let deadline = std::time::Instant::now() + dur;
-    loop {
-        let now = std::time::Instant::now();
-        if now >= deadline { break; }
-        match link.rx.recv_timeout(deadline - now) {
-            Ok(e) => out.push(e),
-            Err(_) => break,
-        }
-    }
-    out
+pub fn holder_name(holders: &[i64]) -> &'static str {
+    tool_name(holders.first().copied().unwrap_or(0))
 }
