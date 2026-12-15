@@ -45,23 +45,40 @@ impl Cutter {
         let service = uuid(protocol::SERVICE);
         adapter.start_scan(ScanFilter::default()).await?;
         let deadline = Instant::now() + Duration::from_secs(scan_secs);
-        let dev = loop {
-            let mut found = None;
+        // A dual-mode cutter shows up twice on Linux: its BLE identity (which
+        // advertises the service) and a classic BR/EDR one that BlueZ can't
+        // open ("No more profiles to connect to"). Prefer the one with the
+        // service; a name-only match waits a little for it, then every
+        // candidate is tried in turn.
+        let mut name_since: Option<Instant> = None;
+        let candidates = loop {
+            let (mut svc, mut named) = (Vec::new(), Vec::new());
             for p in adapter.peripherals().await? {
                 let Some(props) = p.properties().await? else { continue };
-                let pname = props.local_name.unwrap_or_default();
-                let hit = match name {
+                let pname = props.local_name.clone().unwrap_or_default();
+                let by_name = match name {
                     Some(n) => pname.to_lowercase().contains(&n.to_lowercase()),
-                    None => props.services.contains(&service) || pname.to_uppercase().starts_with("CAMEO"),
+                    None => pname.to_uppercase().starts_with("CAMEO"),
                 };
-                if hit {
-                    eprintln!("found {pname} ({})", p.id());
-                    found = Some(p);
-                    break;
+                let by_svc = props.services.contains(&service);
+                if by_svc && (by_name || name.is_none()) {
+                    eprintln!("found {pname} ({}) with service", p.id());
+                    svc.push(p);
+                } else if by_name {
+                    named.push((pname, p));
                 }
             }
-            if let Some(p) = found {
-                break p;
+            let found = !svc.is_empty() || !named.is_empty();
+            if found {
+                name_since.get_or_insert_with(Instant::now);
+            }
+            let waited = name_since.is_some_and(|t| t.elapsed() > Duration::from_secs(4));
+            if (!svc.is_empty() && named.is_empty()) || (found && (waited || Instant::now() > deadline)) {
+                for (n, p) in &named {
+                    eprintln!("found {n} ({})", p.id());
+                }
+                svc.extend(named.into_iter().map(|(_, p)| p));
+                break svc;
             }
             if Instant::now() > deadline {
                 bail!("no CAMEO found after {scan_secs}s (is it on, and not connected to another app?)");
@@ -69,7 +86,23 @@ impl Cutter {
             sleep(Duration::from_millis(300)).await;
         };
         adapter.stop_scan().await.ok();
-        dev.connect().await.context("connecting")?;
+        let mut last = None;
+        let mut dev = None;
+        for p in candidates {
+            match p.connect().await {
+                Ok(()) => {
+                    dev = Some(p);
+                    break;
+                }
+                Err(e) => {
+                    eprintln!("connecting {} failed: {e}", p.id());
+                    last = Some(e);
+                }
+            }
+        }
+        let Some(dev) = dev else {
+            return Err(anyhow!(last.map(|e| e.to_string()).unwrap_or_default())).context("connecting");
+        };
         dev.discover_services().await?;
         let chars = dev.characteristics();
         let find = |u: &str| chars.iter().find(|c| c.uuid == uuid(u)).cloned().ok_or_else(|| anyhow!("characteristic {u} missing"));
