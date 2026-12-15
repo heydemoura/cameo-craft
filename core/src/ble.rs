@@ -51,7 +51,20 @@ impl Cutter {
         step("opening the adapter");
         let manager = bounded(Duration::from_secs(10), "opening Bluetooth", Manager::new()).await??;
         let adapter = bounded(Duration::from_secs(10), "listing adapters", manager.adapters())
-            .await??
+            .await
+            .map_err(|e| {
+                // CoreBluetooth answers the first adapter request only once the
+                // Bluetooth permission is decided; a rebuilt (re-signed) app
+                // can lose its grant and can't show the prompt from a terminal.
+                if cfg!(target_os = "macos") {
+                    e.context(
+                        "macOS hasn't given this build Bluetooth access: open the app once from Finder to get \
+                         the prompt, or allow it in System Settings → Privacy & Security → Bluetooth",
+                    )
+                } else {
+                    e
+                }
+            })??
             .into_iter()
             .next()
             .ok_or_else(|| anyhow!("no Bluetooth adapter"))?;
