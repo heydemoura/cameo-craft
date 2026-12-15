@@ -1,0 +1,155 @@
+//! Build a cut job (list of commands) from contours in millimetres.
+
+use crate::protocol::mm_to_su;
+use anyhow::{bail, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Mat {
+    /// 12x12 in cutting mat
+    #[value(name = "12x12")]
+    M12x12,
+    /// 12x24 in cutting mat
+    #[value(name = "12x24")]
+    M12x24,
+}
+
+impl Mat {
+    pub fn tg(self) -> u8 {
+        match self {
+            Mat::M12x12 => 1,
+            Mat::M12x24 => 2,
+        }
+    }
+    /// Cut area (feed, carriage) in SU, as sent with `Z`.
+    pub fn area_su(self) -> (i64, i64) {
+        match self {
+            Mat::M12x12 => (6066, 6066),
+            Mat::M12x24 => (12162, 6066),
+        }
+    }
+    /// Reply expected to `U` after the header, when known.
+    pub fn expected_u(self) -> Option<(i64, i64)> {
+        match self {
+            Mat::M12x12 => Some((6100, 6100)),
+            Mat::M12x24 => None, // not verified on the machine yet
+        }
+    }
+    /// Cut area in mm (width = carriage axis x, height = feed axis y).
+    pub fn area_mm(self) -> (f64, f64) {
+        let (feed, carriage) = self.area_su();
+        (carriage as f64 / 20.0, feed as f64 / 20.0)
+    }
+}
+
+#[derive(Debug, Clone, clap::Args)]
+pub struct Settings {
+    #[arg(long, value_enum, default_value = "12x12")]
+    pub mat: Mat,
+    /// Speed 1..30
+    #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(1..=30))]
+    pub speed: u8,
+    /// Force 1..40
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=40))]
+    pub force: u8,
+    /// Acceleration 1..10
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
+    pub accel: u8,
+    /// Blade offset 0..99
+    #[arg(long, default_value_t = 18, value_parser = clap::value_parser!(u8).range(0..=99))]
+    pub offset: u8,
+    /// AutoBlade depth 0..10
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(0..=10))]
+    pub depth: u8,
+}
+
+/// A polyline in mm: x to the right, y down, origin at the mat's top-left.
+pub type Contour = Vec<(f64, f64)>;
+
+pub fn header(mat: Mat) -> Vec<String> {
+    vec![format!("TG{}", mat.tg()), "FN0".into(), "TB50,0".into()]
+}
+
+pub fn setup(s: &Settings) -> Vec<String> {
+    let (feed, carriage) = s.mat.area_su();
+    vec![
+        "\\30,30".into(),
+        format!("Z{feed},{carriage}"),
+        "J1".into(),
+        format!("!{},1", s.speed),
+        format!("FX{},1", s.force),
+        format!("TJ{}", s.accel),
+        format!("FC{},1,1", s.offset),
+        "FE0,1".into(),
+        "FF1,1,1".into(),
+        format!("TF{},1", s.depth), // must stay last in the setup block
+    ]
+}
+
+pub fn trailer() -> Vec<String> {
+    vec!["\\0,0".into(), "M0,0".into(), "FN0".into(), "TB50,0".into()]
+}
+
+/// Point in mm → (feed, carriage) SU.
+pub fn su(p: (f64, f64)) -> (i64, i64) {
+    (mm_to_su(p.1), mm_to_su(p.0))
+}
+
+pub fn contours(mat: Mat, contours: &[Contour]) -> Result<Vec<String>> {
+    let (max_feed, max_car) = mat.area_su();
+    let mut out = vec![];
+    for c in contours.iter().filter(|c| c.len() >= 2) {
+        let mut last = None;
+        for (i, &p) in c.iter().enumerate() {
+            let (a, b) = su(p);
+            if !(0..=max_feed).contains(&a) || !(0..=max_car).contains(&b) {
+                bail!("point ({:.2}, {:.2}) mm is outside the {:?} cut area", p.0, p.1, mat);
+            }
+            if last == Some((a, b)) {
+                continue;
+            }
+            out.push(format!("{}{a},{b}", if i == 0 { 'M' } else { 'D' }));
+            last = Some((a, b));
+        }
+    }
+    Ok(out)
+}
+
+/// Body of a job sent after the status/tool/unit checks.
+pub struct Job {
+    pub header: Vec<String>,
+    pub body: Vec<String>,
+}
+
+pub fn build(s: &Settings, cs: &[Contour]) -> Result<Job> {
+    let mut body = setup(s);
+    body.extend(contours(s.mat, cs)?);
+    body.extend(trailer());
+    Ok(Job { header: header(s.mat), body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn defaults() -> Settings {
+        Settings { mat: Mat::M12x12, speed: 5, force: 10, accel: 3, offset: 18, depth: 1 }
+    }
+
+    #[test]
+    fn matches_verified_job_bytes() {
+        let j = build(&defaults(), &[vec![(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 10.0)]]).unwrap();
+        assert_eq!(j.header.join("\x03") + "\x03", "TG1\x03FN0\x03TB50,0\x03");
+        let setup = "\\30,30\x03Z6066,6066\x03J1\x03!5,1\x03FX10,1\x03TJ3\x03FC18,1,1\x03FE0,1\x03FF1,1,1\x03TF1,1\x03";
+        let body = j.body.join("\x03") + "\x03";
+        assert!(body.starts_with(setup));
+        // x right / y down → M<y>,<x>
+        assert!(body.contains("M200,200\x03D200,1200\x03D1200,1200\x03D200,200\x03"));
+        assert!(body.ends_with("\\0,0\x03M0,0\x03FN0\x03TB50,0\x03"));
+    }
+
+    #[test]
+    fn refuses_out_of_area() {
+        assert!(contours(Mat::M12x12, &[vec![(0.0, 0.0), (400.0, 0.0)]]).is_err());
+        assert!(contours(Mat::M12x24, &[vec![(0.0, 0.0), (0.0, 600.0)]]).is_ok());
+    }
+}
