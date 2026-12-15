@@ -1,26 +1,61 @@
-//! The design view: the mat, its grid and the shapes, with the select and
-//! drawing tools. Plain egui painting inside the dock's canvas group; colours
-//! come from the window's visuals so every theme applies.
+//! The mat is a Craft Canvas. Its view, rulers, grid and gestures share one
+//! transform from document millimetres to screen points.
 
 use crate::doc::{Doc, Kind, Pt, Shape, rotate};
-use craft::keymap::{Chord, Key, Mods};
-use craft::ui::runtime::focus::{KeyUse, host_canvas};
-use craft::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Shape as EShape, Stroke, StrokeKind, Ui, Vec2};
+use craft::behavior::kurbo::{Point, Size};
+use craft::behavior::{
+    CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
+    ZoomScheme,
+};
+use craft::egui::{CornerRadius, Pos2, Rect, Ui, Vec2};
+use craft::ui::canvas::{
+    Canvas, NavigationOptions, PageFrame, Pasteboard, PasteboardColor, RulerText, Rulers, ViewTarget, WheelScheme, pan,
+};
+use craft::ui::canvas_controls::CanvasGrid;
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
+use craft::ui::primitives::{HandleShape, PaintShape, StrokeWidth};
+use craft::ui::runtime::env::{Env, UnitKind, with_env};
+use craft::ui::runtime::{cursor, keys, measure, pointer};
+use craft::ui::style::{DataColor, StateSet, rgba_color};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+const MM_PER_INCH: f64 = 25.4;
+/// Logical screen points per mm at the studio's 100% zoom.
+pub const POINTS_PER_MM: f64 = 96.0 / MM_PER_INCH;
+const MIN_ZOOM: f64 = 0.2;
+const MAX_ZOOM: f64 = 80.0;
+
+/// Craft measures its zoom limits in device pixels. Keep the same logical
+/// scale for wheel, pinch, fit and toolbar commands on every display.
+fn mat_zoom(pixels_per_point: f32) -> ZoomScheme {
+    ZoomScheme::new(ZoomScheme::PHOTOSHOP.rungs, ZoomFloor::Fixed(MIN_ZOOM / POINTS_PER_MM), MAX_ZOOM / POINTS_PER_MM)
+        .with_hundred(POINTS_PER_MM * f64::from(pixels_per_point))
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet, craft::ui::contract::MemoProps, craft::ui::contract::PlainData,
+)]
+#[command(prefix = "cameoTool")]
 pub enum Tool {
+    #[command(label = "Select", icon = "selection_arrow", kind = "tool", group = "tools", default = "V")]
     Select,
+    #[command(label = "Pan", icon = "hand", kind = "tool", group = "tools", default = "H")]
     Pan,
+    #[command(label = "Rectangle", icon = "rectangle", kind = "tool", group = "tools", default = "R")]
     Rect,
+    #[command(label = "Ellipse", icon = "circle", kind = "tool", group = "tools", default = "E")]
     Ellipse,
+    #[command(label = "Line", icon = "slash", kind = "tool", group = "tools", default = "L")]
     Line,
+    #[command(label = "Polygon", icon = "pentagon", kind = "tool", group = "tools", default = "P")]
     Polygon,
+    #[command(label = "Star", icon = "star", kind = "tool", group = "tools", default = "S")]
     Star,
+    #[command(label = "Text", icon = "text", kind = "tool", group = "tools", default = "T")]
     Text,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 8] = [Tool::Select, Tool::Pan, Tool::Text, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star];
+    pub const ALL: [Tool; 8] = [Tool::Select, Tool::Pan, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star, Tool::Text];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -32,19 +67,6 @@ impl Tool {
             Tool::Polygon => "Polygon",
             Tool::Star => "Star",
             Tool::Text => "Text",
-        }
-    }
-
-    pub fn icon(self) -> &'static str {
-        match self {
-            Tool::Select => "pointer",
-            Tool::Pan => "hand",
-            Tool::Rect => "rectangle",
-            Tool::Ellipse => "circle",
-            Tool::Line => "slash",
-            Tool::Polygon => "pentagon",
-            Tool::Star => "star",
-            Tool::Text => "text",
         }
     }
 
@@ -69,7 +91,7 @@ const HANDLES: [Handle; 8] =
 
 enum Drag {
     None,
-    Pan,
+    Pan { last: Pos2 },
     Move { from: Pt, orig: Vec<Shape> },
     Resize { handle: Handle, orig: Shape },
     Rotate { from: f64, orig: Vec<Shape>, center: Pt },
@@ -78,10 +100,8 @@ enum Drag {
 }
 
 pub struct View {
-    /// Screen points per mm.
-    pub zoom: f32,
-    /// Screen offset of the mat origin from the canvas rect's top-left.
-    pub pan: Vec2,
+    camera: CanvasView,
+    /// Keep the whole mat in view as the dock changes until the user navigates.
     fitted: bool,
     drag: Drag,
     /// Where the pointer is on the mat, for the status bar.
@@ -92,7 +112,7 @@ pub struct View {
     pub sides: u32,
     /// The last drag's marquee/new-shape box, drawn while dragging.
     rubber: Option<(Pt, Pt)>,
-    /// A text just placed, for the Shape panel to focus.
+    /// A text just placed, for the properties panel to focus.
     pub new_text: Option<u64>,
     /// A problem to show in the status bar (e.g. no fonts).
     pub error: Option<String>,
@@ -100,86 +120,40 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        View { zoom: 2.0, pan: Vec2::new(40.0, 40.0), fitted: false, drag: Drag::None, pointer: None, show_grid: true, snap: 0.0, sides: 5, rubber: None, new_text: None, error: None }
-    }
-}
-
-/// What the view needs to draw beyond the document.
-pub struct Mat {
-    /// Cut area (width, height) in mm.
-    pub area: (f64, f64),
-    /// The window's theme is dark.
-    pub dark: bool,
-}
-
-/// The view's colours for one appearance.
-struct Ink {
-    back: Color32,
-    frame: Color32,
-    sheet: Color32,
-    edge: Color32,
-    label: Color32,
-    minor: Color32,
-    major: Color32,
-    cut: Color32,
-    nocut: Color32,
-    accent: Color32,
-    handle: Color32,
-}
-
-impl Ink {
-    fn of(dark: bool) -> Ink {
-        if dark {
-            Ink {
-                back: Color32::from_rgb(24, 26, 29),
-                frame: Color32::from_rgb(40, 66, 82),
-                sheet: Color32::from_rgb(33, 37, 41),
-                edge: Color32::from_rgb(70, 78, 86),
-                label: Color32::from_rgb(150, 158, 166),
-                minor: Color32::from_rgb(44, 49, 54),
-                major: Color32::from_rgb(64, 71, 78),
-                cut: Color32::from_rgb(255, 104, 116),
-                nocut: Color32::from_rgb(140, 146, 152),
-                accent: Color32::from_rgb(88, 166, 255),
-                handle: Color32::from_rgb(24, 26, 29),
-            }
-        } else {
-            Ink {
-                back: Color32::from_rgb(232, 234, 237),
-                frame: Color32::from_rgb(132, 178, 202),
-                sheet: Color32::from_rgb(252, 252, 250),
-                edge: Color32::from_rgb(160, 168, 176),
-                label: Color32::from_rgb(92, 100, 108),
-                minor: Color32::from_rgb(233, 236, 239),
-                major: Color32::from_rgb(206, 212, 218),
-                cut: Color32::from_rgb(208, 36, 54),
-                nocut: Color32::from_rgb(130, 136, 142),
-                accent: Color32::from_rgb(20, 110, 230),
-                handle: Color32::WHITE,
-            }
+        Self {
+            camera: CanvasView::new(Rect::NOTHING, Point::ZERO, POINTS_PER_MM),
+            fitted: true,
+            drag: Drag::None,
+            pointer: None,
+            show_grid: true,
+            snap: 0.0,
+            sides: 5,
+            rubber: None,
+            new_text: None,
+            error: None,
         }
     }
 }
 
+pub struct Mat {
+    /// Cut area (width, height) in mm.
+    pub area: (f64, f64),
+}
+
 impl View {
-    pub fn fit(&mut self, rect: Rect, mat: &Mat) {
-        let pad = 48.0;
-        let z = ((rect.width() - 2.0 * pad) / mat.area.0 as f32).min((rect.height() - 2.0 * pad) / mat.area.1 as f32).max(0.2);
-        self.zoom = z;
-        let size = Vec2::new(mat.area.0 as f32, mat.area.1 as f32) * z;
-        self.pan = (rect.size() - size) / 2.0;
-        self.fitted = true;
+    /// Screen points per mm.
+    pub fn zoom(&self) -> f32 {
+        self.camera.zoom as f32
     }
 
-    pub fn zoom_by(&mut self, factor: f32, about: Vec2) {
-        let z = (self.zoom * factor).clamp(0.2, 80.0);
-        let k = z / self.zoom;
-        self.pan = about - (about - self.pan) * k;
-        self.zoom = z;
+    /// A toolbar zoom keeps the point at the centre of this dock pane still.
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.camera.zoom = (self.camera.zoom * f64::from(factor)).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.fitted = false;
     }
 
     pub fn refit(&mut self) {
-        self.fitted = false;
+        self.fitted = true;
     }
 
     fn snap_pt(&self, p: Pt) -> Pt {
@@ -188,113 +162,111 @@ impl View {
 
     /// Shows the view; returns true when the document changed.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, doc: &mut Doc, mat: &Mat, tool: &mut Tool) -> bool {
-        if !self.fitted {
-            self.fit(rect, mat);
+        let scheme = mat_zoom(ui.pixels_per_point());
+        let target = ViewTarget::new(Size::new(mat.area.0, mat.area.1)).fit_ceiling(scheme.max_device());
+        let axis = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(false)).with_labels(TickLabels::Signed), UnitKind::Millimetres);
+        let rulers = Rulers::new("Mat rulers (mm)", Bind::given(Point::ZERO)).interactive(false);
+        let mut navigation = NavigationOptions::default();
+        navigation.wheel = WheelScheme::Zoom;
+        navigation.zoom_at_pointer_off_document = true;
+        navigation.overscroll = true;
+        let env = Env::of(ui);
+        let tokens = &env.tokens;
+        let colors = &tokens.color;
+        let sheet = PageFrame::new(target.bounds()).active(true).fill(DataColor::new(rgba_color(colors.surface.lane)));
+        let shown = with_env(
+            ui,
+            |scope| {
+                scope.values.set(scheme);
+            },
+            |ui| {
+                Canvas::new("Cutting mat")
+                    .document(target)
+                    .pasteboard(PasteboardColor::Custom(DataColor::new(rgba_color(colors.surface.control))))
+                    .view(Bind::bound(&mut self.camera))
+                    .fitted(self.fitted)
+                    .navigation(navigation)
+                    .keys_to_body(true)
+                    .with_rulers(Some(rulers))
+                    .rulers(axis, axis)
+                    .show_at(ui, rect, |ui, body| {
+                        let _ = Pasteboard::new("Mat", std::slice::from_ref(&sheet)).show_at(ui, body.rect);
+                        if self.show_grid {
+                            // Inch markings on the physical mat, subdivided into quarters.
+                            let _ = CanvasGrid::new("Mat grid")
+                                .spacing((MM_PER_INCH, MM_PER_INCH).into())
+                                .subdivisions(4)
+                                .bounds(target.bounds())
+                                .color(DataColor::new(rgba_color(colors.line.control_edge)))
+                                .picture()
+                                .show_at(ui, body.rect);
+                        }
+                    })
+            },
+        )
+        .output;
+        if measure::active(ui.ctx()) {
+            return false;
         }
-        let id = ui.scope_id().with("design-view");
-        let resp = ui.interact(rect, id, Sense::click_and_drag());
-        // The window's document canvas. Edit keys (undo, select all, delete)
-        // fire the framework's edit commands, handled in `Studio::output`;
-        // Ctrl+D (duplicate) is claimed for the canvas.
-        const CLAIMS: &[Chord] = &[Chord::new(Mods::CMD, Key::D)];
-        host_canvas(ui.ctx(), id, KeyUse::CANVAS.with_claims(CLAIMS));
-        let painter = ui.painter_at(rect);
-        let ink = Ink::of(mat.dark);
-        let origin = rect.min + self.pan;
-        let z = self.zoom;
-        let to_s = |p: Pt| Pos2::new(origin.x + p.0 as f32 * z, origin.y + p.1 as f32 * z);
-        let to_m = |p: Pos2| (((p.x - origin.x) / z) as f64, ((p.y - origin.y) / z) as f64);
+        let Some(space) = shown.space else { return false };
+        self.fitted &= !shown.navigated;
+        let view = space.view;
+        let to_s = |p: Pt| view.to_screen(Point::new(p.0, p.1));
+        let to_m = |p: Pos2| {
+            let point = view.to_doc(p);
+            (point.x, point.y)
+        };
         let mut changed = false;
         let mut placed = false;
 
-        // --- mat and grid
-        painter.rect_filled(rect, 0.0, ink.back);
-        let area = Rect::from_min_max(to_s((0.0, 0.0)), to_s(mat.area));
-        let frame = area.expand(12.0 * z.min(2.0));
-        painter.rect_filled(frame, 6.0, ink.frame);
-        painter.rect_filled(area, 0.0, ink.sheet);
-        if self.show_grid {
-            let (minor, major) = (ink.minor, ink.major);
-            let step = if z * 25.4 / 4.0 > 6.0 { 25.4 / 4.0 } else { 25.4 };
-            let mut i = 0;
-            loop {
-                let d = i as f64 * step;
-                if d > mat.area.0.max(mat.area.1) {
-                    break;
-                }
-                let is_major = (d / 25.4).fract().abs() < 1e-6 || (d / 25.4).fract() > 0.9999;
-                let s = Stroke::new(1.0, if is_major { major } else { minor });
-                if d <= mat.area.0 {
-                    painter.line_segment([to_s((d, 0.0)), to_s((d, mat.area.1))], s);
-                }
-                if d <= mat.area.1 {
-                    painter.line_segment([to_s((0.0, d)), to_s((mat.area.0, d))], s);
-                }
-                i += 1;
-            }
-        }
-        painter.rect_stroke(area, 0.0, Stroke::new(1.0, ink.edge), StrokeKind::Outside);
-        // inch numbers along the top and left
-        let font = egui::FontId::proportional(10.0);
-        let label = ink.label;
-        let mut n = 0;
-        while n as f64 * 25.4 <= mat.area.0.max(mat.area.1) + 0.01 {
-            let d = n as f64 * 25.4;
-            if d <= mat.area.0 + 0.01 {
-                painter.text(to_s((d, 0.0)) - Vec2::new(0.0, 4.0), egui::Align2::CENTER_BOTTOM, n.to_string(), font.clone(), label);
-            }
-            if d <= mat.area.1 + 0.01 && n > 0 {
-                painter.text(to_s((0.0, d)) - Vec2::new(6.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), font.clone(), label);
-            }
-            n += 1;
-        }
-
-        // --- shapes
-        let (cut, nocut) = (ink.cut, ink.nocut);
-        for s in &doc.shapes {
-            let col = if s.cut { cut } else { nocut };
-            for c in s.world() {
-                let pts: Vec<Pos2> = c.iter().map(|&p| to_s(p)).collect();
-                painter.add(EShape::line(pts, Stroke::new(1.5, col)));
-            }
-        }
-
-        // --- selection chrome
-        let accent = ink.accent;
         let single = if doc.selected.len() == 1 { doc.selection().next().cloned() } else { None };
-        let mut handle_pts: Vec<(Handle, Pos2)> = vec![];
-        let mut rot_handle: Option<Pos2> = None;
-        if let Some(s) = &single {
-            let c = s.corners().map(to_s);
-            painter.add(EShape::closed_line(c.to_vec(), Stroke::new(1.0, accent)));
-            for h in HANDLES {
-                let p = rotate((s.x + (h.0 as f64 + 1.0) / 2.0 * s.w, s.y + (h.1 as f64 + 1.0) / 2.0 * s.h), s.center(), s.rot);
-                handle_pts.push((h, to_s(p)));
+        let mut handle_pts = Vec::new();
+        let mut rot_handle = None;
+        let handles = tokens.size.handle;
+        space.paint_overlay(ui, |draw, style| {
+            for shape in &doc.shapes {
+                let ink = style.color(if shape.cut { colors.status.bad.fg } else { colors.text.muted });
+                for contour in shape.world() {
+                    draw.stroke_path(contour.into_iter().map(to_s).collect(), StrokeWidth::Medium, ink);
+                }
             }
-            let top = rotate((s.x + s.w / 2.0, s.y), s.center(), s.rot);
-            let dir = rotate((0.0, -1.0), (0.0, 0.0), s.rot);
-            let rp = to_s(top) + Vec2::new(dir.0 as f32, dir.1 as f32) * 24.0;
-            painter.line_segment([to_s(top), rp], Stroke::new(1.0, accent));
-            painter.circle(rp, 5.0, ink.handle, Stroke::new(1.5, accent));
-            rot_handle = Some(rp);
-            for (_, p) in &handle_pts {
-                painter.rect(Rect::from_center_size(*p, Vec2::splat(8.0)), 1.0, ink.handle, Stroke::new(1.5, accent), StrokeKind::Middle);
-            }
-        } else if let Some((lo, hi)) = doc.selection_bounds() {
-            painter.rect_stroke(Rect::from_min_max(to_s(lo), to_s(hi)), 0.0, Stroke::new(1.0, accent), StrokeKind::Outside);
-        }
-        if let Some((a, b)) = self.rubber {
-            let r = Rect::from_two_pos(to_s(a), to_s(b));
-            painter.rect(r, 0.0, accent.gamma_multiply(0.08), Stroke::new(1.0, accent), StrokeKind::Middle);
-        }
 
-        // --- input
-        let hover = resp.hover_pos();
+            let accent = style.color(colors.overlay.line);
+            if let Some(s) = &single {
+                let handle = style.handle();
+                draw.stroke(&PaintShape::Polygon(s.corners().map(to_s).to_vec()), StrokeWidth::Thin, accent);
+                let top = rotate((s.x + s.w / 2.0, s.y), s.center(), s.rot);
+                let dir = rotate((0.0, -1.0), (0.0, 0.0), s.rot);
+                let rp = to_s(top) + Vec2::new(dir.0 as f32, dir.1 as f32) * handles.ring;
+                draw.stroke_path(vec![to_s(top), rp], StrokeWidth::Thin, accent);
+                draw.handle(&handle, HandleShape::Circle, rp, &StateSet::default());
+                rot_handle = Some(rp);
+                for h in HANDLES {
+                    let p = rotate((s.x + (h.0 as f64 + 1.0) / 2.0 * s.w, s.y + (h.1 as f64 + 1.0) / 2.0 * s.h), s.center(), s.rot);
+                    let at = to_s(p);
+                    draw.handle(&handle, HandleShape::Square, at, &StateSet::default());
+                    handle_pts.push((h, at));
+                }
+            } else if let Some((lo, hi)) = doc.selection_bounds() {
+                let bounds = PaintShape::Rect(Rect::from_min_max(to_s(lo), to_s(hi)), CornerRadius::ZERO);
+                draw.stroke(&bounds, StrokeWidth::Thin, accent);
+            }
+            if let Some((a, b)) = self.rubber {
+                let bounds = PaintShape::Rect(Rect::from_two_pos(to_s(a), to_s(b)), CornerRadius::ZERO);
+                draw.fill(&bounds, style.color(colors.state.text_selection));
+                draw.stroke(&bounds, StrokeWidth::Thin, accent);
+            }
+        });
+
+        // Canvas captures the middle button, wheel and pinch. Only primary
+        // gestures starting inside the rulers belong to the document.
+        let press = shown.press;
+        let hover = pointer::hover_point_in(ui.ctx(), view.rect).filter(|_| press.captured || pointer::hovers(ui.ctx(), shown.response.id));
         self.pointer = hover.map(to_m);
-        let tol = 5.0 / z as f64;
-        let near = |a: Pos2, b: Pos2| a.distance(b) <= 7.0;
+        let tol = view.doc_len(tokens.size.hit.target / 2.0);
+        let near = |a: Pos2, b: Pos2| a.distance(b) <= handles.md / 2.0 + tokens.size.hit.slop;
         if let Some(h) = hover {
-            let cursor = if *tool == Tool::Pan || matches!(self.drag, Drag::Pan) {
+            let cursor = if *tool == Tool::Pan || matches!(self.drag, Drag::Pan { .. }) {
                 CursorIcon::Grab
             } else if *tool != Tool::Select {
                 CursorIcon::Crosshair
@@ -312,28 +284,21 @@ impl View {
             } else {
                 CursorIcon::Default
             };
-            ui.ctx().set_cursor_icon(cursor);
+            cursor::request(ui.ctx(), cursor.into(), CursorPriority::Tool);
         }
 
-        // wheel: zoom about the pointer
-        if let Some(h) = hover {
-            let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-            if zoom != 1.0 {
-                self.zoom_by(zoom, h - rect.min);
-            } else if scroll.y != 0.0 {
-                self.zoom_by((scroll.y / 400.0).exp(), h - rect.min);
-            }
-        }
-
-        if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() && (resp.drag_started() || resp.drag_stopped() || resp.clicked()) {
-            eprintln!("canvas: started={} stopped={} clicked={} tool={:?}", resp.drag_started(), resp.drag_stopped(), resp.clicked(), tool);
-        }
-        let shift = ui.input(|i| i.modifiers.shift);
-        if resp.drag_started_by(egui::PointerButton::Middle) || (resp.drag_started() && *tool == Tool::Pan) {
-            self.drag = Drag::Pan;
-        } else if *tool == Tool::Text && (resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary)) {
-            // place a text where clicked, then edit it in the Shape panel
-            let p = resp.interact_pointer_pos().unwrap_or(rect.center());
+        let phase = press.phase;
+        let primary = phase.start().filter(|start| start.button == PointerButton::Primary && view.rect.contains(start.origin));
+        let click = shown.click_at().filter(|_| primary.is_some());
+        let started = primary.filter(|_| matches!(phase, PressPhase::DragStart { .. })).map(|start| start.origin);
+        let shift = press.mods.shift;
+        if let Some(p) = started
+            && *tool == Tool::Pan
+        {
+            self.drag = Drag::Pan { last: p };
+        } else if *tool == Tool::Text
+            && let Some(p) = click.or(started)
+        {
             let at = self.snap_pt(to_m(p));
             let spec = crate::text::TextSpec::new("Text");
             match crate::text::outline(&spec) {
@@ -350,8 +315,7 @@ impl View {
             }
             *tool = Tool::Select;
             placed = true;
-        } else if resp.drag_started_by(egui::PointerButton::Primary) {
-            let p = resp.interact_pointer_pos().unwrap_or(rect.center());
+        } else if let Some(p) = started {
             let m = to_m(p);
             if let Some(kind) = tool.kind(self.sides) {
                 self.drag = Drag::Create { kind, from: self.snap_pt(m) };
@@ -381,18 +345,27 @@ impl View {
             }
         }
 
-        if resp.dragged() {
-            let p = resp.interact_pointer_pos().unwrap_or(rect.center());
+        // Include the release position, even if the last move and release
+        // arrived in the same frame.
+        if let PressPhase::DragStart { pos: p, .. } | PressPhase::Drag { pos: p, .. } | PressPhase::Release { pos: p, click: false, .. } =
+            phase
+        {
             let m = to_m(p);
             let snap = self.snap;
             match &mut self.drag {
-                Drag::Pan => self.pan += resp.drag_delta(),
+                Drag::Pan { last } => {
+                    pan(&mut self.camera, p - *last);
+                    self.fitted = false;
+                    *last = p;
+                }
                 Drag::Move { from, orig } => {
                     let mut d = (m.0 - from.0, m.1 - from.1);
                     if shift {
                         if d.0.abs() > d.1.abs() { d.1 = 0.0 } else { d.0 = 0.0 }
                     }
-                    if self.snap > 0.0 && let Some(o) = orig.first() {
+                    if self.snap > 0.0
+                        && let Some(o) = orig.first()
+                    {
                         let t = snap_to(snap, (o.x + d.0, o.y + d.1));
                         d = (t.0 - o.x, t.1 - o.y);
                     }
@@ -436,7 +409,11 @@ impl View {
             }
         }
 
-        if resp.drag_stopped() {
+        if matches!(phase, PressPhase::Cancel { .. }) {
+            self.drag = Drag::None;
+            self.rubber = None;
+        }
+        if matches!(phase, PressPhase::Release { .. }) {
             match std::mem::replace(&mut self.drag, Drag::None) {
                 Drag::Create { kind, from } => {
                     if let Some((a, b)) = self.rubber.take() {
@@ -472,8 +449,11 @@ impl View {
             self.rubber = None;
         }
 
-        if resp.clicked() && *tool == Tool::Select && !placed {
-            let m = to_m(resp.interact_pointer_pos().unwrap_or(rect.center()));
+        if let Some(p) = click
+            && *tool == Tool::Select
+            && !placed
+        {
+            let m = to_m(p);
             match doc.pick(m, tol) {
                 Some(id) if shift => {
                     if let Some(i) = doc.selected.iter().position(|&s| s == id) {
@@ -488,36 +468,29 @@ impl View {
             }
             doc.touched();
         }
-        if resp.double_clicked() && *tool == Tool::Select && !placed && doc.pick(to_m(resp.interact_pointer_pos().unwrap_or(rect.center())), tol).is_none() {
+        if matches!(space.keys().page, Some((NavMove::Start, _)))
+            || (press.double_pressed() && *tool == Tool::Select && primary.is_some_and(|start| doc.pick(to_m(start.origin), tol).is_none()))
+        {
             self.refit();
+            ui.ctx().request_repaint();
         }
 
-        // keys, while the pointer is over the view
-        if resp.hovered() || resp.has_focus() {
-            let (del, arrows, esc) = ui.input(|i| {
-                let step = if i.modifiers.shift { 10.0 } else { 1.0 };
-                let mut d = (0.0, 0.0);
-                if i.key_pressed(egui::Key::ArrowLeft) { d.0 -= step }
-                if i.key_pressed(egui::Key::ArrowRight) { d.0 += step }
-                if i.key_pressed(egui::Key::ArrowUp) { d.1 -= step }
-                if i.key_pressed(egui::Key::ArrowDown) { d.1 += step }
-                (false, d, i.key_pressed(egui::Key::Escape))
-            });
-            if del {
-                doc.delete_selected();
-                changed = true;
-            }
-            if arrows != (0.0, 0.0) && !doc.selected.is_empty() {
-                doc.checkpoint();
-                doc.nudge(arrows);
-                changed = true;
-            }
-            if esc {
-                doc.selected.clear();
-                *tool = Tool::Select;
-            }
+        // Leave text-field arrows and Escape with their owner. Edit commands
+        // such as Undo and Delete are routed to Studio::output.
+        if let Some((direction, mods)) = space.take_nudge(ui.ctx())
+            && !doc.selected.is_empty()
+        {
+            let step = if mods.shift { 10.0 } else { 1.0 };
+            doc.checkpoint();
+            doc.nudge((f64::from(direction.x) * step, f64::from(direction.y) * step));
+            changed = true;
         }
-        if self.rubber.is_some() || !matches!(self.drag, Drag::None) {
+        if keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
+            doc.selected.clear();
+            *tool = Tool::Select;
+            ui.ctx().request_repaint();
+        }
+        if changed || phase.is_press() || !matches!(self.drag, Drag::None) {
             ui.ctx().request_repaint();
         }
         changed
@@ -548,7 +521,11 @@ fn resize(orig: &Shape, h: Handle, m: Pt, keep_aspect: bool) -> Shape {
     if keep_aspect && orig.w > 0.0 && orig.h > 0.0 && h.0 != 0 && h.1 != 0 {
         let k = ((x1 - x0) / orig.w).max((y1 - y0) / orig.h);
         let (w, hh) = (orig.w * k, orig.h * k);
-        if h.0 < 0 { x0 = x1 - w } else { x1 = x0 + w }
+        if h.0 < 0 {
+            x0 = x1 - w
+        } else {
+            x1 = x0 + w
+        }
         if h.1 < 0 { y0 = y1 - hh } else { y1 = y0 + hh }
     }
     // The corner opposite the handle stays where it is on the mat: the new
@@ -580,5 +557,28 @@ mod tests {
             assert!((fixed.0 - after.0).abs() < 1e-6 && (fixed.1 - after.1).abs() < 1e-6, "rot {rot}: {fixed:?} vs {after:?}");
             assert!(r.w != s.w || r.h != s.h);
         }
+    }
+
+    #[test]
+    fn mat_scale_and_limits_are_independent_of_display_density() {
+        for density in [1.0, 1.5, 2.0] {
+            let scheme = mat_zoom(density);
+            let size = Size::new(304.8, 304.8);
+            assert!((CanvasView::points_per_unit(scheme.device(100.0), density) * MM_PER_INCH - 96.0).abs() < 1e-9);
+            assert!((CanvasView::points_per_unit(scheme.min(size), density) - MIN_ZOOM).abs() < 1e-9);
+            assert!((CanvasView::points_per_unit(scheme.max_device(), density) - MAX_ZOOM).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn toolbar_zoom_keeps_the_panned_mat_center_and_leaves_fit() {
+        let mut view = View::default();
+        view.camera.center = Point::new(97.0, 52.0);
+        view.zoom_by(1.25);
+        assert!(!view.fitted);
+        assert_eq!(view.camera.center, Point::new(97.0, 52.0));
+        assert!((view.camera.zoom - POINTS_PER_MM * 1.25).abs() < 1e-9);
+        view.refit();
+        assert!(view.fitted);
     }
 }

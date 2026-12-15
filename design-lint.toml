@@ -1,0 +1,3 @@
+[lint]
+paths = ["app/src"]
+deny-unused = true

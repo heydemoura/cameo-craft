@@ -1,0 +1,288 @@
+//! Window chrome and commands shared by the menus, tool buttons and command line.
+
+use super::{Ask, Conn, JobMat, Studio, Tool, icon, status_words};
+use craft::egui::{self, Ui};
+use craft::theme::{Mode, ModeChoice, Size, ThemeId, Variant};
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Divider, Elide, Shade, Text};
+use craft::ui::menu::{MenuBar, MenuItem, MenuTitle};
+use craft::ui::runtime::commands::EditCommands;
+use craft::ui::runtime::env::RootEnv;
+use craft::ui::shell::{Title, TitleBar};
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
+#[command(prefix = "cameo")]
+pub(super) enum Action {
+    #[command(label = "Open SVG…", icon = "folder_open", default = "Cmd+O")]
+    Open,
+    #[command(label = "Trace image…", icon = "image")]
+    Trace,
+    #[command(label = "Duplicate", icon = "copy", default = "Cmd+D")]
+    Duplicate,
+    #[command(label = "Mirror horizontally", icon = "flip_horizontal")]
+    FlipX,
+    #[command(label = "Mirror vertically", icon = "flip_vertical")]
+    FlipY,
+    #[command(label = "Zoom in", icon = "zoom_in")]
+    ZoomIn,
+    #[command(label = "Zoom out", icon = "zoom_out")]
+    ZoomOut,
+    #[command(label = "Fit mat", icon = "maximize_2")]
+    Fit,
+    #[command(label = "Show grid", kind = "toggle")]
+    Grid,
+    #[command(label = "Snap to 1 mm", kind = "toggle")]
+    Snap,
+    #[command(label = "Reset workspace")]
+    Reset,
+    #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
+    Redo,
+}
+
+pub(super) fn appearance(mode: Mode) -> RootEnv {
+    // Nord only ships a dark variant. Breeze supplies a light, cool-neutral counterpart.
+    let id = if mode == Mode::Dark { "craft.nord" } else { "craft.breeze" };
+    let mut env = RootEnv::new().theme(ThemeId::parse(id).unwrap()).mode(mode).density(Size::Compact);
+    env.escape_leaves_fields = true;
+    env
+}
+
+impl Studio {
+    pub(super) fn run(&mut self, action: Action) {
+        match action {
+            Action::Open => self.ask = Some(Ask::OpenSvg),
+            Action::Trace => self.ask = Some(Ask::TraceImage),
+            Action::Duplicate => self.doc.duplicate_selected(),
+            Action::FlipX => self.doc.mirror_selected(true),
+            Action::FlipY => self.doc.mirror_selected(false),
+            Action::ZoomIn => self.view.zoom_by(1.25),
+            Action::ZoomOut => self.view.zoom_by(1.0 / 1.25),
+            Action::Fit => self.view.refit(),
+            Action::Grid => self.view.show_grid = !self.view.show_grid,
+            Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
+            Action::Reset => {
+                self.dock = None;
+                self.view.refit();
+            }
+            Action::Redo => self.doc.redo(),
+        }
+    }
+
+    fn mat_name(&self) -> &'static str {
+        match self.mat {
+            JobMat::M12x12 => "12 × 12 in",
+            JobMat::M12x24 => "12 × 24 in",
+        }
+    }
+
+    fn machine_state(&self) -> String {
+        match &self.conn {
+            Conn::On { .. } => status_words(self.status).0,
+            Conn::Connecting => "Connecting…".into(),
+            Conn::Off => "Not connected".into(),
+        }
+    }
+}
+
+pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
+    let selected = !s.doc.selected.is_empty();
+    let dark = s.env.mode == ModeChoice::Dark;
+    let mut toggle = false;
+    let title = Title::new(format!("Cameo Craft    ·    {} mat", s.mat_name()));
+    let bar = TitleBar::new().title_when_native().show_titled(
+        ui,
+        title,
+        |ui, _| {
+            MenuBar::new(
+                "Menu",
+                vec![
+                    MenuTitle::new("&File", |ui| {
+                        MenuItem::command(Action::Open).show(ui);
+                        MenuItem::command(Action::Trace).show(ui);
+                    }),
+                    MenuTitle::new("&Edit", |ui| {
+                        MenuItem::command(EditCommands::Undo).enabled(s.doc.can_undo()).show(ui);
+                        MenuItem::command(EditCommands::Redo).enabled(s.doc.can_redo()).show(ui);
+                        Divider::horizontal().show(ui);
+                        MenuItem::command(EditCommands::SelectAll).show(ui);
+                        MenuItem::command(Action::Duplicate).enabled(selected).show(ui);
+                        MenuItem::command(EditCommands::Delete).enabled(selected).show(ui);
+                        MenuItem::command(Action::FlipX).enabled(selected).show(ui);
+                        MenuItem::command(Action::FlipY).enabled(selected).show(ui);
+                    }),
+                    MenuTitle::new("&Draw", |ui| {
+                        for tool in Tool::ALL {
+                            MenuItem::command(tool).check(s.tool == tool).show(ui);
+                        }
+                    }),
+                    MenuTitle::new("&View", |ui| {
+                        for action in [Action::ZoomIn, Action::ZoomOut, Action::Fit] {
+                            MenuItem::command(action).show(ui);
+                        }
+                        Divider::horizontal().show(ui);
+                        MenuItem::command(Action::Grid).check(s.view.show_grid).show(ui);
+                        MenuItem::command(Action::Snap).check(s.view.snap > 0.0).show(ui);
+                        Divider::horizontal().show(ui);
+                        MenuItem::command(Action::Reset).show(ui);
+                    }),
+                ],
+            )
+            .show(ui);
+        },
+        |ui, _| {
+            let (glyph, label) = if dark { ("sun", "Use light theme") } else { ("moon", "Use dark theme") };
+            toggle |= IconButton::new(icon(glyph)).label(label).tooltip(label).show(ui).clicked();
+        },
+    );
+    if toggle {
+        s.env = appearance(if dark { Mode::Light } else { Mode::Dark });
+        ui.ctx().request_repaint();
+    }
+    if bar.close_requested {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
+    let selected = !s.doc.selected.is_empty();
+    let (undo, redo) = (s.doc.can_undo(), s.doc.can_redo());
+    Bar::new("Design tools", BarKind::Tool)
+        .trailing(|ui, _| {
+            Text::new("CAMEO 5 Alpha").role(TypeRole::BodyStrong).show(ui);
+            Divider::vertical().show(ui);
+            Text::new(s.machine_state()).shade(Shade::Muted).show(ui);
+            if matches!(s.conn, Conn::On { .. }) {
+                super::stop_button(ui, s);
+            }
+        })
+        .show(ui, |ui, _| {
+            IconButton::command(icon("folder_open"), Action::Open).show(ui);
+            IconButton::command(icon("image"), Action::Trace).show(ui);
+            Divider::vertical().show(ui);
+            IconButton::command(icon("undo"), EditCommands::Undo).enabled(undo).show(ui);
+            IconButton::command(icon("redo"), EditCommands::Redo).enabled(redo).show(ui);
+            Divider::vertical().show(ui);
+            IconButton::command(icon("copy"), Action::Duplicate).enabled(selected).show(ui);
+            IconButton::command(icon("trash"), EditCommands::Delete).enabled(selected).show(ui);
+            IconButton::command(icon("flip_horizontal"), Action::FlipX).enabled(selected).show(ui);
+            IconButton::command(icon("flip_vertical"), Action::FlipY).enabled(selected).show(ui);
+            Divider::vertical().show(ui);
+            IconButton::command(icon("zoom_out"), Action::ZoomOut).show(ui);
+            IconButton::command(icon("zoom_in"), Action::ZoomIn).show(ui);
+            IconButton::command(icon("maximize_2"), Action::Fit).show(ui);
+        });
+}
+
+// This prompt is limited to the editor. Sending a cut stays in the Send panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Tool(Tool),
+    View(Action),
+    Undo,
+    Redo,
+}
+
+fn parse(input: &str) -> Option<Command> {
+    let name = input.trim();
+    if let Some(tool) = Tool::ALL.into_iter().find(|t| t.label().eq_ignore_ascii_case(name)) {
+        return Some(Command::Tool(tool));
+    }
+    Some(match name.to_ascii_lowercase().as_str() {
+        "rect" => Command::Tool(Tool::Rect),
+        "fit" => Command::View(Action::Fit),
+        "zoom in" | "+" => Command::View(Action::ZoomIn),
+        "zoom out" | "-" => Command::View(Action::ZoomOut),
+        "grid" => Command::View(Action::Grid),
+        "snap" => Command::View(Action::Snap),
+        "undo" => Command::Undo,
+        "redo" => Command::Redo,
+        _ => return None,
+    })
+}
+
+pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
+    let mut submit = false;
+    Bar::new("Command line", BarKind::Options).show(ui, |ui, _| {
+        let entry = TextField::new("Command", Bind::bound(&mut s.command))
+            .mono()
+            .prefix("> ")
+            .placeholder("Type a command")
+            .tooltip("Tool name, fit, zoom in, zoom out, grid, snap, undo or redo")
+            .width_chars(34)
+            .submits()
+            .show(ui);
+        submit |= entry.submitted;
+        if entry.escaped {
+            s.command.clear();
+        }
+        Divider::vertical().show(ui);
+        Text::new(s.tool.label()).role(TypeRole::BodyStrong).show(ui);
+        let hint = match s.tool {
+            Tool::Select => "Click a shape or drag to select. Shift adds to the selection.",
+            Tool::Pan => "Drag to pan. Scroll to zoom.",
+            Tool::Text => "Click on the mat to place text.",
+            _ => "Drag on the mat to draw. Hold Shift for equal sides.",
+        };
+        Text::new(hint).elide(Elide::End).shade(Shade::Muted).show(ui);
+    });
+    if submit && !s.command.trim().is_empty() {
+        match parse(&s.command) {
+            Some(Command::Tool(tool)) => s.tool = tool,
+            Some(Command::View(action)) => s.run(action),
+            Some(Command::Undo) => s.doc.undo(),
+            Some(Command::Redo) => s.doc.redo(),
+            None => {
+                s.note = "Enter a tool name, fit, zoom in, zoom out, grid, snap, undo or redo.".into();
+                return;
+            }
+        }
+        s.note = format!("Command · {}", s.command.trim());
+        s.command.clear();
+    }
+}
+
+pub(super) fn status_bar(ui: &mut Ui, s: &mut Studio) {
+    let count = s.doc.shapes.len();
+    let zoom = s.view.zoom() as f64 / crate::canvas::POINTS_PER_MM * 100.0;
+    let (w, h) = s.mat_area();
+    let mut snap = s.view.snap > 0.0;
+    let info = if s.note == s.machine_state() { format!("{w:.1} × {h:.1} mm cut area") } else { s.note.clone() };
+    Bar::new("Status", BarKind::Status)
+        .trailing(|ui, _| {
+            if let Some((x, y)) = s.view.pointer {
+                Text::new(format!("X {x:.1}   Y {y:.1} mm")).role(TypeRole::Mono).show(ui);
+                Divider::vertical().show(ui);
+            }
+            ToggleButton::new("Grid", Bind::bound(&mut s.view.show_grid)).variant(Variant::GHOST).show(ui);
+            ToggleButton::new("Snap 1 mm", Bind::bound(&mut snap)).variant(Variant::GHOST).show(ui);
+            Divider::vertical().show(ui);
+            Text::new(format!("{zoom:.0}%")).role(TypeRole::Mono).show(ui);
+        })
+        .show(ui, |ui, _| {
+            Text::new(if count == 1 { "1 shape".into() } else { format!("{count} shapes") }).show(ui);
+            Divider::vertical().show(ui);
+            Text::new(info.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
+        });
+    s.view.snap = if snap { 1.0 } else { 0.0 };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_recognizes_every_tool_and_view_commands() {
+        for tool in Tool::ALL {
+            assert_eq!(parse(tool.label()), Some(Command::Tool(tool)));
+        }
+        assert_eq!(parse("  fIt "), Some(Command::View(Action::Fit)));
+        assert_eq!(parse("zoom in"), Some(Command::View(Action::ZoomIn)));
+        assert_eq!(parse("UNDO"), Some(Command::Undo));
+        assert_eq!(parse("send"), None);
+        assert_eq!(parse(""), None);
+    }
+}
