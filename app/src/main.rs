@@ -151,6 +151,8 @@ struct Studio {
     confirm: Option<Job>,
     note: String,
     dialogs: Option<Dialogs<Ask>>,
+    /// `--connect`: connect to the cutter on the first frame
+    auto_connect: bool,
 }
 
 /// A cut the user is about to confirm.
@@ -195,6 +197,7 @@ impl Studio {
             confirm: None,
             note: "Not connected".into(),
             dialogs: None,
+            auto_connect: std::env::args().any(|a| a == "--connect"),
         }
     }
 
@@ -714,6 +717,10 @@ impl ShellApp for Studio {
     fn ui(&mut self, ui: &mut Ui) {
         self.events();
         let ctx = ui.ctx().clone();
+        if std::mem::take(&mut self.auto_connect) {
+            self.conn = Conn::Connecting;
+            self.link.get_or_insert_with(|| Link::spawn(ctx.clone())).send(Cmd::Connect);
+        }
         if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
             ctx.input(|i| for e in &i.raw.events {
                 if matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)) {

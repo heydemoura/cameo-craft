@@ -133,7 +133,9 @@ fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: C
                     }
                 }
                 _ = tick.tick() => if let Some(c) = cutter.as_mut() {
-                    match c.status().await {
+                    let r = c.status().await;
+                    if c.verbose { eprintln!("status poll: {r:?}"); }
+                    match r {
                         Ok(s) => send(Event::Status(s)),
                         Err(e) => {
                             if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
@@ -147,7 +149,7 @@ fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: C
 }
 
 async fn connect() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
-    let mut c = Cutter::connect(None, 10, false).await?;
+    let mut c = Cutter::connect(None, 10, std::env::var_os("CAMEO_VERBOSE").is_some()).await?;
     let model = String::from_utf8_lossy(&c.query("FG").await?).trim_end_matches('\x03').trim().to_string();
     let holders = parse_numbers(&c.esc_query(Esc::Tool).await?);
     Ok((c, model, holders))
