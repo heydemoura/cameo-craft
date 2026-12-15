@@ -40,21 +40,36 @@ pub struct Cutter {
 impl Cutter {
     /// Scan for a CAMEO advertising the service (or whose name contains `name`).
     pub async fn connect(name: Option<&str>, scan_secs: u64, verbose: bool) -> Result<Cutter> {
-        let manager = Manager::new().await?;
-        let adapter = manager.adapters().await?.into_iter().next().ok_or_else(|| anyhow!("no Bluetooth adapter"))?;
+        // CoreBluetooth never times out a connect or a property read on its
+        // own, so every step here is bounded: a stuck step fails with a
+        // message instead of hanging the caller.
+        let step = |what: &str| {
+            if verbose {
+                eprintln!("ble: {what}");
+            }
+        };
+        step("opening the adapter");
+        let manager = bounded(Duration::from_secs(10), "opening Bluetooth", Manager::new()).await??;
+        let adapter = bounded(Duration::from_secs(10), "listing adapters", manager.adapters())
+            .await??
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow!("no Bluetooth adapter"))?;
         let service = uuid(protocol::SERVICE);
-        adapter.start_scan(ScanFilter::default()).await?;
+        step("scanning");
+        bounded(Duration::from_secs(10), "starting the scan", adapter.start_scan(ScanFilter::default())).await??;
         let deadline = Instant::now() + Duration::from_secs(scan_secs);
         // A dual-mode cutter shows up twice on Linux: its BLE identity (which
         // advertises the service) and a classic BR/EDR one that BlueZ can't
-        // open ("No more profiles to connect to"). Prefer the one with the
-        // service; a name-only match waits a little for it, then every
+        // open ("No more profiles to connect to"). A service match is taken
+        // at once; a name-only match waits up to 4 s for one, then every
         // candidate is tried in turn.
         let mut name_since: Option<Instant> = None;
         let candidates = loop {
             let (mut svc, mut named) = (Vec::new(), Vec::new());
-            for p in adapter.peripherals().await? {
-                let Some(props) = p.properties().await? else { continue };
+            let peripherals = bounded(Duration::from_secs(5), "listing devices", adapter.peripherals()).await??;
+            for p in peripherals {
+                let Ok(Ok(Some(props))) = timeout(Duration::from_secs(2), p.properties()).await else { continue };
                 let pname = props.local_name.clone().unwrap_or_default();
                 let by_name = match name {
                     Some(n) => pname.to_lowercase().contains(&n.to_lowercase()),
@@ -68,12 +83,11 @@ impl Cutter {
                     named.push((pname, p));
                 }
             }
-            let found = !svc.is_empty() || !named.is_empty();
-            if found {
+            if !svc.is_empty() || !named.is_empty() {
                 name_since.get_or_insert_with(Instant::now);
             }
             let waited = name_since.is_some_and(|t| t.elapsed() > Duration::from_secs(4));
-            if (!svc.is_empty() && named.is_empty()) || (found && (waited || Instant::now() > deadline)) {
+            if !svc.is_empty() || (!named.is_empty() && (waited || Instant::now() > deadline)) {
                 for (n, p) in &named {
                     eprintln!("found {n} ({})", p.id());
                 }
@@ -81,29 +95,41 @@ impl Cutter {
                 break svc;
             }
             if Instant::now() > deadline {
+                adapter.stop_scan().await.ok();
                 bail!("no CAMEO found after {scan_secs}s (is it on, and not connected to another app?)");
             }
             sleep(Duration::from_millis(300)).await;
         };
-        adapter.stop_scan().await.ok();
+        timeout(Duration::from_secs(3), adapter.stop_scan()).await.ok();
         let mut last = None;
         let mut dev = None;
         for p in candidates {
-            match p.connect().await {
-                Ok(()) => {
+            step(&format!("connecting {}", p.id()));
+            match timeout(Duration::from_secs(15), p.connect()).await {
+                Ok(Ok(())) => {
                     dev = Some(p);
                     break;
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     eprintln!("connecting {} failed: {e}", p.id());
-                    last = Some(e);
+                    last = Some(e.to_string());
+                }
+                Err(_) => {
+                    eprintln!("connecting {} timed out", p.id());
+                    // cancel the pending connect so the device stays free
+                    timeout(Duration::from_secs(3), p.disconnect()).await.ok();
+                    last = Some("timed out after 15s".into());
                 }
             }
         }
         let Some(dev) = dev else {
-            return Err(anyhow!(last.map(|e| e.to_string()).unwrap_or_default())).context("connecting");
+            return Err(anyhow!(last.unwrap_or_default())).context("connecting");
         };
-        dev.discover_services().await?;
+        step("discovering services");
+        if let Err(e) = bounded(Duration::from_secs(15), "discovering services", dev.discover_services()).await.and_then(|r| r.map_err(Into::into)) {
+            timeout(Duration::from_secs(3), dev.disconnect()).await.ok();
+            return Err(e);
+        }
         let chars = dev.characteristics();
         let find = |u: &str| chars.iter().find(|c| c.uuid == uuid(u)).cloned().ok_or_else(|| anyhow!("characteristic {u} missing"));
         let write_char = find(protocol::CHAR_WRITE)?;
@@ -111,12 +137,14 @@ impl Cutter {
         let status_char = find(protocol::CHAR_STATUS)?;
         for c in [&reply_char, &status_char] {
             if c.properties.intersects(CharPropFlags::NOTIFY | CharPropFlags::INDICATE) {
-                dev.subscribe(c).await?;
+                step("subscribing");
+                bounded(Duration::from_secs(10), "subscribing to replies", dev.subscribe(c)).await??;
             }
         }
         let (rtx, replies) = mpsc::unbounded_channel();
         let (stx, status) = watch::channel(None);
-        let mut notes = dev.notifications().await?;
+        let mut notes = bounded(Duration::from_secs(10), "opening notifications", dev.notifications()).await??;
+        step("connected");
         let (ru, su) = (reply_char.uuid, status_char.uuid);
         tokio::spawn(async move {
             while let Some(n) = notes.next().await {
@@ -138,7 +166,9 @@ impl Cutter {
         if self.verbose {
             eprintln!("-> {}", hex(data));
         }
-        self.dev.write(&self.write_char, data, WriteType::WithResponse).await.context("BLE write")
+        bounded(Duration::from_secs(10), "writing", self.dev.write(&self.write_char, data, WriteType::WithResponse))
+            .await?
+            .context("BLE write")
     }
 
     fn drain(&mut self) {
@@ -296,3 +326,8 @@ impl std::fmt::Display for Cancelled {
 }
 
 impl std::error::Error for Cancelled {}
+
+/// `fut`, or an error naming `what` once `limit` passes.
+async fn bounded<T>(limit: Duration, what: &str, fut: impl std::future::Future<Output = T>) -> Result<T> {
+    timeout(limit, fut).await.map_err(|_| anyhow!("Bluetooth didn't answer while {what} ({}s)", limit.as_secs()))
+}
