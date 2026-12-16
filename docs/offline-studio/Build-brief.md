@@ -22,6 +22,12 @@ Keep Objects above four tabs in this order. Start on Design. Use a scrollable bo
 
 Use one local selector inside Design for its four pages. Align to selection needs two units, equal gaps need three, and Center on page moves one or more units together.
 
+## Modify · selection and eligibility
+
+After a successful operation select its outputs. Crop and Subtract All produce one selected shape. Divide and Detach Lines select all pieces. Divide keeps the overlap. Use shoelace area for checks on nonrectangular regions.
+
+Before editing, guard the mixed selections in `77b4ef1`. Enable Crop only for two eligible closed inputs. Enable Detach Lines only when every selected object has multiple contours, unless the operation preserves untouched siblings. A rejected operation leaves geometry, selection and history unchanged.
+
 ## Replicate · top to bottom
 
 1. Four modes in one row. **Duplicate · Mirror · Rotate · Grid**. Keep only the active controls visible.
