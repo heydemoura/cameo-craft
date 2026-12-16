@@ -329,11 +329,7 @@ impl View {
                 self.drag = Drag::Resize { handle: *h, orig: single.clone().expect("handles imply one shape") };
             } else if let Some(id) = doc.pick(m, tol) {
                 if !doc.is_selected(id) {
-                    if shift {
-                        doc.selected.push(id);
-                    } else {
-                        doc.selected = vec![id];
-                    }
+                    doc.select_unit(id, shift);
                 }
                 doc.checkpoint();
                 self.drag = Drag::Move { from: m, orig: doc.selection().cloned().collect() };
@@ -441,6 +437,7 @@ impl View {
                                 doc.selected.push(s.id);
                             }
                         }
+                        doc.complete_groups();
                         doc.touched();
                     }
                 }
@@ -455,14 +452,7 @@ impl View {
         {
             let m = to_m(p);
             match doc.pick(m, tol) {
-                Some(id) if shift => {
-                    if let Some(i) = doc.selected.iter().position(|&s| s == id) {
-                        doc.selected.remove(i);
-                    } else {
-                        doc.selected.push(id);
-                    }
-                }
-                Some(id) => doc.selected = vec![id],
+                Some(id) => doc.select_unit(id, shift),
                 None if !shift => doc.selected.clear(),
                 None => {}
             }

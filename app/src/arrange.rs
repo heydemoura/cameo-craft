@@ -1,0 +1,393 @@
+//! Arranging the selection: groups, stacking order, align, distribute and
+//! rotate. A group is a list of group ids on each member (outermost first);
+//! the selection always holds whole groups, and the operations below move
+//! each *unit* (an outermost group, or a shape on its own) as one piece.
+
+// The UI for these lands with the Arrange designs.
+#![allow(dead_code)]
+
+use crate::doc::{Doc, Pt, rotate};
+
+/// Where `Doc::align` lines the units up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    CenterH,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// A unit's key: its outermost group, or the shape itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Group(u64),
+    Shape(u64),
+}
+
+fn union(a: (Pt, Pt), b: (Pt, Pt)) -> (Pt, Pt) {
+    ((a.0.0.min(b.0.0), a.0.1.min(b.0.1)), (a.1.0.max(b.1.0), a.1.1.max(b.1.1)))
+}
+
+impl Doc {
+    fn key_of(&self, id: u64) -> Option<Key> {
+        let s = self.shapes.iter().find(|s| s.id == id)?;
+        Some(s.group.first().map_or(Key::Shape(s.id), |&g| Key::Group(g)))
+    }
+
+    fn members(&self, k: Key) -> Vec<u64> {
+        self.shapes
+            .iter()
+            .filter(|s| match k {
+                Key::Group(g) => s.group.first() == Some(&g),
+                Key::Shape(i) => s.id == i,
+            })
+            .map(|s| s.id)
+            .collect()
+    }
+
+    /// The selection as units (each a list of shape ids), bottom to top.
+    pub fn units(&self) -> Vec<Vec<u64>> {
+        let mut keys: Vec<Key> = vec![];
+        for s in self.shapes.iter().filter(|s| self.selected.contains(&s.id)) {
+            let k = s.group.first().map_or(Key::Shape(s.id), |&g| Key::Group(g));
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+        keys.into_iter().map(|k| self.members(k)).collect()
+    }
+
+    fn bounds_of(&self, ids: &[u64]) -> Option<(Pt, Pt)> {
+        self.shapes.iter().filter(|s| ids.contains(&s.id)).map(|s| s.world_bounds()).reduce(union)
+    }
+
+    fn shift(&mut self, ids: &[u64], d: Pt) {
+        for s in self.shapes.iter_mut().filter(|s| ids.contains(&s.id)) {
+            s.x += d.0;
+            s.y += d.1;
+        }
+    }
+
+    /// Selects the unit `id` belongs to; with `add`, toggles it into the selection.
+    pub fn select_unit(&mut self, id: u64, add: bool) {
+        let Some(k) = self.key_of(id) else { return };
+        let m = self.members(k);
+        if add {
+            if m.iter().all(|i| self.selected.contains(i)) {
+                self.selected.retain(|i| !m.contains(i));
+            } else {
+                for i in m {
+                    if !self.selected.contains(&i) {
+                        self.selected.push(i);
+                    }
+                }
+            }
+        } else {
+            self.selected = m;
+        }
+        self.touched();
+    }
+
+    /// Widens the selection to whole groups (after a marquee).
+    pub fn complete_groups(&mut self) {
+        let ids: Vec<u64> = self.units().into_iter().flatten().collect();
+        self.selected = ids;
+    }
+
+    /// Groups two or more units; members become one block in the stacking
+    /// order, at the place of the topmost one.
+    pub fn group_selected(&mut self) -> bool {
+        let units = self.units();
+        if units.len() < 2 {
+            return false;
+        }
+        self.checkpoint();
+        let g = self.next_id();
+        let ids: Vec<u64> = units.concat();
+        for s in self.shapes.iter_mut().filter(|s| ids.contains(&s.id)) {
+            s.group.insert(0, g);
+        }
+        self.gather(&ids);
+        true
+    }
+
+    /// Ungroups the outermost level of each selected group.
+    pub fn ungroup_selected(&mut self) -> bool {
+        let sel = self.selected.clone();
+        if !self.shapes.iter().any(|s| sel.contains(&s.id) && !s.group.is_empty()) {
+            return false;
+        }
+        self.checkpoint();
+        for s in self.shapes.iter_mut().filter(|s| sel.contains(&s.id)) {
+            if !s.group.is_empty() {
+                s.group.remove(0);
+            }
+        }
+        true
+    }
+
+    /// Moves `ids` together, keeping their order, to where the topmost was.
+    fn gather(&mut self, ids: &[u64]) {
+        let Some(top) = self.shapes.iter().rposition(|s| ids.contains(&s.id)) else { return };
+        let below_top = self.shapes[..top].iter().filter(|s| !ids.contains(&s.id)).count();
+        let (picked, mut rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shapes).into_iter().partition(|s| ids.contains(&s.id));
+        let tail = rest.split_off(below_top);
+        rest.extend(picked);
+        rest.extend(tail);
+        self.shapes = rest;
+    }
+
+    /// Moves each selected unit one place up (`true`) or down the stack,
+    /// past one whole unit.
+    pub fn step(&mut self, forward: bool) {
+        if self.selected.is_empty() {
+            return;
+        }
+        // every unit in the drawing, bottom to top
+        let mut order: Vec<Key> = vec![];
+        for s in &self.shapes {
+            let k = s.group.first().map_or(Key::Shape(s.id), |&g| Key::Group(g));
+            if !order.contains(&k) {
+                order.push(k);
+            }
+        }
+        let sel: Vec<Key> = self.selected.iter().filter_map(|&i| self.key_of(i)).collect();
+        let n = order.len();
+        let mut moved = false;
+        if forward {
+            for i in (0..n.saturating_sub(1)).rev() {
+                if sel.contains(&order[i]) && !sel.contains(&order[i + 1]) {
+                    order.swap(i, i + 1);
+                    moved = true;
+                }
+            }
+        } else {
+            for i in 1..n {
+                if sel.contains(&order[i]) && !sel.contains(&order[i - 1]) {
+                    order.swap(i, i - 1);
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            return;
+        }
+        self.checkpoint();
+        let mut shapes = std::mem::take(&mut self.shapes);
+        let mut out = Vec::with_capacity(shapes.len());
+        for k in order {
+            let (m, rest): (Vec<_>, Vec<_>) = shapes.into_iter().partition(|s| match k {
+                Key::Group(g) => s.group.first() == Some(&g),
+                Key::Shape(i) => s.id == i,
+            });
+            out.extend(m);
+            shapes = rest;
+        }
+        self.shapes = out;
+    }
+
+    /// Lines the units up on one edge or centre line: of `to` (the page)
+    /// when given, else of the selection's bounds.
+    pub fn align(&mut self, a: Align, to: Option<(Pt, Pt)>) {
+        let units = self.units();
+        let Some(all) = to.or_else(|| self.selection_bounds()) else { return };
+        if units.is_empty() || (to.is_none() && units.len() < 2) {
+            return;
+        }
+        self.checkpoint();
+        for u in units {
+            let Some((lo, hi)) = self.bounds_of(&u) else { continue };
+            let d = match a {
+                Align::Left => (all.0.0 - lo.0, 0.0),
+                Align::Right => (all.1.0 - hi.0, 0.0),
+                Align::CenterH => ((all.0.0 + all.1.0 - lo.0 - hi.0) / 2.0, 0.0),
+                Align::Top => (0.0, all.0.1 - lo.1),
+                Align::Bottom => (0.0, all.1.1 - hi.1),
+                Align::Middle => (0.0, (all.0.1 + all.1.1 - lo.1 - hi.1) / 2.0),
+            };
+            self.shift(&u, d);
+        }
+    }
+
+    /// Centres the selection, as one piece, in `area`.
+    pub fn center_in(&mut self, area: (Pt, Pt)) {
+        let Some((lo, hi)) = self.selection_bounds() else { return };
+        self.checkpoint();
+        let d = ((area.0.0 + area.1.0 - lo.0 - hi.0) / 2.0, (area.0.1 + area.1.1 - lo.1 - hi.1) / 2.0);
+        let ids = self.selected.clone();
+        self.shift(&ids, d);
+    }
+
+    /// Spaces three or more units evenly: equal gaps between them, the
+    /// outermost two staying put.
+    pub fn distribute(&mut self, horizontal: bool) {
+        let mut units: Vec<(Vec<u64>, (Pt, Pt))> = self.units().into_iter().filter_map(|u| self.bounds_of(&u).map(|b| (u, b))).collect();
+        if units.len() < 3 {
+            return;
+        }
+        let lo = |b: &(Pt, Pt)| if horizontal { b.0.0 } else { b.0.1 };
+        let hi = |b: &(Pt, Pt)| if horizontal { b.1.0 } else { b.1.1 };
+        units.sort_by(|a, b| lo(&a.1).total_cmp(&lo(&b.1)));
+        let start = lo(&units[0].1);
+        let end = units.iter().map(|u| hi(&u.1)).fold(f64::MIN, f64::max);
+        let sizes: f64 = units.iter().map(|u| hi(&u.1) - lo(&u.1)).sum();
+        let gap = (end - start - sizes) / (units.len() - 1) as f64;
+        self.checkpoint();
+        let mut at = start;
+        for (u, b) in units {
+            let d = at - lo(&b);
+            self.shift(&u, if horizontal { (d, 0.0) } else { (0.0, d) });
+            at += hi(&b) - lo(&b) + gap;
+        }
+    }
+
+    /// Turns the selection by `deg` (clockwise) about its centre, as one piece.
+    pub fn rotate_selected(&mut self, deg: f64) {
+        let Some((lo, hi)) = self.selection_bounds() else { return };
+        self.checkpoint();
+        let pivot = ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0);
+        for s in self.selection_mut() {
+            let c = rotate(s.center(), pivot, deg);
+            (s.x, s.y) = (c.0 - s.w / 2.0, c.1 - s.h / 2.0);
+            s.rot = (s.rot + deg).rem_euclid(360.0);
+        }
+    }
+
+    /// Sets every selected shape's own rotation to `deg`, each about its centre.
+    pub fn set_rotation(&mut self, deg: f64) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        for s in self.selection_mut() {
+            s.rot = deg.rem_euclid(360.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doc::{Kind, Shape};
+
+    fn doc(boxes: &[(f64, f64, f64, f64)]) -> (Doc, Vec<u64>) {
+        let mut d = Doc::default();
+        let mut ids = vec![];
+        for &(x, y, w, h) in boxes {
+            let id = d.next_id();
+            d.shapes.push(Shape::drawn(id, Kind::Rect, x, y, w, h));
+            ids.push(id);
+        }
+        (d, ids)
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+
+    #[test]
+    fn groups_select_move_and_ungroup_as_one() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 10.0, 10.0), (20.0, 0.0, 10.0, 10.0), (50.0, 0.0, 10.0, 10.0)]);
+        d.selected = vec![ids[0], ids[1]];
+        assert!(d.group_selected());
+        d.selected.clear();
+        d.select_unit(ids[1], false);
+        assert_eq!(d.selected.len(), 2, "clicking a member selects the group");
+        assert_eq!(d.units().len(), 1);
+        d.select_unit(ids[2], true);
+        assert_eq!(d.units().len(), 2);
+        // nested: group the group with the third box, then ungroup one level
+        assert!(d.group_selected());
+        assert_eq!(d.units().len(), 1);
+        assert!(d.ungroup_selected());
+        assert_eq!(d.units().len(), 2, "back to the inner group plus the box");
+        d.undo();
+        assert_eq!(d.units().len(), 1);
+    }
+
+    #[test]
+    fn duplicating_a_group_makes_a_new_group() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 10.0, 10.0), (20.0, 0.0, 10.0, 10.0)]);
+        d.selected = ids.clone();
+        d.group_selected();
+        d.duplicate_selected();
+        let g0 = d.shapes[0].group.clone();
+        let g2 = d.shapes[2].group.clone();
+        assert_ne!(g0, g2);
+        assert_eq!(d.shapes[2].group, d.shapes[3].group);
+    }
+
+    #[test]
+    fn step_moves_past_one_unit() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0)]);
+        // group 1 and 2 → one unit in the middle
+        d.selected = vec![ids[1], ids[2]];
+        d.group_selected();
+        d.selected = vec![ids[0]];
+        d.step(true);
+        let order: Vec<u64> = d.shapes.iter().map(|s| s.id).collect();
+        assert_eq!(order, vec![ids[1], ids[2], ids[0], ids[3]], "jumped the whole group");
+        d.step(false);
+        let order: Vec<u64> = d.shapes.iter().map(|s| s.id).collect();
+        assert_eq!(order, vec![ids[0], ids[1], ids[2], ids[3]]);
+        d.step(false); // already at the bottom: no undo step
+        assert_eq!(d.shapes[0].id, ids[0]);
+    }
+
+    #[test]
+    fn group_gathers_members_at_the_top_one() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0)]);
+        d.selected = vec![ids[0], ids[2]];
+        d.group_selected();
+        let order: Vec<u64> = d.shapes.iter().map(|s| s.id).collect();
+        assert_eq!(order, vec![ids[1], ids[0], ids[2]]);
+    }
+
+    #[test]
+    fn align_and_center() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 10.0, 10.0), (30.0, 20.0, 20.0, 5.0)]);
+        d.selected = ids.clone();
+        d.align(Align::Right, None);
+        assert!(close(d.shapes[0].x, 40.0) && close(d.shapes[1].x, 30.0));
+        d.align(Align::Top, None);
+        assert!(close(d.shapes[1].y, 0.0));
+        d.align(Align::Middle, None);
+        assert!(close(d.shapes[0].center().1, d.shapes[1].center().1));
+        // one shape aligns to the page only
+        d.selected = vec![ids[0]];
+        d.align(Align::Left, None);
+        assert!(close(d.shapes[0].x, 40.0), "no page given: nothing to align to");
+        d.align(Align::Left, Some(((0.0, 0.0), (304.8, 304.8))));
+        assert!(close(d.shapes[0].x, 0.0));
+        d.center_in(((0.0, 0.0), (100.0, 100.0)));
+        assert!(close(d.shapes[0].center().0, 50.0) && close(d.shapes[0].center().1, 50.0));
+    }
+
+    #[test]
+    fn distribute_makes_equal_gaps() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 10.0, 10.0), (12.0, 0.0, 10.0, 10.0), (90.0, 0.0, 10.0, 10.0), (60.0, 0.0, 20.0, 10.0)]);
+        d.selected = ids.clone();
+        d.distribute(true);
+        let mut b: Vec<(f64, f64)> = d.shapes.iter().map(|s| (s.x, s.x + s.w)).collect();
+        b.sort_by(|a, c| a.0.total_cmp(&c.0));
+        let gaps: Vec<f64> = b.windows(2).map(|w| w[1].0 - w[0].1).collect();
+        assert!(gaps.iter().all(|g| close(*g, gaps[0])), "{gaps:?}");
+        assert!(close(b[0].0, 0.0) && close(b[3].1, 100.0), "the outer two stay");
+    }
+
+    #[test]
+    fn rotate_as_one_piece() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 10.0, 10.0), (30.0, 0.0, 10.0, 10.0)]);
+        d.selected = ids.clone();
+        d.rotate_selected(90.0);
+        // the pair turned about (20, 5): left box goes to the top
+        assert!(close(d.shapes[0].center().0, 20.0) && close(d.shapes[0].center().1, -10.0));
+        assert!(close(d.shapes[0].rot, 90.0));
+        d.rotate_selected(-90.0);
+        assert!(close(d.shapes[0].center().0, 5.0) && close(d.shapes[0].rot, 0.0));
+        d.set_rotation(180.0);
+        assert!(d.shapes.iter().all(|s| close(s.rot, 180.0)));
+    }
+}

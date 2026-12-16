@@ -87,6 +87,8 @@ pub struct Shape {
     pub flip_y: bool,
     /// Whether the blade cuts this shape (off: shown, not sent).
     pub cut: bool,
+    /// The groups it belongs to, outermost first (empty: not grouped).
+    pub group: Vec<u64>,
 }
 
 pub fn bounds(cs: &[Contour]) -> Option<(Pt, Pt)> {
@@ -112,6 +114,7 @@ impl Shape {
             flip_x: false,
             flip_y: false,
             cut: true,
+            group: vec![],
         })
     }
 
@@ -330,8 +333,15 @@ impl Doc {
         self.checkpoint();
         let copies: Vec<Shape> = self.selection().cloned().collect();
         let mut ids = vec![];
+        let mut regroup = std::collections::HashMap::new();
         for mut s in copies {
             s.id = self.next_id();
+            for g in &mut s.group {
+                *g = *regroup.entry(*g).or_insert_with(|| {
+                    self.next_id += 1;
+                    self.next_id
+                });
+            }
             s.x += 5.0;
             s.y += 5.0;
             ids.push(s.id);

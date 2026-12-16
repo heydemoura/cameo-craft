@@ -5,6 +5,7 @@ mod canvas;
 mod chrome;
 mod doc;
 mod machine;
+mod arrange;
 mod ops;
 mod text;
 mod trace;
