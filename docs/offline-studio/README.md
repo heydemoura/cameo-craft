@@ -29,4 +29,4 @@ One Undo should restore the input geometry and selection. The two earlier workar
 ## Native review for Porygon
 
 - **Objects footer resolved in `e6d04ab`** — Verified on Linux at 1440 × 900 and 1040 × 695 with 18 objects. Top, Up, Down, End, Group and Ungroup stay visible at both ends of the list. The labels render correctly, all six controls disable without a selection, and the duplicate row is gone. The native text labels supersede the prototype’s stack icons.
-- **Mixed Detach Lines** — The original geometry and selection now survive. In the test with a compound path below a rectangle, the new pieces appeared above the rectangle. To preserve the visual stack, replace each split input in its own stack slot and leave the order of other objects unchanged.
+- **Detach Lines stacking resolved in `7a0599b`** — A split in the middle leaves the pieces between the original lower and upper objects. When several shapes are split, the pieces form one block at the lowest split position. Unsplit objects keep their relative order, and untouched selections remain selected.

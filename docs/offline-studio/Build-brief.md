@@ -27,7 +27,7 @@ Use one local selector inside Design for its four pages. Align to selection need
 The app at `7c99874` selects all generated results plus untouched selected objects. Keep this behavior in every command entry point.
 
 - **Crop** uses the frontmost selected shape as the mask and the backmost as the base. Allow extra selected shapes between them. Preserve these shapes and include them in the selection alongside the result.
-- **Detach Lines** is available if at least one selected shape has multiple contours. Select the split pieces and leave the unsplit shapes selected.
+- **Detach Lines** is available if at least one selected shape has multiple contours. Select the new pieces alongside any untouched selections. As of `7a0599b`, insert all pieces together at the lowest split position. If an untouched object sat between two split inputs, it will sit above the entire block afterward.
 - **Subtract All** selects the new base. **Divide** selects all pieces, including the overlap. Use shoelace area for checks on nonrectangular regions.
 
 ## Replicate · top to bottom
