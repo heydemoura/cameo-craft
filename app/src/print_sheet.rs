@@ -19,11 +19,15 @@ pub struct SheetImage {
     pub rgb: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    /// Frame on the mat: (x, y) top-left, (w, h) size, in mm.
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
+    /// The frame's three corners on the mat, mm (top-left, top-right,
+    /// bottom-left), with the shape's rotation and flips applied.
+    pub tl: (f64, f64),
+    pub tr: (f64, f64),
+    pub bl: (f64, f64),
+    /// Whether the image has any transparent pixels (drives the SMask).
+    pub has_alpha: bool,
+    /// The alpha channel when `has_alpha` (width×height bytes).
+    pub alpha: Vec<u8>,
 }
 
 /// Collects the print images of a document's Picture shapes. Pictures print
@@ -39,14 +43,32 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
         for px in raster.rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&px[..3]);
         }
+        // transparency: any pixel below half alpha makes an SMask
+        let has_alpha = raster.rgba.chunks_exact(4).any(|px| px[3] < 128);
+        let alpha: Vec<u8> = if has_alpha {
+            raster.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect()
+        } else {
+            vec![]
+        };
+        // the frame's turned corners on the mat, flips applied by mirroring
+        // the corners' order: flip_x swaps left/right, flip_y swaps top/bottom
+        let corners = s.corners(); // TL, TR, BR, BL in mat mm (turn applied)
+        let (mut tl, mut tr, mut _br, mut bl) = (corners[0], corners[1], corners[2], corners[3]);
+        if s.flip_x {
+            std::mem::swap(&mut tl, &mut tr);
+        }
+        if s.flip_y {
+            std::mem::swap(&mut _br, &mut bl);
+        }
         out.push(SheetImage {
             rgb,
             width: raster.width,
             height: raster.height,
-            x: s.x,
-            y: s.y,
-            w: s.w,
-            h: s.h,
+            tl,
+            tr,
+            bl,
+            has_alpha,
+            alpha,
         });
     }
     Ok(out)
@@ -68,16 +90,21 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     let to_pt = |(x, y): (f64, f64)| (x * PT_PER_MM, h - y * PT_PER_MM); // flip y
 
     let mut content = String::new();
-    // the pictures (the artwork), drawn first under everything else
+    // the pictures (the artwork), drawn first under everything else.
+    // Each maps the unit image to its rotated/flipped frame via the shape's
+    // corners: the cm matrix places u→(TL→TR) and v→(TL→BL) in PDF space.
     for (i, img) in images.iter().enumerate() {
-        let (x, y) = to_pt((img.x, img.y + img.h)); // PDF grows upward: top-left in PDF space
+        let (sw, sh) = (img.width as f64, img.height as f64);
+        let (tl, tr, bl) = (to_pt(img.tl), to_pt(img.tr), to_pt(img.bl));
+        // PDF images: origin at the frame's top-left, u toward the top-right,
+        // v downward (the image's rows stack downward on the mat).
+        let (ux, uy) = (tr.0 - tl.0, tr.1 - tl.1);
+        let (vx, vy) = (bl.0 - tl.0, bl.1 - tl.1);
+        let (a, b) = (ux / sw, uy / sw);
+        let (c, d) = (vx / sh, vy / sh);
         content.push_str(&format!(
-            "q {} 0 0 {} {:.2} {:.2} cm /Im{} Do Q\n",
-            img.w * PT_PER_MM,
-            img.h * PT_PER_MM,
-            x,
-            y,
-            i
+            "q {a:.6} {b:.6} {c:.6} {d:.6} {:.2} {:.2} cm /Im{i} Do Q\n",
+            tl.0, tl.1
         ));
     }
     // black strokes and fills for the marks
@@ -92,15 +119,12 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
                     content.push_str(&fmt_path(&pts, true));
                     content.push_str("f\n");
                     content.push_str("1 g\n"); // white fill
-                    content.push_str("q ");
-                    content.push_str(&fmt_path(&pts, true));
-                    content.push_str("W n ");
                     for cross_part in &parts {
                         let pts: Vec<(f64, f64)> = cross_part.iter().map(|&p| to_pt(p)).collect();
                         content.push_str(&fmt_path(&pts, true));
                         content.push_str("f\n");
                     }
-                    content.push_str("Q 0 g\n"); // restore, back to black
+                    content.push_str("0 g\n"); // back to black
                 }
                 crate::regmarks::RegStyle::Type2 => {
                     // thick square ring (outer + inner as one even-odd fill)
@@ -164,11 +188,23 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         h = h
     ).into_bytes());
     objects.push(format!("<< /Length {} >>\nstream\n", content_bytes.len()).into_bytes());
-    // image XObjects: uncompressed RGB streams
-    for img in images {
+    // image XObjects: uncompressed RGB streams, with SMask when transparent
+    for (i, img) in images.iter().enumerate() {
+        let smask_ref = if img.has_alpha {
+            format!(" /SMask {} 0 R", first_image_obj + images.len() + i)
+        } else {
+            String::new()
+        };
         objects.push(format!(
-            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8{smask_ref} /Length {} >>\nstream\n",
             img.width, img.height, img.rgb.len()
+        ).into_bytes());
+    }
+    // SMask objects (alpha, grayscale)
+    for img in images.iter().filter(|i| i.has_alpha) {
+        objects.push(format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+            img.width, img.height, img.alpha.len()
         ).into_bytes());
     }
     // stream data is appended to object 4's body below (see write loop)
@@ -185,9 +221,18 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
             out.extend_from_slice(&content_bytes);
             out.extend_from_slice(b"\nendstream\n");
         } else if i >= 4 {
-            // an image XObject's raw pixels
-            let img = &images[i - 4];
-            out.extend_from_slice(&img.rgb);
+            // objects 0..3 are catalog/pages/page/content; 4+ are the images
+            // and their SMasks (object number = index + 1)
+            let image_at = i - 4;
+            if image_at < images.len() {
+                out.extend_from_slice(&images[image_at].rgb);
+            } else {
+                // SMask objects follow the images
+                let smask_at = image_at - images.len();
+                if let Some(img) = images.get(smask_at) {
+                    out.extend_from_slice(&img.alpha);
+                }
+            }
             out.extend_from_slice(b"\nendstream\n");
         }
         out.extend_from_slice(b"endobj\n");
@@ -239,8 +284,29 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
     write_pdf_opts(doc, marks, w_mm, h_mm, path, false)
 }
 
+/// Artwork (any shape's frame) overlapping the marks or the sheet edge.
+pub fn artwork_overlaps_marks(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<String> {
+    let ((ax0, ay0), (ax1, ay1)) = marks.cut_area(w_mm, h_mm);
+    let mut names = vec![];
+    for s in &doc.shapes {
+        let (a, b) = s.world_bounds();
+        if a.0 < ax0 || a.1 < ay0 || b.0 > ax1 || b.1 > ay1 {
+            names.push(s.name());
+        }
+    }
+    names
+}
+
 /// [`write_pdf`] with the cut lines drawn too.
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
+    marks.validate(w_mm, h_mm)?;
+    let overlaps = artwork_overlaps_marks(doc, marks, w_mm, h_mm);
+    if !overlaps.is_empty() {
+        return Err(format!(
+            "These shapes overlap the registration marks — move them inside the marked area: {}",
+            overlaps.join(", ")
+        ));
+    }
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
@@ -292,7 +358,7 @@ mod tests {
     fn doc_with_square() -> Doc {
         let mut d = Doc::default();
         let a = d.next_id();
-        d.shapes.push(Shape::drawn(a, Kind::Rect, 10.0, 10.0, 20.0, 20.0));
+        d.shapes.push(Shape::drawn(a, Kind::Rect, 30.0, 30.0, 20.0, 20.0));
         d.selected = vec![a];
         d
     }

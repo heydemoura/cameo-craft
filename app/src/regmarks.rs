@@ -48,6 +48,28 @@ impl RegMarks {
         let m = self.inset_mm + self.length_mm + 5.0;
         ((m, m), (w - m, h - m))
     }
+
+    /// Whether the settings produce readable marks: thickness must be
+    /// smaller than the square, and the marks with their inset must fit
+    /// inside the sheet.
+    pub fn validate(&self, w: f64, h: f64) -> Result<(), String> {
+        if self.length_mm <= 0.0 {
+            return Err("Mark size must be positive.".into());
+        }
+        if self.thickness_mm <= 0.0 {
+            return Err("Mark thickness must be positive.".into());
+        }
+        if self.thickness_mm >= self.length_mm {
+            return Err(format!(
+                "Mark thickness ({:.2} mm) must be smaller than the mark size ({:.2} mm), or the marks erase themselves.",
+                self.thickness_mm, self.length_mm
+            ));
+        }
+        if self.inset_mm * 2.0 + self.length_mm >= w.min(h) {
+            return Err("The marks don't fit inside the sheet at this inset and size.".into());
+        }
+        Ok(())
+    }
 }
 
 /// One mark's geometry: a solid filled square with a thin crosshair through
@@ -60,23 +82,22 @@ impl RegMarks {
 pub fn mark_geometry(r: &RegMarks, cx: f64, cy: f64) -> (Contour, Vec<Contour>) {
     let half = r.length_mm / 2.0;
     let t = r.thickness_mm;
-    // Solid filled square (Studio's Type 1: a black block with a hairline
-    // white cross through it, the cross extending past the square).
+    // Solid filled square with the hairline white crosshair INSIDE it only —
+    // four inner rects from the centre to each edge (Studio's mark: a black
+    // block the sensor can find, with a white cross for the alignment read).
     let square = vec![
         (cx - half, cy - half), (cx + half, cy - half),
         (cx + half, cy + half), (cx - half, cy + half), (cx - half, cy - half),
     ];
-    let arm = half * 1.6;
-    // the white cross: one horizontal and one vertical hairline
     let cross = vec![
-        vec![
-            (cx - arm, cy - t / 2.0), (cx + arm, cy - t / 2.0),
-            (cx + arm, cy + t / 2.0), (cx - arm, cy + t / 2.0), (cx - arm, cy - t / 2.0),
-        ],
-        vec![
-            (cx - t / 2.0, cy - arm), (cx + t / 2.0, cy - arm),
-            (cx + t / 2.0, cy + arm), (cx - t / 2.0, cy + arm), (cx - t / 2.0, cy - arm),
-        ],
+        // right arm: centre → right edge
+        vec![(cx, cy - t / 2.0), (cx + half, cy - t / 2.0), (cx + half, cy + t / 2.0), (cx, cy + t / 2.0), (cx, cy - t / 2.0)],
+        // left arm
+        vec![(cx - half, cy - t / 2.0), (cx, cy - t / 2.0), (cx, cy + t / 2.0), (cx - half, cy + t / 2.0), (cx - half, cy - t / 2.0)],
+        // top arm (toward the mat's top edge)
+        vec![(cx - t / 2.0, cy - half), (cx + t / 2.0, cy - half), (cx + t / 2.0, cy), (cx - t / 2.0, cy), (cx - t / 2.0, cy - half)],
+        // bottom arm
+        vec![(cx - t / 2.0, cy), (cx + t / 2.0, cy), (cx + t / 2.0, cy + half), (cx - t / 2.0, cy + half), (cx - t / 2.0, cy)],
     ];
     (square, cross)
 }
@@ -112,27 +133,38 @@ mod tests {
     }
 
     #[test]
-    fn mark_geometry_is_a_square_plus_two_cross_arms() {
+    fn mark_geometry_is_a_square_plus_four_inner_arms() {
         let r = RegMarks::default();
         let (square, cross) = mark_geometry(&r, 10.0, 10.0);
         assert_eq!(square.len(), 5, "closed square");
-        assert_eq!(cross.len(), 2, "two arms");
-        // the arms are longer than the square's side
-        let w = (cross[0][1].0 - cross[0][0].0).abs();
-        assert!(w > r.length_mm, "arm {w} reaches past the {r:?} square");
-        let _ = r.style;
+        assert_eq!(cross.len(), 4, "four inner arms");
+        // every arm stays inside the square
+        for arm in &cross {
+            for (x, y) in arm {
+                assert!((x - 10.0).abs() <= 5.0 + 1e-9 && (y - 10.0).abs() <= 5.0 + 1e-9);
+            }
+        }
     }
 
     #[test]
-    fn mark_is_a_solid_square_with_a_wide_cross() {
+    fn validate_enforces_thickness_below_length() {
+        let r = RegMarks { thickness_mm: 3.0, length_mm: 3.0, ..RegMarks::default() };
+        assert!(r.validate(210.0, 297.0).is_err(), "equal thickness erases the marks");
+        let r = RegMarks { thickness_mm: 0.5, length_mm: 0.1, ..RegMarks::default() };
+        assert!(r.validate(210.0, 297.0).is_err());
+        let r = RegMarks::default();
+        assert!(r.validate(210.0, 297.0).is_ok());
+        let r = RegMarks { inset_mm: 100.0, ..RegMarks::default() };
+        assert!(r.validate(210.0, 297.0).is_err(), "marks don't fit");
+    }
+
+    #[test]
+    fn mark_is_a_solid_square_with_inner_cross() {
         let r = RegMarks::default();
         let (square, cross) = mark_geometry(&r, 10.0, 10.0);
         assert_eq!(square.len(), 5, "closed square");
-        assert_eq!(cross.len(), 2, "two hairline rects");
-        // the cross arms extend past the square
-        let arm_w = cross[0][1].0 - cross[0][0].0;
-        assert!(arm_w > r.length_mm, "arm {arm_w} past the square");
-        // the hairline is thin relative to the square
+        assert_eq!(cross.len(), 4, "four inner white rects");
+        // the cross is thin relative to the square
         assert!(cross[0][3].1 - cross[0][2].1 < r.length_mm / 2.0);
     }
 
@@ -143,7 +175,7 @@ mod tests {
         assert_eq!(marks.len(), 4);
         for (square, cross) in &marks {
             assert_eq!(square.len(), 5);
-            assert_eq!(cross.len(), 2);
+            assert_eq!(cross.len(), 4, "four inner arms");
         }
     }
 }

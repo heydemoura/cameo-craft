@@ -162,12 +162,16 @@ mod tests {
             rgb: vec![255, 0, 0],
             width: 1,
             height: 1,
-            x: 0.0,
-            y: 0.0,
-            w: 25.0,
-            h: 25.0,
+            tl: (0.0, 0.0),
+            tr: (25.0, 0.0),
+            bl: (0.0, 25.0),
+            has_alpha: false,
+            alpha: vec![],
         };
         let bytes = sheet_pdf_with(&Doc::default(), &marks, 60.0, 60.0, &[red], false);
+        if std::env::var_os("DUMP_PDF").is_some() {
+            std::fs::write("/tmp/sil-prep/mark-test.pdf", &bytes).unwrap();
+        }
         let pages = pdf_pages(bytes).unwrap();
         let r = &pages[0].0;
         let px = |mm: f64| (mm * PDF_DPI / MM_PER_INCH) as u32;
@@ -177,8 +181,22 @@ mod tests {
             assert_eq!(sample(x, y - 2.0), [255; 4], "vertical cross");
             assert_eq!(sample(x - 2.0, y), [255; 4], "horizontal cross");
         }
-        for point in [(3.0, 10.0), (17.0, 10.0), (10.0, 3.0), (10.0, 17.0)] {
-            assert_eq!(sample(point.0, point.1), [255, 0, 0, 255], "artwork immediately outside square");
+        for point in [(3.0f64, 10.0), (17.0, 10.0), (10.0, 3.0), (10.0, 17.0)] {
+            let pxv = sample(point.0, point.1);
+            if pxv != [255, 0, 0, 255] {
+                eprintln!("artwork sample at {point:?} = {pxv:?}");
+                for y in [8.0f64, 10.0, 12.0, 14.0] {
+                    let row: Vec<String> = (2..18).step_by(2).map(|x| {
+                        let q = sample(x as f64, y);
+                        if q == [255, 0, 0, 255] { "R".into() }
+                        else if q == [255; 4] { "W".into() }
+                        else if q == [0, 0, 0, 255] { "B".into() }
+                        else { format!("{:02x}", q[0]) }
+                    }).collect();
+                    eprintln!("y={y}: {}", row.join(""));
+                }
+            }
+            assert_eq!(pxv, [255, 0, 0, 255], "artwork immediately outside square");
         }
     }
 }
