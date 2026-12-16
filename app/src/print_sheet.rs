@@ -109,6 +109,52 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     }
     // black strokes and fills for the marks
     content.push_str("0 G 0 g\n");
+    // the artwork: fills with holes (even-odd) then line strokes. Skip
+    // Pictures (drawn above as images) and Skip-output shapes.
+    for s in doc.shapes.iter() {
+        if matches!(s.kind, crate::doc::Kind::Picture(_)) || !matches!(s.output, crate::doc::Output::Cut | crate::doc::Output::Sketch) {
+            continue;
+        }
+        let world = s.world();
+        let closed = world.len() > 1;
+        // fill: even-odd across all contours so holes stay open
+        if let Some(fill) = s.fill {
+            content.push_str(&format!("{} {} {} rg\n", fill[0] as f64 / 255.0, fill[1] as f64 / 255.0, fill[2] as f64 / 255.0));
+            for c in &world {
+                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
+                content.push_str(&fmt_path(&pts, true));
+            }
+            if closed {
+                content.push_str("f*\n");
+            }
+        }
+        // line
+        if let Some(line) = s.line {
+            content.push_str(&format!("{} {} {} RG\n", line[0] as f64 / 255.0, line[1] as f64 / 255.0, line[2] as f64 / 255.0));
+            content.push_str("0.75 w\n");
+            for c in &world {
+                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
+                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+                content.push_str("S\n");
+            }
+        }
+    }
+    // cut lines: printed only when the sheet asks for them (the
+    // print-and-cut default prints the artwork; the cutter does the lines)
+    if print_cut_lines {
+        content.push_str("0 G 0 g\n");
+        for s in doc.shapes.iter() {
+            if !matches!(s.output, crate::doc::Output::Cut) {
+                continue;
+            }
+            for c in s.world() {
+                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
+                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+                content.push_str("S\n");
+            }
+        }
+    }
+
     if marks.enabled {
         for (square, parts) in regmarks::all_marks(marks, w_mm, h_mm) {
             match marks.style {
@@ -152,20 +198,6 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
                     }
                     content.push_str("1 w\n");
                 }
-            }
-        }
-    }
-    // cut lines: printed only when the sheet asks for them (the
-    // print-and-cut default prints the artwork; the cutter does the lines)
-    if print_cut_lines {
-        for s in doc.shapes.iter() {
-            if !matches!(s.output, crate::doc::Output::Cut) {
-                continue;
-            }
-            for c in s.world() {
-                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-                content.push_str("S\n");
             }
         }
     }
