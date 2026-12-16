@@ -2,7 +2,7 @@
 
 From Myagi · Copy to Brock · 16 December 2026
 
-The panel design is ready to implement. Use the [full handoff](Porygon-UX.md) for selection rules and acceptance checks. [The sample](Cameo-Craft.html) opens on a grid preview. This brief specifies the native field behavior.
+The panel design is ready to implement. Use the [full handoff](Porygon-UX.md) for selection rules and acceptance checks. [The sample](Cameo-Craft.html) opens in Stipple. Choose Replicate for the grid preview. This brief specifies the native field behavior.
 
 ## Right dock
 
@@ -13,7 +13,7 @@ Keep Objects above four tabs in this order. Start on Design. Use a scrollable bo
 | Objects | Frontmost-first group tree, disclosure, child count, swatch, Cut / Sketch / Skip / Mixed. Footer for stack order and grouping. |
 | Design → Transform | Default page. Position, size, ratio lock, rotation, flips and contextual text or trace fields. |
 | Design → Align | Selection / Page reference. Left, Center X, Right. Top, Center Y, Bottom. Center both axes. Then Space horizontally / vertically and Center on page. |
-| Design → Modify | Weld, Intersect, Subtract, Crop, Subtract All, Divide, Detach Lines, Offset. Also reachable from the Objects context menu. |
+| Design → Modify | Weld, Intersect, Subtract, Crop, Subtract All, Divide, Detach Lines, Offset, Stipple. Also reachable from the Objects context menu. |
 | Design → Style | Fill, Line, document swatches, None, hex and Select by color. Appearance never changes output. |
 | Replicate | Dedicated preview tab. See below. |
 | Mat | Existing controls. Later add registration, cut borders and PixScan. |
@@ -22,9 +22,33 @@ Keep Objects above four tabs in this order. Start on Design. Use a scrollable bo
 
 Use one local selector inside Design for its four pages. Align to selection needs two units, equal gaps need three, and Center on page moves one or more units together.
 
+## Stipple in Design → Modify
+
+Add a collapsible **Stipple** section directly under Offset. Object → Stipple… and the selection menu reveal the same fields. Keep the mat visible. No modal or new dock.
+
+| Field | Start | Arrow step |
+|---|---|---|
+| Spacing (mm) | 3.00 | 0.10 |
+| Dot radius (mm) | 0.50 | 0.05 |
+
+Use the existing Craft number helper in two columns. Stack on narrow docks. Spacing measures center to center. Show diameter and the edge gap below the fields. Warn about overlap when the diameter exceeds spacing. Show that dot centers avoid holes but edges can cross them.
+
+Preview on the mat. Pin **Cancel** and **Add N dots** beside the result summary. Disable Add for invalid fields, no closed contour, no dots or an outdated preview. Keep the original and select only the new dots. Undo once to restore the prior selection. See section 13 of the handoff for the 91-dot regression case.
+
+**Output matters.** The operation at `f42f451` creates Cut paths even from a Skip source. Show “Original stays Skip · New dots use Cut · 1” before Apply in that case. After Apply, use the ordinary Output dropdown for all selected dots. Keep previews out of Send.
+
+## Style, output and canvas
+
+- **Style** uses a Fill / Line selector, named document swatches, None and a hex field. Show the stored value or Mixed. Accept `#RRGGBB`, normalize on commit and preserve the last valid value on errors. None clears just the active channel. Keep a visible slash for None and a dash for Mixed. Make custom colors available to the next selection.
+- **Select by color** works without a current selection. Choose channel and exact document color. Show both matching leaves and affected outer groups. Select replaces, Shift adds, and zero matches leave the selection alone.
+- **Output** stays above Design controls and in the Objects context menu. Show Cut · 1, Sketch · 2 or Skip as text. Mixed is read-only until the user chooses. Announce how many members a group change will affect. Appearance never assigns a tool.
+- **Canvas** gives the outer selection one bounding box with eight shared resize handles and one rotation grip. Transform around the union center for rotation and the opposing anchor for resize. Cancel a drag with Escape. Right-click inside preserves the selection, outside selects the hit unit first. Empty mat offers Paste and Select all. Reuse the same selection menu on rows and Shift+F10.
+
 ## Modify · selection and eligibility
 
-The app at `7c99874` selects all generated results plus untouched selected objects. Keep this behavior in every command entry point.
+For operations that replace geometry, `7c99874` selects all generated results plus untouched selected objects. Keep this behavior in every command entry point. Stipple is additive and selects the new dots alone.
+
+**Open UI check at `f42f451`** — `app/src/inspector.rs` lines 431 and 449 use `exactly_two_closed` for Crop. The geometry already accepts more inputs. `Doc::selection()` iterates in stack order. Require at least two selected objects and test only the first and last for closed contours. Verify the button stays enabled for a closed base, open middle line and closed overlapping mask. The middle line must survive and stay selected with the result.
 
 - **Crop** uses the frontmost selected shape as the mask and the backmost as the base. Allow extra selected shapes between them. Preserve these shapes and include them in the selection alongside the result.
 - **Detach Lines** is available if at least one selected shape has multiple contours. Select the new pieces alongside any untouched selections. As of `7a0599b`, insert all pieces together at the lowest split position. If an untouched object sat between two split inputs, it will sit above the entire block afterward.
@@ -55,9 +79,9 @@ Use Craft `NumberField` with `UnitKind::Millimetres` or `UnitKind::Degrees`, `st
 
 ## Arrange and Group
 
-Use the **Objects footer**, **Object menu**, **canvas and row context menus** and **command field**. Keep the single pinned row shipped in `e6d04ab`. The text labels Top, Up, Down, End, Group and Ungroup replace the prototype’s arrow icons. Use the full command names below in tooltips and accessibility descriptions. Keep the top toolbar and left tool rail clear. Reuse the same command IDs everywhere. Route field edits before document shortcuts.
+Use the **Objects footer**, **Object menu**, **canvas and row context menus** and **command field**. Keep the single pinned row. The inspector in `85be3b7` uses Craft icons in Back, Backward, Forward, Front order followed by Group and Ungroup. The table below lists the shortcut mapping independently of visual order. Use the full command names below in tooltips and accessibility descriptions. Keep the top toolbar and left tool rail clear. Reuse the same command IDs everywhere. Route field edits before document shortcuts.
 
-| Footer order | Command | macOS | Windows / Linux |
+| Action | Command | macOS | Windows / Linux |
 |---|---|---|---|
 | Bring to front | `front` | ⌘⇧] | Ctrl+Shift+] |
 | Bring forward | `forward` | ⌘] | Ctrl+] |

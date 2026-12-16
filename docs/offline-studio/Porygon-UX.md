@@ -2,9 +2,9 @@
 
 For Porygon · Product design by Myagi · Copy to Brock · 16 December 2026
 
-**Review files** · [Interactive prototype](Cameo-Craft.html) · [Desktop preview](Desktop.png) · [Phone preview](Phone.png)
+**Review files** · [Interactive prototype](Cameo-Craft.html) · [Stipple](Stipple.png) · [Narrow preview](Stipple-narrow.png) · [Replicate](Desktop.png)
 
-This is a proposed interaction contract for the supplied inventory. Use the existing geometry, document history and device capabilities as the source of truth. These decisions target the inventory in Brock’s brief. They do not claim exact Silhouette Studio behavior. The accompanying HTML uses isolated sample scenes. Try Object → Group to open the stacking exercise. Use the Notes selector for the full handoff. It never connects to a machine.
+This is a proposed interaction contract for the supplied inventory. Use the existing geometry, document history and device capabilities as the source of truth. These decisions target the inventory in Brock’s brief. They do not claim exact Silhouette Studio behavior. The accompanying HTML uses isolated sample scenes. Start with the rosette or the square ring in Stipple. Try Object → Group for the stacking exercise. Use the Notes selector for the full handoff. It never connects to a machine.
 
 ## 01 · Where things live
 
@@ -27,7 +27,7 @@ Clicking a shape or its row selects its outermost unit. A unit is one ungrouped 
 
 Group two or more units with Cmd/Ctrl+G. Gather at the frontmost selected position, preserving stack order and nested membership. Ungroup with Cmd/Ctrl+Shift+G. Remove just the outer level of each group, retain selected loose objects and select the exposed children. Disable Group for a single group and Ungroup when no selected unit is grouped.
 
-Display a disclosure arrow, group name, member count and Cut, Sketch, Skip or Mixed. Expansion only changes visibility. An indented member reveals its own output. Selecting the member still selects the enclosing group. Announce “Part of Luna moth. Ungroup to edit separately.” Avoid an implicit isolation mode. A selected group gets one outlined frame with shared handles. Several units get one union frame and subtle unit outlines. The inspector reports units and leaf count separately. Duplicating or pasting remaps every nested ID.
+Display a disclosure arrow, group name, member count and Cut, Sketch, Skip or Mixed. Expansion only changes visibility. An indented member reveals its own output. Selecting the member still selects the enclosing group. Announce “Part of Luna moth. Ungroup to edit separately.” Avoid an implicit isolation mode. A selected group gets one outlined frame, eight shared resize handles and one rotation grip. Resize from the opposite anchor. Rotate around the frame center. Keep grip sizes stable on zoom. Escape rolls back a drag. Several units get one union frame and subtle unit outlines. The inspector reports units and leaf count separately. Duplicating or pasting remaps every nested ID.
 
 ## 03 · Align and spacing
 
@@ -73,9 +73,11 @@ Keep the Objects menu shortcut **Modify…** and expand Design → Modify on act
 - Require two or more eligible closed objects for area operations. For Crop check the two extreme operands, regardless of how many objects are selected between them. Enable Detach Lines when any selected shape has multiple contours. Only split those shapes. Enable Offset with at least one supported contour. Explain invalid inputs. Never silently discard open paths or mixed output assignments.
 - If a grouped operand would be flattened, require ungrouping or explicit conversion first. Preview destructive replacements and warn when text or trace editability is lost. Empty results leave originals intact. For multiple results retain the relevant source styles and output where unambiguous. Require a choice for conflicting output. Select the results and record one undo step.
 
-**Selection after success** — Select every generated result and keep untouched selected objects selected. Crop produces one new object plus any untouched middle objects. Subtract All selects the new base. Divide selects all regions including overlaps. Detach Lines selects all new pieces alongside any unsplit objects. Undo restores the original shapes and selection.
+**Selection after replacement** — Select every generated result and keep untouched selected objects selected. Crop produces one new object plus any untouched middle objects. Subtract All selects the new base. Divide selects all regions including overlaps. Detach Lines selects all new pieces alongside any unsplit objects. Undo restores the original shapes and selection.
 
 **Preview examples** — With an arch at the back, a square in the middle and a circle at the front, Crop leaves the square and the clipped arch selected. With a two-contour path and a separate square, Detach Lines leaves both pieces and the square selected. Report new and unchanged counts separately. An unsuccessful operation should leave the drawing and selection unchanged.
+
+Use the Stipple section after Offset for dot generation. See section 13 for field and output rules.
 
 ## 07 · Clipboard and commands
 
@@ -87,7 +89,7 @@ Edit and the selection context menu provide Cut, Copy, Paste, Paste in front and
 
 ## 08 · Colors and selection
 
-Design → Style shows separate Fill and Line wells, named document swatches, an explicit None choice and a hex editor. Indicate Mixed with a dash. A slashed swatch means None. Line color and fill are organizational metadata. They never toggle output or change geometry. Keep selected outlines and handles visible against dark, light and transparent art.
+Design → Style shows separate Fill and Line wells, named document swatches, an explicit None choice and a hex editor. Accept `#RRGGBB`, normalize it on commit, and keep the previous value and focus on error. None clears only the active channel. Indicate Mixed with a dash. A slashed swatch means None. Line color and fill are organizational metadata. They never toggle output or change geometry. Keep selected outlines and handles visible against dark, light and transparent art.
 
 Offer **Select by color** in Edit and Style, even without a selection. Choose Fill or Line, then a document swatch with a name, value and match count. Replace selection by default or add with Shift. Match exact stored color, including transparency where supported. Treat None separately. A matching child selects its outer group once. Show “4 matching shapes in 2 groups” before any batch edit. Explain that changing the group affects every member. A zero match leaves the prior selection unchanged.
 
@@ -103,7 +105,6 @@ If pen support, tool identity or mixed jobs are unverified, block the affected j
 
 ## 10 · Later tools
 
-- **Stipple** belongs under Design → Modify as a generation section with its own density, dot count, reversible preview and Apply. Expose a point-placement tool only if manual placement is implemented.
 - **Registration marks and borders** belong in Mat → Print & Cut. Show printable area, cut border and reserved zones with different line styles, labels and an overlap count. Send surfaces the same preflight issues.
 - **PixScan** starts from File → Import PixScan and opens Mat → PixScan for image choice, calibration, scale verification and a lockable non-output background. Keep the imported photo outside normal output.
 - Hide unavailable commands until the supporting capability exists. These are reserved locations for later work.
@@ -129,3 +130,16 @@ The starting point is the current Rust shell and Craft revision ebd422a. These a
 6. Test three overlapping closed shapes, one open line, a text shape and an empty result. Verify every Modify preview matches its committed geometry, attributes, result selection and undo. For Divide, use two 20 × 20 mm squares offset 10 mm on each axis. Check the three areas with the shoelace formula. Expect 300, 100 and 300 mm² in any order, for 700 mm² total. A bounding box overcounts the two notched pieces. Account for interior holes when summing compound paths.
 7. Copy inside a text field and on the canvas. Check Paste at identical coordinates and Paste in front at (+2, −2) mm. After either action the pasted group must be independently selectable and have distinct IDs. Verify document shortcuts are dormant during input.
 8. Mix Cut, Sketch and Skip in a group. Change Fill and Line. Confirm the output summary is unchanged, a matching child selects the group once, and unsupported Sketch blocks sending. On Mac, select the lower tab before inspecting its accessibility subtree. Hardware verification stays with Brock.
+
+## 13 · Stipple
+
+Design → Modify ends with Combine, Offset and Stipple in that order. Reuse the existing scroll area and a collapsed Craft `Section` after Offset. Object → Stipple… and the selection context menu reveal it and focus Spacing. Avoid a modal so the artwork stays in view.
+
+- Start with **Spacing (mm)** at 3.00 and **Dot radius (mm)** at 0.50. These proposed defaults match the ring example. Reuse the inspector `number` helper, two columns, trailing arrows, two decimals. Step by 0.10 and 0.05 mm respectively. Preserve typed precision to two decimals. Stack before labels clip.
+- Spacing means the center distance along a row. Show diameter and edge gap using twice the radius and spacing minus diameter. For negative gap show “Dots overlap by … mm” and allow a deliberate choice. Include “Dot centers avoid holes. Edges may cross outlines.” The placement test uses even-odd parity on the center. It does not clip circles.
+- Enable for at least one shape with a closed outline. Report skipped open-only objects in a mixed selection. For no eligible shape show “Select a closed shape.” Require positive finite values. For an empty result show “No dots fit. Reduce radius or spacing.” Associate messages with their fields. Disable Add while invalid or recomputing. Keep field focus during updates.
+- Render a live overlay without allocating document IDs, appending Objects rows, changing selection, adding history or entering Send. Use the same placement calculation for preview and commit. Bound the candidate count before allocating geometry. Invalidate on field, geometry or selection changes. Clear stale overlays immediately. Cancel or Escape removes the draft. Avoid silently applying to a different selection.
+- Pin a result count, output summary, **Cancel** and **Add N dots**. The original keeps its assignment. At `f42f451` new dots are **Cut · 1**, including from a Skip source. Say this before applying. Give selected dots the standard Output control after Apply. Never infer pen output from dot size or color.
+- Apply once. Insert the new paths together above the top selected shape. Leave all source objects unchanged. Select only the new dots. Keep the Objects list flat unless explicitly grouped. Undo restores the original selection and artwork in one step. Redo restores the same dots. The study’s sample chooser is for design review only.
+
+**Native checks at f42f451** — Use a 30 × 30 mm square with a centered 10 × 10 mm square hole. The source is Skip. With spacing and radius of 3.00 and 0.50 mm expect 91 dots. A center at (20, 15.5) mm has an edge at (19.5, 15.5) mm inside the hole. At 5.00 and 1.00 mm expect 32 dots. At 3.00 and 0.75 mm expect 91 dots. Check Undo, Redo, selection and output in each case.

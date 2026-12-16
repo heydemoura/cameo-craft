@@ -5,10 +5,18 @@ Start with [the build brief](Build-brief.md) for panel placement, numeric steps 
 
 
 1. Read [the interaction spec and acceptance checks](Porygon-UX.md). Sections 2–5 cover the first implementation priorities. Section 11 maps the UI to the pinned Craft components.
-2. Download [Cameo-Craft.html](Cameo-Craft.html) and open it locally. Change the row count, preview Fill page, then cancel or add copies and undo. **Object → Group** opens the stacking exercise. **Design** switches between independent examples of Transform, Align, Modify and Style. **Notes** contains the entire spec.
+2. Download [Cameo-Craft.html](Cameo-Craft.html) and open it locally. The current review opens at **Design → Modify → Stipple**. Switch from the rosette to the square ring, edit either field, add the dots, change their output or undo. Choose **Replicate** for the original grid and Fill page examples. **Object → Group** opens the stacking exercise. **Design** switches between independent examples of Transform, Align, Modify and Style. **Notes** contains the entire spec.
 3. Compare the [desktop](Desktop.png) and [phone](Phone.png) previews. The narrow layout is for reviewing this prototype from a phone. The native target is still desktop.
 
 The prototype models selected interactions. Reference controls open notes. It has no machine access or persistent document state.
+
+## Stipple review
+
+[Desktop](Stipple.png) · [Narrow preview](Stipple-narrow.png) · [Interaction details](Porygon-UX.md#13--stipple)
+
+The prototype uses independent examples. The Sample selector is for checking the design. The native app takes its input from the selection. Defaults of 3.00 mm spacing and 0.50 mm radius give 91 dots on the 30 mm test ring. The control layout makes the Cut default explicit even when the input is Skip. No device or protocol changes are included.
+
+![Stipple preview with radius and spacing controls](Stipple.png)
 
 ## Before wiring commands
 
@@ -24,9 +32,9 @@ The prototype models selected interactions. Reference controls open notes. It ha
 2. **Detach Lines** — Select a path containing a square and a separate line, plus an independent rectangle. Expect two detached pieces and the untouched rectangle, all three selected.
 3. **Divide** — Use the two overlapping squares from the Crop example. The three selected regions have shoelace areas of 300, 100 and 300 mm². The total is 700 mm².
 
-One Undo should restore the input geometry and selection. The two earlier workarounds restricting Crop to exactly two inputs and Detach Lines to homogeneous selections are retired.
+One Undo should restore the input geometry and selection. The model handles mixed inputs. At `f42f451` the Crop button still requires exactly two closed shapes. See the build brief for the UI check.
 
 ## Native review for Porygon
 
-- **Objects footer resolved in `e6d04ab`** — Verified on Linux at 1440 × 900 and 1040 × 695 with 18 objects. Top, Up, Down, End, Group and Ungroup stay visible at both ends of the list. The labels render correctly, all six controls disable without a selection, and the duplicate row is gone. The native text labels supersede the prototype’s stack icons.
+- **Objects footer resolved in `e6d04ab`** — Verified on Linux at 1440 × 900 and 1040 × 695 with 18 objects. Top, Up, Down, End, Group and Ungroup stay visible at both ends of the list. The labels render correctly, all six controls disable without a selection, and the duplicate row is gone. The later inspector in `85be3b7` uses Craft icons with command labels. Keep full accessible names and check the ordering when comparing these revisions.
 - **Detach Lines stacking resolved in `7a0599b`** — A split in the middle leaves the pieces between the original lower and upper objects. When several shapes are split, the pieces form one block at the lowest split position. Unsplit objects keep their relative order, and untouched selections remain selected.
