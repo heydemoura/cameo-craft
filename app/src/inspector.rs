@@ -698,23 +698,22 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
     }
     let (w, h) = s.mat_area();
     let page = ((0.0, 0.0), (w, h));
-    // the preview: the same operation on a scratch copy
-    let key = (s.doc.revision, s.rep.clone());
-    if s.rep.armed && s.rep_key.as_ref() != Some(&key) {
+    // the preview: the same operation on a scratch copy (counted always,
+    // drawn once a setting is touched)
+    let mut key_rep = s.rep.clone();
+    key_rep.armed = false;
+    let key = (s.doc.revision, key_rep);
+    if s.rep_key.as_ref() != Some(&key) {
         let mut scratch = s.doc.scratch();
         let len = scratch.shapes.len();
         let added = replicate(&mut scratch, &s.rep, page);
         let moved: Vec<&Shape> = scratch.shapes[..len].iter().filter(|x| s.doc.shapes.iter().any(|o| o.id == x.id && o != *x)).collect();
-        s.view.ghosts = scratch.shapes[len..].iter().chain(moved).flat_map(|x| x.world()).collect();
+        s.rep_ghosts = scratch.shapes[len..].iter().chain(moved).flat_map(|x| x.world()).collect();
         s.rep_added = added;
         s.rep_key = Some(key);
         changed = true;
     }
-    if !s.rep.armed {
-        s.view.ghosts.clear();
-        s.rep_key = None;
-    }
-    let n = if s.rep.armed { s.rep_added / s.doc.selected.len().max(1) } else { 0 };
+    let n = s.rep_added / s.doc.selected.len().max(1);
     let escape = ui.input(|i| i.key_pressed(craft::egui::Key::Escape));
     Row::new().show(ui, |ui, _| {
         let cancel = Button::new("Cancel").variant(Variant::SECONDARY).enabled(s.rep.armed).show(ui).clicked();
@@ -727,6 +726,7 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
             let made = replicate(&mut s.doc, &s.rep, page);
             s.note = format!("Added {made} shapes");
             s.rep.armed = false;
+            s.rep_key = None;
             changed = true;
         }
         if cancel || (escape && s.rep.armed) {
@@ -737,12 +737,9 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
     if s.rep.armed && n == 0 {
         Text::new("Nothing fits with these settings.").shade(Shade::Muted).show(ui);
     } else if !s.rep.armed {
-        Text::new("Pick a setting to see the copies on the mat. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
+        Text::new("Change a setting to preview the copies on the mat. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
     }
-    if !s.rep.armed {
-        s.view.ghosts.clear();
-        s.rep_key = None;
-    }
+    s.view.ghosts = if s.rep.armed { s.rep_ghosts.clone() } else { vec![] };
     if changed {
         ui.ctx().request_repaint();
     }

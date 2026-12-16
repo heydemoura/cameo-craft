@@ -207,6 +207,7 @@ struct Studio {
     /// what the Replicate preview was made from, and how many shapes it adds
     rep_key: Option<(u64, inspector::Replicate)>,
     rep_added: usize,
+    rep_ghosts: Vec<doc::Contour>,
     /// the Replicate tab showed this frame (its preview goes when it hides)
     rep_seen: bool,
     stipple_spacing: Option<f64>,
@@ -273,6 +274,7 @@ impl Studio {
             rep: Default::default(),
             rep_key: None,
             rep_added: 0,
+            rep_ghosts: vec![],
             rep_seen: false,
             stipple_spacing: Some(3.0),
             stipple_radius: Some(1.0),
