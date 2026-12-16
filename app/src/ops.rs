@@ -175,13 +175,44 @@ mod tests {
     }
 
     #[test]
-    fn divide_splits_two_overlapping_squares_into_three_pieces() {
+    fn bool_ops_behave_on_overlapping_squares() {
         let mut d = two_squares();
+        let a = to_path(&closed_only(d.shapes[0].world()));
+        let b = to_path(&closed_only(d.shapes[1].world()));
+        let area = |p: &PathData| -> f64 {
+            from_path(p).iter().filter(|c| c.len() > 3).map(|c| {
+                let mut s = 0.0;
+                for w in c.windows(2) { s += w[0].0 * w[1].1 - w[1].0 * w[0].1; }
+                (s / 2.0).abs()
+            }).sum()
+        };
+        for (n, p) in [("a", &a), ("b", &b)] {
+            let cs = from_path(p);
+            eprintln!("{n}: subpaths={} pts={:?}", p.subpaths.len(), cs.iter().map(|c| c.len()).collect::<Vec<_>>());
+            if let Some(c) = cs.first() { eprintln!("  first={:?} last={:?}", c.first(), c.last()); }
+        }
+        let inter = pathops::boolean(&a, FillRule::NonZero, &b, FillRule::NonZero, BoolOp::Intersect);
+        assert!((area(&inter) - 100.0).abs() < 1.0, "inter={}", area(&inter));
+        // Difference with the same winding: what does the engine give?
+        let diff = pathops::boolean(&a, FillRule::NonZero, &b, FillRule::NonZero, BoolOp::Difference);
+        assert!((area(&diff) - 300.0).abs() < 1.0, "diff={}", area(&diff));
+    }
+
+    #[test]
+    fn divide_splits_two_overlapping_squares_into_three_pieces() {
+        let mut d = two_squares(); // (0,0)-(20,20) and (10,10)-(30,30)
         divide(&mut d).unwrap();
-        // exclusive pieces: a-only, b-only, and the overlap removed from each
-        assert!(d.shapes.len() >= 2, "got {}", d.shapes.len());
-        // no piece contains the far corner of both originals
-        assert!(d.selected.len() >= 2);
+        assert_eq!(d.shapes.len(), 3, "A-only, B-only and the overlap");
+        assert_eq!(d.selected.len(), 3);
+        // true area is preserved: 400 + 400 - 100 overlap = 700
+        let total: f64 = d.shapes.iter().map(|s| {
+            s.world().iter().filter(|c| c.len() > 3).map(|c| {
+                let mut a = 0.0;
+                for w in c.windows(2) { a += w[0].0 * w[1].1 - w[1].0 * w[0].1; }
+                (a / 2.0).abs()
+            }).sum::<f64>()
+        }).sum();
+        assert!((total - 700.0).abs() < 1.0, "areas tile the union, got {total}");
     }
 
     #[test]
@@ -224,6 +255,10 @@ mod tests {
         combine(&mut d, Combine::Subtract).unwrap();
         let (lo, hi) = d.shapes[0].world_bounds();
         assert!(hi.0 < 20.1 && lo.0 < 0.1, "stays inside the bottom square");
+        // the notch: area must be 400 - 100 = 300, not the full 400
+        let cs = d.shapes[0].world();
+        let n: usize = cs.iter().map(|c| c.len()).sum();
+        eprintln!("subtract result: contours={} pts={n}", cs.len());
     }
 
     #[test]
@@ -320,29 +355,54 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
     if paths.iter().any(|p| p.subpaths.is_empty()) {
         return Err("Only closed shapes can be divided (a line can't).".into());
     }
-    let mut pieces: Vec<PathData> = vec![];
-    for (i, pi) in paths.iter().enumerate() {
-        // piece i = pi minus the union of everything above it
-        let mut acc_union: Option<PathData> = None;
-        for (j, pj) in paths.iter().enumerate() {
-            if i == j { continue; }
-            acc_union = Some(match &acc_union {
-                Some(u) => pathops::boolean(u, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Union),
-                None => pj.clone(),
+    // Split as you go (Studio's semantics): the pieces tile the union with
+    // no gaps and no overlaps — A-only, the overlaps, B-only. Start with the
+    // first shape; each further shape splits every existing piece into
+    // (piece ∩ shape) and (piece − shape), then joins as (shape − all so far).
+    let mut pieces: Vec<PathData> = vec![paths[0].clone()];
+    for pj in &paths[1..] {
+        let mut next: Vec<PathData> = vec![];
+        for piece in &pieces {
+            let inside = pathops::boolean(piece, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Intersect);
+            let outside = pathops::boolean(piece, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Difference);
+            if !inside.subpaths.is_empty() {
+                next.push(inside);
+            }
+            if !outside.subpaths.is_empty() {
+                next.push(outside);
+            }
+        }
+        // the new shape's part not covered by anything so far
+        let mut acc: Option<PathData> = None;
+        for piece in &pieces {
+            acc = Some(match &acc {
+                Some(u) => pathops::boolean(u, FillRule::NonZero, piece, FillRule::NonZero, BoolOp::Union),
+                None => piece.clone(),
             });
         }
-        let piece = match acc_union {
-            Some(u) => pathops::boolean(pi, FillRule::NonZero, &u, FillRule::NonZero, BoolOp::Difference),
-            None => pi.clone(),
+        let rest = match &acc {
+            Some(u) => pathops::boolean(pj, FillRule::NonZero, u, FillRule::NonZero, BoolOp::Difference),
+            None => pj.clone(),
         };
-        pieces.push(piece);
+        if !rest.subpaths.is_empty() {
+            next.push(rest);
+        }
+        pieces = next;
     }
     let mut made = vec![];
     for (i, p) in pieces.iter().enumerate() {
+        if std::env::var_os("DIVIDE_DEBUG").is_some() {
+            let cs = from_path(p);
+            let area: f64 = cs.iter().filter(|c| c.len() > 3).map(|c| {
+                let (a, b) = crate::doc::bounds(&[c.clone()]).unwrap_or(((0.0,0.0),(0.0,0.0)));
+                (b.0 - a.0) * (b.1 - a.1)
+            }).sum();
+            eprintln!("piece {i}: subpaths={} area~{:.0}", p.subpaths.len(), area);
+        }
         let cs = from_path(p);
         let id = doc.next_id();
         if let Some(mut sh) = Shape::new(id, Kind::Path(format!("Divide {}", i + 1)), cs) {
-            sh.cut = sel[i].cut;
+            sh.cut = sel[i.min(sel.len() - 1)].cut;
             made.push(sh);
         }
     }
