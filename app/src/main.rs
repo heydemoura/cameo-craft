@@ -5,6 +5,7 @@ mod canvas;
 mod chrome;
 mod clipboard;
 mod doc;
+mod inspector;
 mod machine;
 mod arrange;
 mod ops;
@@ -23,16 +24,15 @@ use craft::dialogs::{Answer, Dialogs, FileDialog, Wake};
 use craft::egui::{self, Ui};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
-use craft::ui::buttons::{Button, IconButton};
+use craft::ui::buttons::Button;
 use craft::ui::choice::Switch;
 use craft::ui::contract::CommandSet as _;
 use craft::ui::contract::Entry;
-use craft::ui::contract::{Bind, BodyCx, LabelScheme, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
-use craft::ui::display::{Elide, Progress, Shade, Text};
+use craft::ui::contract::{Bind, BodyCx, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
+use craft::ui::display::{Progress, Text};
 use craft::ui::docking::{DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, PanelSpec, PanelSpecs};
-use craft::ui::form::{Field, FieldGroup, SliderField};
+use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ListRow;
 use craft::ui::notices::Notice;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::pickers::{ComboBox, Select};
@@ -43,7 +43,6 @@ use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::sections::Section;
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use doc::{Doc, Kind, Shape};
 use machine::{Cmd, Event, Link};
@@ -195,6 +194,13 @@ struct Studio {
     font_entries: Vec<Entry<String>>,
     /// Files named on the command line, opened on the first frame.
     open_args: Vec<PathBuf>,
+    clipboard: clipboard::Clipboard,
+    /// The Design tab's page, kept across selection changes.
+    page: inspector::Page,
+    align_to_page: bool,
+    lock_ratio: bool,
+    /// Groups opened in the Objects tree.
+    expanded: std::collections::HashSet<u64>,
 }
 
 /// A cut the user is about to confirm.
@@ -249,6 +255,11 @@ impl Studio {
                 vec![]
             },
             open_args: std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from).collect(),
+            clipboard: clipboard::Clipboard::default(),
+            page: inspector::Page::default(),
+            align_to_page: false,
+            lock_ratio: true,
+            expanded: Default::default(),
         }
     }
 
@@ -417,8 +428,8 @@ impl DockPanels<Panel> for Bodies<'_> {
     fn body(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let s = &mut *self.0;
         Stack::new().id_salt(p).fill().scroll(Scroll::vertical()).show(ui, |ui, _| match p {
-            Panel::Design => shape_panel(ui, s),
-            Panel::Objects => objects_panel(ui, s),
+            Panel::Design => inspector::design_panel(ui, s),
+            Panel::Objects => inspector::objects_panel(ui, s),
             Panel::Send => send_panel(ui, s),
             Panel::Mat => mat_panel(ui, s),
             Panel::Canvas | Panel::Tools => {}
@@ -426,36 +437,9 @@ impl DockPanels<Panel> for Bodies<'_> {
     }
 
     fn footer(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if *p != Panel::Objects {
-            return;
+        if *p == Panel::Objects {
+            inspector::objects_footer(ui, self.0);
         }
-        let s = &mut self.0;
-        let selected = !s.doc.selected.is_empty();
-        ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(selected, egui::Button::new("Top")).on_hover_text("Bring to front").clicked() {
-                s.doc.bring_to_front();
-                s.doc.touched();
-            }
-            if ui.add_enabled(selected, egui::Button::new("Up")).on_hover_text("Bring forward").clicked() {
-                s.doc.step(true);
-                s.doc.touched();
-            }
-            if ui.add_enabled(selected, egui::Button::new("Down")).on_hover_text("Send backward").clicked() {
-                s.doc.step(false);
-                s.doc.touched();
-            }
-            if ui.add_enabled(selected, egui::Button::new("End")).on_hover_text("Send to back").clicked() {
-                s.doc.send_to_back();
-                s.doc.touched();
-            }
-            ui.separator();
-            if ui.add_enabled(selected, egui::Button::new("Group")).clicked() && s.doc.group_selected() {
-                s.doc.touched();
-            }
-            if ui.add_enabled(selected, egui::Button::new("Ungroup")).clicked() && s.doc.ungroup_selected() {
-                s.doc.touched();
-            }
-        });
     }
 
     fn group_view(&mut self, panels: &[Panel], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
@@ -610,154 +594,6 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
     }
 }
 
-fn shape_panel(ui: &mut Ui, s: &mut Studio) {
-    let n = s.doc.selected.len();
-    if n == 0 {
-        Section::fixed("Properties").show(ui, |ui, _| {
-            Text::new("Select an object to edit its position, size and rotation.").shade(Shade::Muted).show(ui);
-        });
-        Section::fixed("Cut settings").show(ui, |ui, _| cut_settings(ui, s));
-        return;
-    }
-    if n == 1 {
-        let Some(sh) = s.doc.selection().next().cloned() else { return };
-        Text::new(sh.name()).role(TypeRole::Title).elide(Elide::Middle).show(ui);
-        let mut edited = sh.clone();
-        FieldGroup::new("Transform").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            if let Some(v) = num(ui, "X (mm)", sh.x) {
-                edited.x = v
-            }
-            if let Some(v) = num(ui, "Y (mm)", sh.y) {
-                edited.y = v
-            }
-            if let Some(v) = num(ui, "Width (mm)", sh.w) {
-                edited.w = v.max(0.1)
-            }
-            if let Some(v) = num(ui, "Height (mm)", sh.h) {
-                edited.h = v.max(0.1)
-            }
-            if let Some(v) = num(ui, "Rotation (°)", sh.rot) {
-                edited.rot = v.rem_euclid(360.0)
-            }
-        });
-        let mut cut = sh.cut;
-        Switch::new(Bind::bound(&mut cut)).label("Cut this shape").show(ui);
-        edited.cut = cut;
-        if let Kind::Text(spec) = &sh.kind {
-            FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                text_fields(ui, s, spec, &mut edited);
-            });
-        }
-        if let Kind::Trace(spec) = &sh.kind {
-            trace_fields(ui, s, spec, &mut edited);
-        }
-        if edited != sh {
-            s.doc.checkpoint();
-            if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
-                *t = edited;
-            }
-        }
-    } else {
-        Text::new(format!("{n} shapes selected")).show(ui);
-        let all_cut = s.doc.selection().all(|x| x.cut);
-        let mut cut = all_cut;
-        Switch::new(Bind::bound(&mut cut)).label("Cut these shapes").show(ui);
-        if cut != all_cut {
-            s.doc.checkpoint();
-            for x in s.doc.selection_mut() {
-                x.cut = cut;
-            }
-        }
-    }
-    Row::new().wrap(true).show(ui, |ui, _| {
-        if IconButton::new(icon("flip_horizontal")).label("Mirror left to right").show(ui).clicked() {
-            s.doc.mirror_selected(true);
-        }
-        if IconButton::new(icon("flip_vertical")).label("Mirror top to bottom").show(ui).clicked() {
-            s.doc.mirror_selected(false);
-        }
-        if IconButton::new(icon("rotate_cw")).label("Turn 90°").show(ui).clicked() {
-            s.doc.checkpoint();
-            for x in s.doc.selection_mut() {
-                x.rot = (x.rot + 90.0).rem_euclid(360.0);
-            }
-        }
-        if IconButton::new(icon("copy")).label("Duplicate").show(ui).clicked() {
-            s.doc.duplicate_selected();
-        }
-        if IconButton::new(icon("trash")).label("Delete").show(ui).clicked() {
-            s.doc.delete_selected();
-        }
-    });
-    if n >= 2 {
-        Section::fixed("Combine").show(ui, |ui, _| {
-            Row::new().wrap(true).show(ui, |ui, _| {
-                for (label, op) in
-                    [("Weld", ops::Combine::Weld), ("Subtract", ops::Combine::Subtract), ("Intersect", ops::Combine::Intersect)]
-                {
-                    if Button::new(label).show(ui).clicked() {
-                        s.note = match ops::combine(&mut s.doc, op) {
-                            Ok(()) => format!("{label} done"),
-                            Err(e) => e,
-                        };
-                    }
-                }
-            });
-            Text::new("Subtract cuts the upper shapes out of the bottom one.").show(ui);
-        });
-    }
-    Section::fixed("Offset").show(ui, |ui, _| {
-        SliderField::new("Distance (mm)", Bind::bound(&mut s.offset_mm), -10.0..=10.0).step(0.5).show(ui);
-        Switch::new(Bind::bound(&mut s.offset_round)).label("Round corners").show(ui);
-        if Button::new("Add offset outline").enabled(s.offset_mm != 0.0).show(ui).clicked() {
-            s.note = match ops::offset(&mut s.doc, s.offset_mm, s.offset_round) {
-                Ok(()) => format!("Offset {:+.1} mm added", s.offset_mm),
-                Err(e) => e,
-            };
-        }
-    });
-}
-
-fn objects_panel(ui: &mut Ui, s: &mut Studio) {
-    if s.doc.shapes.is_empty() {
-        Text::new("No shapes yet. Draw one with the tools, or open an SVG.").show(ui);
-        return;
-    }
-    let mut picked = None;
-    for shape in s.doc.shapes.iter().rev() {
-        let glyph = match &shape.kind {
-            Kind::Rect => "rectangle",
-            Kind::Ellipse => "circle",
-            Kind::Line => "slash",
-            Kind::Polygon(_) => "pentagon",
-            Kind::Star(_) => "star",
-            Kind::Text(_) => "text",
-            Kind::Trace(_) => "image",
-            Kind::Imported(_) | Kind::Path(_) => "layers",
-        };
-        let row = ListRow::new(shape.name())
-            .id_salt(("object", shape.id))
-            .sizing(Sizing::FillWidth)
-            .selected(s.doc.is_selected(shape.id))
-            .icon(icon(glyph).into())
-            .trailing(if shape.cut { "Cut" } else { "No cut" })
-            .show(ui);
-        if row.response.clicked() {
-            picked = Some(shape.id);
-        }
-    }
-    if let Some(id) = picked {
-        if s.doc.is_selected(id) {
-            s.doc.selected.retain(|&x| x != id);
-        } else if ui.input(|i| i.modifiers.shift) {
-            s.doc.selected.push(id);
-        } else {
-            s.doc.selected = vec![id];
-        }
-        s.doc.touched();
-    }
-}
-
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Machine").show(ui, |ui, _| machine_panel(ui, s));
     Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
@@ -882,6 +718,7 @@ impl ShellApp for Studio {
                 Some(EditCommands::Redo) => self.doc.redo(),
                 Some(EditCommands::SelectAll) => self.doc.select_all(),
                 Some(EditCommands::Delete) => self.doc.delete_selected(),
+                Some(c @ (EditCommands::Cut | EditCommands::Copy | EditCommands::Paste)) => self.clip(c),
                 _ => {}
             }
         }

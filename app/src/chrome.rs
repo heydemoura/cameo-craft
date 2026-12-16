@@ -41,6 +41,20 @@ pub(super) enum Action {
     Reset,
     #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
     Redo,
+    #[command(label = "Paste in front", default = "Cmd+Shift+V")]
+    PasteInFront,
+    #[command(label = "Bring to front", default = "Cmd+Shift+]")]
+    Front,
+    #[command(label = "Bring forward", default = "Cmd+]")]
+    Forward,
+    #[command(label = "Send backward", default = "Cmd+[")]
+    Backward,
+    #[command(label = "Send to back", default = "Cmd+Shift+[")]
+    Back,
+    #[command(label = "Group", icon = "layers", default = "Cmd+G")]
+    Group,
+    #[command(label = "Ungroup", default = "Cmd+Shift+G")]
+    Ungroup,
 }
 
 pub(super) fn appearance(mode: Mode) -> RootEnv {
@@ -69,7 +83,42 @@ impl Studio {
                 self.view.refit();
             }
             Action::Redo => self.doc.redo(),
+            Action::PasteInFront => {
+                if let Err(e) = self.clipboard.paste_in_front(&mut self.doc, None) {
+                    self.note = e;
+                }
+            }
+            Action::Front => self.doc.bring_to_front(),
+            Action::Forward => self.doc.step(true),
+            Action::Backward => self.doc.step(false),
+            Action::Back => self.doc.send_to_back(),
+            Action::Group => {
+                if !self.doc.group_selected() {
+                    self.note = "Select two or more objects to group.".into();
+                }
+            }
+            Action::Ungroup => {
+                if !self.doc.ungroup_selected() {
+                    self.note = "The selection has no group to undo.".into();
+                }
+            }
         }
+        self.doc.touched();
+    }
+
+    /// The Edit menu's clipboard commands (they reach fields first; these run
+    /// when no field takes them).
+    pub(super) fn clip(&mut self, cmd: EditCommands) {
+        let r = match cmd {
+            EditCommands::Cut => self.clipboard.cut(&mut self.doc),
+            EditCommands::Copy => self.clipboard.copy(&self.doc),
+            EditCommands::Paste => self.clipboard.paste(&mut self.doc),
+            _ => Ok(()),
+        };
+        if let Err(e) = r {
+            self.note = e;
+        }
+        self.doc.touched();
     }
 
     fn mat_name(&self) -> &'static str {
@@ -108,6 +157,11 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                         MenuItem::command(EditCommands::Undo).enabled(s.doc.can_undo()).show(ui);
                         MenuItem::command(EditCommands::Redo).enabled(s.doc.can_redo()).show(ui);
                         Divider::horizontal().show(ui);
+                        MenuItem::command(EditCommands::Cut).enabled(selected).show(ui);
+                        MenuItem::command(EditCommands::Copy).enabled(selected).show(ui);
+                        MenuItem::command(EditCommands::Paste).enabled(s.clipboard.can_paste()).show(ui);
+                        MenuItem::command(Action::PasteInFront).enabled(s.clipboard.can_paste()).show(ui);
+                        Divider::horizontal().show(ui);
                         MenuItem::command(EditCommands::SelectAll).show(ui);
                         MenuItem::command(Action::Duplicate).enabled(selected).show(ui);
                         MenuItem::command(EditCommands::Delete).enabled(selected).show(ui);
@@ -118,6 +172,14 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                         for tool in Tool::ALL {
                             MenuItem::command(tool).check(s.tool == tool).show(ui);
                         }
+                    }),
+                    MenuTitle::new("&Object", |ui| {
+                        for action in [Action::Front, Action::Forward, Action::Backward, Action::Back] {
+                            MenuItem::command(action).enabled(selected).show(ui);
+                        }
+                        Divider::horizontal().show(ui);
+                        MenuItem::command(Action::Group).enabled(s.doc.units().len() >= 2).show(ui);
+                        MenuItem::command(Action::Ungroup).enabled(s.doc.selection().any(|x| !x.group.is_empty())).show(ui);
                     }),
                     MenuTitle::new("&View", |ui| {
                         for action in [Action::ZoomIn, Action::ZoomOut, Action::Fit] {
@@ -198,6 +260,12 @@ fn parse(input: &str) -> Option<Command> {
         "zoom out" | "-" => Command::View(Action::ZoomOut),
         "grid" => Command::View(Action::Grid),
         "snap" => Command::View(Action::Snap),
+        "front" => Command::View(Action::Front),
+        "forward" => Command::View(Action::Forward),
+        "backward" => Command::View(Action::Backward),
+        "back" => Command::View(Action::Back),
+        "group" => Command::View(Action::Group),
+        "ungroup" => Command::View(Action::Ungroup),
         "undo" => Command::Undo,
         "redo" => Command::Redo,
         _ => return None,
@@ -211,7 +279,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
             .mono()
             .prefix("> ")
             .placeholder("Type a command")
-            .tooltip("Tool name, fit, zoom in, zoom out, grid, snap, undo or redo")
+            .tooltip("Tool name, fit, zoom in, zoom out, grid, snap, front, forward, backward, back, group, ungroup, undo or redo")
             .width_chars(34)
             .submits()
             .show(ui);
@@ -236,7 +304,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
             Some(Command::Undo) => s.doc.undo(),
             Some(Command::Redo) => s.doc.redo(),
             None => {
-                s.note = "Enter a tool name, fit, zoom in, zoom out, grid, snap, undo or redo.".into();
+                s.note = "Enter a tool name, fit, zoom, grid, snap, front, forward, backward, back, group, ungroup, undo or redo.".into();
                 return;
             }
         }
@@ -282,6 +350,16 @@ mod tests {
         assert_eq!(parse("  fIt "), Some(Command::View(Action::Fit)));
         assert_eq!(parse("zoom in"), Some(Command::View(Action::ZoomIn)));
         assert_eq!(parse("UNDO"), Some(Command::Undo));
+        for (word, action) in [
+            ("front", Action::Front),
+            ("Forward", Action::Forward),
+            ("backward", Action::Backward),
+            ("back", Action::Back),
+            ("group", Action::Group),
+            ("ungroup", Action::Ungroup),
+        ] {
+            assert_eq!(parse(word), Some(Command::View(action)));
+        }
         assert_eq!(parse("send"), None);
         assert_eq!(parse(""), None);
     }

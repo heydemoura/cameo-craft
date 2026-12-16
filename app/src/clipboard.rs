@@ -61,18 +61,15 @@ impl Clipboard {
             return Err("The clipboard is empty.".into());
         }
         doc.checkpoint();
-        let mut new_ids = vec![];
-        for s in &self.shapes {
-            let mut copy = s.clone();
-            copy.id = doc.next_id();
-            if let Some((dx, dy)) = offset {
-                copy.x += dx;
-                copy.y += dy;
+        // fresh shape ids and fresh group ids, so a pasted group is its own group
+        let mut copies = doc.fresh_copies(&self.shapes);
+        if let Some((dx, dy)) = offset {
+            for c in &mut copies {
+                c.x += dx;
+                c.y += dy;
             }
-            new_ids.push(copy.id);
-            doc.shapes.push(copy);
         }
-        doc.selected = new_ids;
+        doc.push_selected(copies);
         Ok(())
     }
 
@@ -183,4 +180,24 @@ mod tests {
         d.undo();
         assert_eq!(d.shapes.len(), 1);
     }
+
+    #[test]
+    fn a_pasted_group_is_a_new_group() {
+        let mut d = Doc::default();
+        for x in [0.0, 20.0] {
+            let id = d.next_id();
+            d.shapes.push(Shape::drawn(id, crate::doc::Kind::Rect, x, 0.0, 10.0, 10.0));
+        }
+        d.select_all();
+        assert!(d.group_selected());
+        let old = d.shapes[0].group.clone();
+        let mut c = Clipboard::default();
+        c.copy(&d).unwrap();
+        c.paste(&mut d).unwrap();
+        c.paste(&mut d).unwrap();
+        let groups: std::collections::HashSet<_> = d.shapes.iter().map(|s| s.group.clone()).collect();
+        assert_eq!(groups.len(), 3, "original and two pastes are separate groups");
+        assert!(d.shapes[4..].iter().all(|s| s.group != old && s.group == d.shapes[4].group));
+    }
+
 }
