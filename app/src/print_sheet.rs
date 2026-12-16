@@ -13,14 +13,73 @@ use crate::regmarks::{self, RegMarks};
 /// Points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
 
+/// A picture to embed: RGB pixels (row-major, top row first) and the frame
+/// on the mat, mm.
+pub struct SheetImage {
+    pub rgb: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// Frame on the mat: (x, y) top-left, (w, h) size, in mm.
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+/// Collects the print images of a document's Picture shapes. Pictures print
+/// at their mat position and size; rotation is ignored for now (the canvas
+/// places pictures upright).
+pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
+    let mut out = vec![];
+    for s in &doc.shapes {
+        let Kind::Picture(p) = &s.kind else { continue };
+        let raster = &p.picture.0;
+        // RGBA → RGB, dropping alpha (pictures print on the sheet, opaque)
+        let mut rgb = Vec::with_capacity((raster.width * raster.height * 3) as usize);
+        for px in raster.rgba.as_chunks::<4>().0 {
+            rgb.extend_from_slice(&px[..3]);
+        }
+        out.push(SheetImage {
+            rgb,
+            width: raster.width,
+            height: raster.height,
+            x: s.x,
+            y: s.y,
+            w: s.w,
+            h: s.h,
+        });
+    }
+    Ok(out)
+}
+
 /// Builds the PDF for one sheet: `w` × `h` mm, the shapes at their mat
-/// positions (y flipped, PDF grows upward), reg marks on top when enabled.
+/// positions (y flipped, PDF grows upward), pictures as embedded images,
+/// reg marks on top when enabled.
 pub fn sheet_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<u8> {
+    let images = images_of(doc).unwrap_or_default();
+    sheet_pdf_with(doc, marks, w_mm, h_mm, &images)
+}
+
+/// [`sheet_pdf`] with explicit print images (for tests and callers that
+/// hold their own picture pixels).
+pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images: &[SheetImage]) -> Vec<u8> {
     let w = w_mm * PT_PER_MM;
     let h = h_mm * PT_PER_MM;
     let to_pt = |(x, y): (f64, f64)| (x * PT_PER_MM, h - y * PT_PER_MM); // flip y
 
     let mut content = String::new();
+    // the pictures (the artwork), drawn first under everything else
+    for (i, img) in images.iter().enumerate() {
+        let (x, y) = to_pt((img.x, img.y + img.h)); // PDF grows upward: top-left in PDF space
+        content.push_str(&format!(
+            "q {} 0 0 {} {:.2} {:.2} cm /Im{} Do Q\n",
+            img.w * PT_PER_MM,
+            img.h * PT_PER_MM,
+            x,
+            y,
+            i
+        ));
+    }
     // black strokes and fills for the marks
     content.push_str("0 G 0 g\n");
     if marks.enabled {
@@ -53,16 +112,30 @@ pub fn sheet_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<u8> {
 
     let content_bytes = content.into_bytes();
     let mut objects: Vec<Vec<u8>> = vec![];
-    // 1: catalog, 2: pages, 3: page, 4: content stream
+    // 1: catalog, 2: pages, 3: page, 4: content stream, 5+: one image per Picture
+    let first_image_obj = 5usize;
     objects.push(b"<< /Type /Catalog /Pages 2 0 R >>".to_vec());
     objects.push(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec());
+    let xobjects = if images.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = (0..images.len()).map(|i| format!("/Im{i} {} 0 R", first_image_obj + i)).collect();
+        format!(" /XObject << {} >>", list.join(" "))
+    };
     objects.push(format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Contents 4 0 R /Resources << >> >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Contents 4 0 R /Resources << >>{xobjects} >>",
         w = w,
         h = h
     ).into_bytes());
     objects.push(format!("<< /Length {} >>\nstream\n", content_bytes.len()).into_bytes());
-    // stream data is appended to this object's body below (see write loop)
+    // image XObjects: uncompressed RGB streams
+    for img in images {
+        objects.push(format!(
+            "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+            img.width, img.height, img.rgb.len()
+        ).into_bytes());
+    }
+    // stream data is appended to object 4's body below (see write loop)
 
     let mut out = Vec::new();
     out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
@@ -74,6 +147,11 @@ pub fn sheet_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<u8> {
         if i == 3 {
             // the content stream object: data goes right after "stream\n"
             out.extend_from_slice(&content_bytes);
+            out.extend_from_slice(b"\nendstream\n");
+        } else if i >= 4 {
+            // an image XObject's raw pixels
+            let img = &images[i - 4];
+            out.extend_from_slice(&img.rgb);
             out.extend_from_slice(b"\nendstream\n");
         }
         out.extend_from_slice(b"endobj\n");
@@ -200,6 +278,26 @@ mod tests {
         let marks = RegMarks { enabled: false, ..RegMarks::default() };
         let empty = sheet_pdf(&Doc::default(), &marks, 210.0, 297.0);
         assert_eq!(with_skip, String::from_utf8_lossy(&empty).matches(" l\n").count(), "Skip shape contributes nothing");
+    }
+
+    #[test]
+    fn pictures_are_embedded_as_image_xobjects() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        // a 2×2 red image placed at (10,10) at 20×20 mm
+        let px = craft::trace::Raster::new(2, 2, vec![255u8, 0, 0, 255, 255u8, 0, 0, 255, 255u8, 0, 0, 255, 255u8, 0, 0, 255]).unwrap();
+        let outline = vec![vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0)]];
+        let mut sh = Shape::new(a, Kind::Picture(crate::picture::PictureSpec::new("pic".into(), px)), outline).unwrap();
+        sh.x = 10.0;
+        sh.y = 10.0;
+        sh.output = Output::Skip;
+        d.shapes.push(sh);
+        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Subtype /Image"), "image XObject present");
+        assert!(text.contains("/Width 2"), "image width");
+        assert!(text.contains("/Im0 5 0 R"), "page references the image");
+        assert!(text.contains("/Im0 Do"), "content draws the image");
     }
 
     #[test]
