@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cameo Craft · Offline studio design study</title>
+<style>
+:root{
+ color-scheme:light;--mat:#fafbfc;--bar:#dce1e5;--panel:#eff0f1;--surround:#d5dce3;--edge:#aeb8c2;--control:#748492;--soft:#c7cfd6;--fg:#202c36;--dim:#48596a;--active:#17649a;--wash:#c6e0ef;--on:#f7fbff;--warn:#983913;--grid:#d8dee4;--grid2:#bbc8d3;--ink:#19374b;--wing:#87c9b8;--gold:#f0b66f;--paper:#ffefd1;--coral:#eb917e;--lilac:#b7a2d6;--blue:#8eb9ec;--none:transparent;
+ --sans:system-ui,-apple-system,"Segoe UI",sans-serif;--mono:ui-monospace,"DejaVu Sans Mono",monospace;
+ --s:4px;--m:8px;--l:12px;--xl:16px;--xxl:24px;--hair:1px;--r:4px;--tap:32px;--sm:12px;--base:14px;--heading:17px;--rail:76px;--dock:358px;--glyph:18px
+}
+:root[data-scheme=dark]{color-scheme:dark;--mat:#2e3440;--panel:#3b4252;--bar:#343c4a;--surround:#424d60;--edge:#222b37;--control:#8998ac;--soft:#566278;--fg:#f3f6fb;--dim:#c9d4e2;--active:#88c0d0;--wash:#415e70;--on:#152f3c;--warn:#ffbb91;--grid:#414c5e;--grid2:#58667b}
+*{box-sizing:border-box}body{margin:0;color:var(--fg);background:var(--bar);font:var(--base)/1.4 var(--sans);overflow-wrap:anywhere}
+h1,h2,h3,p{margin:0}h1{font:600 var(--base) var(--sans)}h2{font-size:var(--heading);letter-spacing:-.025em}h3{font-size:var(--base);font-weight:630}small,.muted,.help{color:var(--dim);font-size:var(--sm)}.mono,code,input{font:var(--sm) var(--mono);font-variant-numeric:tabular-nums}strong{font-weight:650}button,select,input{display:inline-flex;align-items:center;justify-content:center;gap:var(--m);min-width:0;min-height:var(--tap);font:inherit;line-height:1.25;color:var(--fg);border:var(--hair) solid var(--control);background:var(--mat);border-radius:var(--r);padding:var(--s) var(--m)}
+button,select{cursor:pointer}button:hover:not(:disabled),select:hover{background:var(--wash);border-color:var(--active)}button:active:not(:disabled){box-shadow:inset 0 0 0 2px var(--active)}:focus-visible{outline:2px solid var(--active);outline-offset:2px}button:disabled{cursor:default;color:var(--dim);border-color:var(--soft);background:var(--bar)}button[aria-pressed=true],.selected{background:var(--wash);border-color:var(--active);color:var(--fg)}.primary:not(:disabled){background:var(--active);color:var(--on);border-color:var(--active);font-weight:650}.primary:hover:not(:disabled){color:var(--fg)}
+select{max-width:100%}input{width:100%;font:var(--base) var(--mono);text-align:center}svg{display:block}.icon{width:var(--glyph);height:var(--glyph);flex-shrink:0;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6}
+.ghost{background:transparent;border-color:transparent}.row{display:flex;align-items:center;gap:var(--m);min-width:0}.row>*{min-width:0}.grow{flex:1}.sep{width:1px;height:var(--xl);background:var(--control);margin-inline:var(--s)}.spread{justify-content:space-between}.wrap{flex-wrap:wrap}.stack{display:grid;gap:var(--m);align-content:start;min-width:0}.grid{display:grid;grid-template-columns:repeat(var(--n,2),minmax(0,1fr));gap:var(--m)}.bar{background:var(--panel);padding-inline:var(--m);border-bottom:var(--hair) solid var(--edge);gap:var(--s)}.bar button{font-size:var(--sm)}.bar .ghost{min-width:var(--tap);padding:var(--s)}.bar .sep{height:var(--xxl)}.jump{min-height:44px;position:fixed;left:-4000px;z-index:4}.jump:focus{left:8px;top:8px;padding:var(--l);background:var(--mat);color:var(--fg)}
+#app{height:100dvh;min-height:610px;display:grid;grid-template-rows:36px 42px minmax(0,1fr) 40px 28px}
+#title{display:grid;grid-template-columns:1fr auto 1fr}.end{justify-self:end}.study{color:var(--active);font-size:var(--sm);font-weight:600}.toolbar .ghost{padding-inline:var(--m)}.toolbar .icon{width:17px;height:17px}.toolbar{gap:var(--s);font-size:var(--sm)}.toolbar .right{margin-left:auto;padding-right:var(--m)}.dim{color:var(--dim)}
+main{display:grid;grid-template-columns:var(--rail) minmax(0,1fr) var(--dock);min-height:0}
+aside{background:var(--panel);min-width:0;min-height:0}.rail{border-right:var(--hair) solid var(--edge);padding:var(--m) var(--s);text-align:center}.rail .grid{gap:var(--s);margin:var(--s) 0 var(--l)}.rail button{padding:var(--s)}.rail .icon{width:21px;height:21px}.grip{letter-spacing:.04em;color:var(--dim);font:var(--sm) var(--mono);margin:var(--s) auto var(--l)}
+#mat{min-height:0;min-width:0;background:var(--surround);position:relative;overflow:hidden}#drawing{position:absolute;inset:0;width:100%;height:100%}
+#dock{display:grid;grid-template-rows:auto minmax(0,1fr);border-left:2px solid var(--edge)}
+#objects{border-bottom:2px solid var(--edge)}.panelhead{background:var(--bar);padding:var(--s) var(--l);min-height:34px}.panelhead span{font-size:var(--sm)}.tree{padding:var(--s) var(--m);max-height:144px;overflow:auto}.treeitem{display:flex;align-items:center;gap:var(--m);padding:0 var(--m);min-height:28px;font-size:13px}.treeitem span:first-of-type{margin-right:auto}.treeitem small{font-size:var(--sm)}.treeitem.child{padding-left:34px}.chip{display:inline-block;height:13px;width:13px;border:1px solid var(--control);background:var(--color);border-radius:2px;flex:none}.tree button{width:100%;justify-content:flex-start;text-align:left}.tree button small{margin-left:auto}.arrange{padding:var(--s) var(--m);border-top:1px solid var(--soft);gap:var(--s)}.arrange button{padding-inline:var(--s);font-size:var(--sm);flex:1}
+#inspector{min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+#tabs{background:var(--bar);gap:0;padding-top:var(--s)}#tabs button{flex:auto;font-size:13px;font-weight:550;padding:var(--m);background:none;border:0;border-radius:0;border-bottom:2px solid transparent;color:var(--dim)}#tabs button[aria-pressed=true]{background:var(--panel);color:var(--fg);border-color:var(--active)}
+#panel{padding:var(--l);gap:var(--l);overflow:auto;min-height:0;scrollbar-gutter:stable}#panel>section+section{border-top:1px solid var(--soft);padding-top:var(--l)}#panel button,#panel select{font-size:13px}#panel .switch{gap:var(--s)}#panel .switch button{font-size:var(--sm);padding:var(--s)}.switch button[aria-pressed=true]{font-weight:620}.metric{color:var(--active);font:600 var(--sm) var(--mono)}
+#commit{padding:var(--l);background:var(--bar);border-top:1px solid var(--soft);gap:var(--m)}#commit:empty{display:none}.warning{color:var(--warn);font-weight:600}.tally{font-size:var(--sm);color:var(--dim);min-height:18px}.swatches button{padding:var(--s);font-size:var(--sm)}.swatches .chip{width:var(--xl);height:var(--xl)}
+#prompt{gap:var(--l);border-block:1px solid var(--edge);background:var(--panel);font-size:13px}.fakefield{color:var(--dim);font-family:var(--mono);width:225px;min-height:28px;border:1px solid var(--soft);border-radius:var(--r);background:var(--mat);padding:var(--s) var(--m)}#status{background:var(--bar);padding:0 var(--l);font-size:var(--sm);gap:var(--l)}#status .lit{color:var(--active)}
+dialog{padding:0;color:var(--fg);background:var(--panel);width:min(680px,94vw);border:1px solid var(--control);border-radius:var(--r);max-height:88dvh;overflow:auto}dialog::backdrop{background:rgb(10 21 36/.62)}dialog>header{position:sticky;top:0;background:var(--bar);padding:var(--m) var(--l);border-bottom:1px solid var(--soft)}#guidetext{padding:var(--xxl);line-height:1.6;gap:var(--l)}#guidetext ul{padding-left:var(--xl);margin:0}#guidetext li+li{margin-top:var(--m)}#guidetext code{background:var(--bar);padding:2px;border-radius:2px;color:var(--active)}#sections{flex:1}
+#menu{width:min(340px,94vw)}#menus{padding:var(--m);gap:var(--s)}#menus button{justify-content:space-between}.key{font:var(--sm) var(--mono);color:var(--dim)}
+@media(min-width:870px) and (max-height:770px){.tree{max-height:87px}#panel{padding:var(--m);gap:var(--m)}#commit{padding:var(--m)}.arrange{padding-block:0}}
+@media(max-width:1024px){:root{--dock:334px}.toolbar .extra,.study{display:none}.toolbar .right{padding:0}#title nav{gap:0}}
+@media(max-width:869px){
+:root{--tap:44px;--dock:100%}#app{height:auto;display:block}#title{display:flex;flex-wrap:wrap;justify-content:space-between;padding:var(--s) var(--m)}#title h1{order:-1}#title nav{order:2;flex-basis:100%;justify-content:space-between;gap:var(--s)}#title nav button{font-size:13px}
+.rail,.toolbar,.desktop,#prompt .fakefield,#prompt .sep,#status .optional{display:none}main{display:block}#mat{height:clamp(270px,94vw,485px)}#dock{border-left:0;display:flex;flex-direction:column}#inspector{order:-1}#panel{overflow:visible;scrollbar-gutter:auto}#panel .switch{gap:var(--m);grid-template-columns:repeat(2,minmax(0,1fr))}#panel .four{grid-template-columns:repeat(2,minmax(0,1fr))}#tabs button{padding-inline:var(--s);font-size:13px}#tabs{gap:var(--s)}#objects{border-top:2px solid var(--edge)}.tree{max-height:250px}.arrange{gap:var(--m);display:grid;grid-template-columns:repeat(4,1fr)}.arrange button:nth-last-child(-n+2){grid-column:span 2}.arrange .sep{display:none}#prompt,#status{flex-wrap:wrap;padding:var(--m)}#status{gap:var(--m)}#guidetext{padding:var(--l)}#title .end{gap:var(--m)}#title .end button{padding-inline:var(--s)}
+}
+@media(max-width:460px){#title h1 span{display:none}#panel .trio{grid-template-columns:repeat(2,minmax(0,1fr))}.help{font-size:13px}}
+#objects .selected{background:var(--wash);border-color:var(--active)}
+.arrange button:nth-last-child(-n+2){flex:0 0 auto;padding-inline:var(--m);white-space:nowrap}
+@media(max-width:869px){.tree button{min-height:var(--tap)}}
+@media(min-width:870px) and (max-width:1000px){#title{grid-template-columns:auto 1fr auto}#title h1{text-align:center}}
+
+.demo{padding-block:var(--m);border-block:1px solid var(--soft)}
+.demo button{font-size:13px}
+.demo .orderScene{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.63fr);gap:var(--l);align-items:center}
+.orderScene>svg{width:100%;background:var(--mat);border:1px solid var(--soft)}
+.demoActions{--n:3}
+@media(max-width:540px){.demo .orderScene{grid-template-columns:1fr}.demo .orderScene .stack{grid-template-columns:1fr 1fr}.demoActions{--n:2}.demo button{padding-inline:var(--s)}}
+</style></head>
+<body><a class="jump" href="#tabs">Jump to the inspector</a>
+<div id="app">
+<header id="title" class="bar row">
+<nav class="row" aria-label="Studio menus">
+<button class="ghost" data-note="10">File</button><button class="ghost" data-menu="Edit">Edit</button><button class="ghost" data-note="01">Draw</button><button class="ghost" data-menu="Object">Object</button><button class="ghost" data-note="01">View</button>
+</nav>
+<h1>Cameo Craft<span>　·　Luna moth　/　12 × 12 in</span></h1>
+<div class="row end"><span class="study">Design study</span><button class="ghost" id="guideBtn">Notes</button><button class="ghost" id="theme" aria-label="Change theme"></button></div>
+</header>
+<div class="row bar toolbar" id="tools" role="group" aria-label="Design tools"></div>
+<main>
+<aside class="rail" aria-label="Tool rail" id="rail"></aside>
+<section id="mat" aria-label="Example mat"><svg id="drawing" role="img" aria-label="Luna moth on the cutting mat"></svg></section>
+<aside id="dock" aria-label="Design inspectors">
+<section id="objects" aria-label="Objects"></section>
+<section id="inspector" aria-label="Properties">
+<nav class="row" id="tabs" aria-label="Inspector panels" tabindex="-1"></nav>
+<div class="stack" id="panel"></div><div class="stack" id="commit"></div>
+</section></aside>
+</main>
+<div id="prompt" class="row bar"><span class="fakefield">&gt; Type a command</span><div class="sep"></div><strong id="action"></strong><span id="hint" class="dim grow"></span><button class="ghost" data-note="07">Shortcuts</button></div>
+<footer id="status" class="row"><span id="units"></span><span class="sep"></span><span class="grow" id="statusNote" aria-live="polite"></span><span class="optional mono">303.3 × 303.3 mm</span><span class="optional sep"></span><span class="optional lit">Grid</span><span class="optional">Snap 1 mm</span><span class="mono optional" id="zoom"></span></footer>
+</div>
+<dialog aria-labelledby="guideTitle" id="guide"><header class="row"><strong id="guideTitle">Notes</strong><select id="sections" aria-label="Handoff chapter"></select><button class="ghost" data-close aria-label="Close notes">Close</button></header><article id="guidetext" class="stack"></article></dialog>
+<dialog aria-labelledby="menuTitle" id="menu"><header class="row spread"><strong id="menuTitle">Object</strong><button data-close class="ghost">Close</button></header><nav class="stack" id="menus"></nav></dialog>
+<script>
+const $=id=>document.getElementById(id)
+const notes={"01": {"title": "01 · Where things live", "body": "<h2>Where things live</h2><p>In this study, each inspector opens an independent sample. Explore Grid and the other copy modes, change the alignment or compare the Modify results. Reference controls open these notes. The examples stay in memory and never contact a cutter.</p><p>Keep the drawing area at its current width. The left rail is for tools that change pointer behavior. Use the existing options bar for frequent actions. Place a new <strong>Object</strong> menu between Draw and View. Keep File and Edit in place.</p><ul><li><strong>Objects</strong>, upper right, always shows hierarchy, order and output. Put the four stack actions, Group and Ungroup in its fixed footer. One contextual menu works on both the canvas selection and Objects rows.</li><li><strong>Design</strong>, lower right, opens on Transform. One local selector switches between Transform, Align, Modify and Style. Keep exact geometry and text or trace editing here. Keep Output visible for any selection. Switch to a labeled dropdown if the four choices would wrap in a narrow dock.</li><li><strong>Replicate</strong> gets its own dock tab immediately after Design. Its previews need sustained access to the selection, spacing, count and Apply. Allow undocking like other inspectors.</li><li><strong>Mat</strong> keeps size, grid, snap and drawing defaults. Reserve its print settings for registration marks, borders and PixScan.</li><li><strong>Send</strong> stays last. Put the output summary above machine readiness and tool-specific settings. Keep Stop in the toolbar while connected. Keep material settings in Send. With nothing selected, Design offers a short selection hint and a link to Send.</li><li><strong>Bottom strip</strong> keeps the command field, tool hint, coordinates and view toggles. The field resolves editing verbs to the same commands as menus. No additional palette or device verbs are needed.</li></ul><p>The lower dock starts as [Design, Replicate, Mat, Send]. Preserve the current tab when selection changes. Explicit menu navigation reveals a hidden tab, expands its group and moves focus to its first relevant control. Creating text or tracing an image is an explicit edit that opens Design → Transform. View → Reset workspace restores a lost dock.</p>"}, "02": {"title": "02 · Arrange and groups", "body": "<h2>Arrange and groups</h2><p>Object → Arrange and the selection context menu offer Bring to front, Bring forward, Send backward and Send to back. The footer uses compact icons with those exact accessible names and shortcut tooltips. Show frontmost first. Ctrl or Cmd + ] moves forward, [ moves backward. Add Shift for front or back. A step crosses one unselected sibling per selected run. Preserve internal order. Disable moves with no effect.</p><p>Clicking a shape or its row selects its outermost unit. A unit is one ungrouped shape or one outer group. Shift-click toggles that unit. A marquee hit expands to the whole unit. A context click inside the selection leaves it intact. A context click outside first selects the clicked unit. Empty canvas offers Paste and Select all. Shift+F10 or the platform menu key opens the same choices.</p><p>Group two or more units with Cmd/Ctrl+G. Gather at the frontmost selected position, preserving stack order and nested membership. Ungroup with Cmd/Ctrl+Shift+G. Remove just the outer level of each group, retain selected loose objects and select the exposed children. Disable Group for a single group and Ungroup when no selected unit is grouped.</p><p>Display a disclosure arrow, group name, member count and Cut, Sketch, Skip or Mixed. Expansion only changes visibility. An indented member reveals its own output. Selecting the member still selects the enclosing group. Announce “Part of Luna moth. Ungroup to edit separately.” Avoid an implicit isolation mode. A selected group gets one outlined frame with shared handles. Several units get one union frame and subtle unit outlines. The inspector reports units and leaf count separately. Duplicating or pasting remaps every nested ID.</p>"}, "03": {"title": "03 · Align and spacing", "body": "<h2>Align and spacing</h2><p>Design → Align and Object → Align use the same commands. The reference defaults to Selection. Show a horizontal row Left, Center X, Right, then Top, Center Y, Bottom. Add a full-width <strong>Center both axes</strong>. Use a separate row for <strong>Space horizontally</strong> and <strong>Space vertically</strong>. Pin <strong>Center on page</strong> beneath these actions.</p><ul><li>Selection alignment requires at least two units. Each aligns to the corresponding edge or center of the union of the rotated world bounds. Center both axes moves every unit to the same center and may overlap them.</li><li>Page reference enables the seven alignments for one or more units, moving each independently against the usable page. <strong>Center on page</strong> always translates the whole selection together, preserving its layout.</li><li>Spacing requires at least three units. Keep the two outer units fixed. Sort geometrically and equalize edge gaps, independently of selection order. If a gap is negative, disclose the overlap before applying. Page reference does not change spacing.</li><li>Keep controls visible with a reason such as “Select three objects or groups to space them.” An align operation creates at most one undo entry, including Center both axes.</li></ul>"}, "04": {"title": "04 · Transform, rotate and flip", "body": "<h2>Transform, rotate and flip</h2><p>Design → Transform starts with X and Y, Width and Height in mm, a ratio lock and Rotation in degrees. Match the existing single-shape model, including its unrotated local box and rotation about center. Label the reference “Before rotation” for rotated shapes. For multiple units use the world bounding box and label it “Selection bounds”. Position uses the top-left in page coordinates. A locked resize scales around that corner. Allow uniform group scaling. With <code>set_selection_box</code> in <code>app/src/arrange.rs</code>, lock the ratio when a member is rotated off the quarter-turn axes. Pass both dimensions for a locked resize and refresh from the resulting bounds. A zero dimension must never cause division by zero.</p><p>Enter commits, Escape restores, and leaving a valid field commits once. Keep precision internally. Show mixed values as “Mixed” until replaced. Coalesce one drag or typing session into one undo. Preserve text content, fonts, style and tracing parameters below the geometry fields.</p><ul><li><strong>Rotate by</strong> offers −180°, −90°, −45°, +45°, +90°, +180°. Both half-turns give the same result. Positive angles are clockwise. Pivot the selection as one arrangement about its union center.</li><li><strong>Rotate to</strong> offers 0°, 90°, 180°, 270° about the object&#x27;s own center. For several loose shapes say <strong>Set each to</strong>. Disable absolute rotation for groups without a stored group angle. Rotating each component independently would break the artwork.</li><li><strong>Flip horizontally</strong> reflects left/right about the selection center. <strong>Flip vertically</strong> reflects top/bottom. Keep the existing toolbar icons, rename their tooltips, and expose both under Object → Transform. Move the existing quarter-turn into this same command family.</li><li><strong>Mirror copy</strong> in Replicate always creates another object. Keep this distinction in the menu, tooltip and command field.</li></ul>"}, "05": {"title": "05 · Replicate", "body": "<h2>Replicate</h2><p>Object → Replicate opens the dedicated tab. Preserve the selected source as one motif. Measure its world bounds, including rotation. Four modes share a live mat preview, count, Cancel and an Apply button named for the result. Start in Duplicate for a new session. The review sample opens Grid to demonstrate the preview.</p><ul><li><strong>Duplicate</strong> and <strong>Mirror</strong> each offer Left, Right, Up and Down. Offset by one motif width or height plus the applicable edge gap. Mirror reflects only the new copy across the facing edge plus half the gap. The original stays put. Ordinary Cmd/Ctrl+D keeps the existing small diagonal offset.</li><li><strong>Rotate copies</strong> offers 1, 2, 3 or 5 additional copies. Place them at increments of 360° divided by the total including the original, around the selection center. Three copies give 90°, 180° and 270°. Show an overlap hint for coincident paths.</li><li><strong>Grid</strong> has whole Rows and Columns, both including the original. Add horizontal and vertical edge gaps in mm. Default to linked equal gaps. The original occupies the upper-left cell. A 3 × 3 grid has 9 total and <strong>8 new copies</strong>. A 1 × 1 grid has nothing to apply.</li><li><strong>Fill page</strong> fits complete cells in the usable rectangle, honoring mat size and the current overlap inset. For each axis use floor((usable extent + gap) / (motif extent + gap)). Match <code>fill_area</code> by placing the source at the usable top-left, then building right and down. The first implementation takes one gap. Require linked gaps for Fill page and explain the constraint before changing existing values. Announce the source movement and coordinates. Display the old origin until commit. Leave unrelated items untouched and warn about collisions. Never promise packing around them.</li></ul><p>Use dashed bounds and ghosted artwork for proposed placements. Label preview count in text. Keep proposals out of Objects, document history, clipboard, export and machine jobs. Recompute on mat or setting changes. Cancel on selection change, leaving Replicate, Escape or Cancel. Restore the original exactly. Invalid counts, negative gaps, a zero pitch, no fit or an out-of-bounds placement disable Apply with a specific fix. Show a count before allocating large grids and cap only the rendered preview if needed.</p><p>Map one directional copy to <code>replicate_side(side, 1, gap, mirror)</code>. If repeat count is later exposed, odd positions are mirrored and even positions keep the original orientation. Pass <strong>new copies + 1</strong> into <code>replicate_around</code>. Grid takes both gaps. Count placements in the UI. The Rust helpers return leaf counts, so a three-part group repeated eight times means 8 new copies and 24 new leaves.</p><p>Apply once, create independent IDs per copy, preserve grouping, appearance and output, and select the new units. One Undo restores the source position and previous selection. A second click cannot repeat an already completed preview. Use the same semantics for command-line entry.</p>"}, "06": {"title": "06 · Modify", "body": "<h2>Modify</h2><p>Keep the Objects menu shortcut <strong>Modify…</strong> and expand Design → Modify on activation. Group Weld, Intersect, Subtract, Crop, Subtract All and Divide in one two-column grid. Put Detach Lines in a separate row and retain Offset distance, Round corners and Add offset outline in a separate section. A short before/after diagram and sentence explain which contours survive. Show the front and back objects explicitly for stack-sensitive actions.</p><ul><li>Weld joins closed areas. Intersect keeps the common region of all inputs. Subtract uses higher objects as cutters on the backmost shape.</li><li>With the geometry in <code>273f474</code>, Crop keeps the back object inside the front mask. Require exactly two inputs. Subtract All removes every higher shape from the bottom object and keeps the result at the bottom position. Its silhouette can match Subtract, which places the result at the top selected position. Distinguish the resulting stack position in the preview. Divide keeps exclusive regions and removes shared area. Never preview an extra intersection piece that the model will discard. Detach Lines splits a multi-contour object into separate shapes.</li><li>Require two or more eligible closed objects for area operations, with two exactly for Crop. For now enable Detach Lines only if every selected object contains multiple contours. Enable Offset with at least one supported contour. Explain invalid inputs. Never silently discard open paths or mixed output assignments.</li><li>If a grouped operand would be flattened, require ungrouping or explicit conversion first. Preview destructive replacements and warn when text or trace editability is lost. Empty results leave originals intact. For multiple results retain the relevant source styles and output where unambiguous. Require a choice for conflicting output. Select the results and record one undo step.</li></ul><p><strong>Selection safety for Porygon</strong> — In <code>273f474</code>, Crop removes intermediate selected objects even though it only reads the first and last. Detach Lines can remove single-contour siblings without creating replacements. Enforce the eligibility rules in all entry points before a checkpoint. Test three selected objects for Crop and a single-contour object alongside a multi-contour one for Detach Lines. In both cases the selection, history and geometry should remain unchanged until the user picks eligible objects.</p>"}, "07": {"title": "07 · Clipboard and commands", "body": "<h2>Clipboard and commands</h2><p>Edit and the selection context menu provide Cut, Copy, Paste, Paste in front and Duplicate. Use Cmd on macOS and Ctrl elsewhere. Respect focus in text, number and command fields before routing shortcuts to the document. Keep native cursor, selection and clipboard behavior in editors. Do not repurpose the existing tool keys V H R E L P S T.</p><ul><li>Cmd/Ctrl+X cuts to clipboard only after a successful copy. It never contacts the cutter. Cmd/Ctrl+C copies without altering history. Match the clipboard behavior in <code>b518e8f</code>. Cmd/Ctrl+V pastes at the original mat coordinates on top of the stack. Cmd/Ctrl+F invokes Paste in front with the current default nudge of +2 mm on X and −2 mm on Y. Include the offset in the tooltip. Warn if a nudge crosses the usable edge. Check the focused host for a Find conflict before binding. Keep the menu action available.</li><li>Keep this clipboard local to the app until external formats are supported. Preserve geometry, transforms, order, nested groups, editable text or image parameters, colors and output. Use <code>fresh_copies</code> or equivalent inside the clipboard path. Creating fresh leaf IDs alone leaves a pasted group linked to the source through shared group IDs. Disable Paste for unsupported contents and say why. Announce a coincident paste because the duplicate may be invisible. Select new units. Undo a cut or paste in one step.</li><li>Add command aliases such as <code>front</code>, <code>forward</code>, <code>backward</code>, <code>back</code>, <code>group</code>, <code>ungroup</code>, <code>align left</code>, <code>center page</code>, <code>space h</code>, <code>rotate by 45</code>, <code>rotate to 90</code>, <code>flip h</code>, <code>replicate</code>, <code>modify</code>, <code>copy</code>, <code>cut</code>, <code>paste</code> and <code>paste front</code>. Display the resolved label “Cut to clipboard” for <code>cut</code>. Unknown input stays editable. No command initiates a job.</li></ul>"}, "08": {"title": "08 · Colors and selection", "body": "<h2>Colors and selection</h2><p>Design → Style shows separate Fill and Line wells, named document swatches, an explicit None choice and a hex editor. Indicate Mixed with a dash. A slashed swatch means None. Line color and fill are organizational metadata. They never toggle output or change geometry. Keep selected outlines and handles visible against dark, light and transparent art.</p><p>Offer <strong>Select by color</strong> in Edit and Style, even without a selection. Choose Fill or Line, then a document swatch with a name, value and match count. Replace selection by default or add with Shift. Match exact stored color, including transparency where supported. Treat None separately. A matching child selects its outer group once. Show “4 matching shapes in 2 groups” before any batch edit. Explain that changing the group affects every member. A zero match leaves the prior selection unchanged.</p><p>The Objects row pairs the swatch with a shape name and written output. Keep the original stacking order when selecting a color. No automatic reordering, physical layer changes or tool changes. Custom artwork colors are document data. Chrome, selection and semantic feedback use theme tokens.</p>"}, "09": {"title": "09 · Sketch and Send", "body": "<h2>Sketch and Send</h2><p>Expose <strong>Output</strong> on Design and in the Objects context menu. Offer Cut · Tool 1, Sketch · Tool 2 and Skip. Preserve legacy Cut and No cut as Cut and Skip. A mixed group shows Mixed until deliberately changed. Indicate the number of affected shapes before applying a group-wide change. Existing drawing tools create the geometry. Selecting Sketch assigns pen output to that geometry. Avoid adding a misleading freehand pointer tool for assignment.</p><p>Send summarizes actual paths by assignment, including skipped items separately. Selecting a summary row highlights the related artwork. Distinguish Cut and Sketch paths with line treatment and text as well as color. Preview the actual planned pass order and show only applicable settings. No assumption of tool 2 availability based on the model name. Retain offline design assignment even when disconnected.</p><p>If pen support, tool identity or mixed jobs are unverified, block the affected job and say which assignment needs attention. Preserve every assignment. Never convert Sketch to Cut or silently omit Sketch. Require a deliberate user change before sending a different job. Keep Connect, live status, confirmation, progress and Stop. Recheck bounds, current assignments and hardware readiness at confirmation. Preview-only copies are excluded. This proposal adds no device behavior.</p>"}, "10": {"title": "10 · Later tools", "body": "<h2>Later tools</h2><ul><li><strong>Stipple</strong> belongs under Design → Modify as a generation section with its own density, dot count, reversible preview and Apply. Expose a point-placement tool only if manual placement is implemented.</li><li><strong>Registration marks and borders</strong> belong in Mat → Print &amp; Cut. Show printable area, cut border and reserved zones with different line styles, labels and an overlap count. Send surfaces the same preflight issues.</li><li><strong>PixScan</strong> starts from File → Import PixScan and opens Mat → PixScan for image choice, calibration, scale verification and a lockable non-output background. Keep the imported photo outside normal output.</li><li>Hide unavailable commands until the supporting capability exists. These are reserved locations for later work.</li></ul>"}, "11": {"title": "11 · Craft implementation map", "body": "<h2>Craft implementation map</h2><p>The starting point is the current Rust shell and Craft revision ebd422a. These are component suggestions for the native build. The HTML is a review aid.</p><ul><li>Extend <code>workspace</code>, <code>PanelSpecs</code>, <code>DockPanels::body</code> and <code>footer</code> in app/src/main.rs. Use <code>DockArea</code>, a vertical <code>Stack</code>, fixed preview actions and <code>Section</code>. Keep the Objects footer outside the scroll region. Use <code>choice::Segmented</code> or narrow <code>pickers::Select</code> for the Design page. Use the real dock tab control for the four top-level tabs.</li><li>Use <code>list::{List, ListRow, OpenSet}</code> with <code>tree(true)</code>, stable IDs, front-first display order and a separate expansion set. Start with button and keyboard ordering. If drag ordering is added, restrict it to siblings. Do not let row reordering imply grouping.</li><li>Use <code>CommandSet</code>, <code>MenuItem::command</code>, <code>IconButton::command</code> and <code>Menu::context</code> for shared actions. Reuse <code>EditCommands</code> for clipboard events and one command dispatcher in app/src/chrome.rs. Add Paste in front and the editor aliases there. Resolve disabled reasons once for all surfaces.</li><li><code>bars::AlignAction</code> supplies six alignment IDs and two gap-distribution IDs. Compose a compact <code>Row</code> of named buttons to avoid exposing unsupported distribution variants. Add Center both axes and Center on page explicitly.</li><li>Use <code>FieldGroup</code>, <code>LabelScheme::Inspector</code>, <code>NumberField</code>, <code>LinkedFields</code> and ratio or equality links. <code>choice::Swatch::optional</code>, <code>SwatchTable</code> and <code>text::HexField</code> cover colors. Keep selection-independent commands outside any inspector that hides when its target is absent.</li><li>Draw transient previews with the same Craft Canvas transform as the grid and handles. Use its overlay pass, theme-derived strokes and semantic state colors. Keep preview state outside Doc. Respect the user’s theme and density, existing native window minimum and design lint. Never copy browser CSS values into Rust chrome.</li></ul>"}, "12": {"title": "12 · Acceptance checks", "body": "<h2>Acceptance checks</h2><ol><li>Start at 960 × 640 logical points and at normal desktop size. Check Nord and Breeze. Reach every action by keyboard, including a collapsed dock, long object names, a scrolled inspector and the tab overflow menu. Restore focus after dismissal. Never cover Stop with a preview.</li><li>Group nonadjacent objects, group again, duplicate, step forward, undo, then ungroup once. Verify the nested copies stay independent and the list and canvas agree. A selected group of five is one alignment unit.</li><li>Align rotated units with unequal sizes. Verify Center both axes can overlap them and Center on page preserves their arrangement. Confirm equal edge gaps for three unlike widths and no history for disabled commands.</li><li>Rotate a pair by 90° as one piece. Set each loose shape to 90° separately. Verify flipping leaves the count unchanged and mirroring adds one.</li><li>Grid three rows and three columns. Expect eight new copies. Cancel, apply, undo, change the mat to 12 × 24 and run Fill page again. Check a zero or invalid field, a placement beyond the usable edge and a source whose position changes.</li><li>Test three overlapping closed shapes, one open line, a text shape and an empty result. Verify every Modify preview matches its committed geometry, attributes and undo.</li><li>Copy inside a text field and on the canvas. Check Paste at identical coordinates and Paste in front at (+2, −2) mm. After either action the pasted group must be independently selectable and have distinct IDs. Verify document shortcuts are dormant during input.</li><li>Mix Cut, Sketch and Skip in a group. Change Fill and Line. Confirm the output summary is unchanged, a matching child selects the group once, and unsupported Sketch blocks sending. On Mac, select the lower tab before inspecting its accessibility subtree. Hardware verification stays with Brock.</li></ol>"}}
+const moth=`<g fill="var(--ink)" stroke="none" stroke-linejoin="round" stroke-linecap="round">
+  <g>
+    <path class="wing" fill="var(--wing)" stroke="var(--paper)" stroke-width="2.3" d="M41 31C25 28 14 29 11 39Q10 44 15 47Q15 52 21 52C22 60 33 66 17 76C36 74 31 58 35 52Q40 46 41 31Z"/>
+    <path class="wing" fill="var(--wing)" stroke="var(--ink)" stroke-width="1.1" d="M41 31C25 28 14 29 11 39Q10 44 15 47Q15 52 21 52C22 60 33 66 17 76C36 74 31 58 35 52Q40 46 41 31Z"/>
+    <path class="ink" d="M13 37C9 42 15 46 17 45Q16 50 23 50C23 58 34 66 18 75C35 71 30 57 34 49C31 54 30 57 30 61Q24 49 31 45L34 42Q25 43 22 47Q17 45 19 41Q14 41 13 37Z"/>
+    <path fill="none" stroke="var(--ink)" stroke-width=".6" d="M40 32Q36 35 30 37Q20 38 17 45M23 50Q24 43 40 32M40 32Q31 46 29 57M38 39Q36 45 33 47"/>
+    <path class="ink" d="M21 42C21 36 29 33 36 35C35 43 26 49 21 42Z"/>
+    <path class="gold" fill="var(--gold)" d="M24 42Q20 36 34 36Q30 46 24 42Z"/>
+    <path class="ink" d="M26 41Q24 38 32 37Q29 43 26 41Z"/>
+    <path fill="var(--paper)" d="M15 41Q19 42 15 44Q13 42 15 41M19 47Q22 46 21 49Q18 49 19 47M29 39a1 1 0 1 1-2 0a1 1 0 1 1 2 0"/>
+    <path class="gold" fill="var(--gold)" d="M26 53Q31 61 29 66Q29 62 26 60Q24 55 26 53M29 67Q27 72 22 74Q27 70 29 67"/>
+    <path fill="none" stroke="var(--paper)" stroke-width="2.1" d="M41 21Q39 11 28 3Q30 1 35 6Q41 12 41 21Z"/>
+    <path class="gold" fill="var(--gold)" stroke="var(--ink)" stroke-width=".9" d="M41 21Q39 11 28 3Q30 1 35 6Q41 12 41 21Z"/>
+    <path fill="none" stroke="var(--ink)" stroke-width=".7" d="M31 5L33 4M33 7L35 6M35 9L37 8M36.8 11.3L38 10.6"/>
+    <path class="wing" fill="var(--wing)" stroke="var(--paper)" stroke-width="2.4" d="M42 23C34 18 31 10 19 8Q8 6 3 2C2 4 2 9 4 13Q1 17 5 22Q2 27 8 30Q7 36 15 37C25 38 32 31 40 37Z"/>
+    <path class="wing" fill="var(--wing)" stroke="var(--ink)" stroke-width="1.2" d="M42 23C34 18 31 10 19 8Q8 6 3 2C2 4 2 9 4 13Q1 17 5 22Q2 27 8 30Q7 36 15 37C25 38 32 31 40 37Z"/>
+    <path class="ink" d="M3 2Q8 6 19 8C31 10 34 18 42 23L40 33Q33 27 30 22C22 12 14 16 8 10Q9 13 7 15Q9 21 8 22Q11 24 11 28C17 36 31 27 40 35C30 32 20 39 13 36Q8 35 8 30Q3 27 5 22Q1 17 4 13Q2 9 3 3Z"/>
+    <path class="gold" fill="var(--gold)" d="M5 6C16 11 23 7 31 15Q27 14 24 14C19 11 10 13 5 6M5 14Q9 17 6 20Q3 18 5 14M6 23Q11 24 9 28Q6 27 6 23M10 30Q14 35 23 34C17 37 12 36 10 30"/>
+    <path fill="none" stroke="var(--ink)" stroke-width=".7" d="M7 10C13 18 26 24 39 27M7 15C14 20 14 24 27 25M7 22Q15 28 28 25M10 28Q20 29 25 26Q33 26 40 32M16.5 32.5Q23 27 34 29M24 33Q31 29 38 32"/>
+    <path class="ink" d="M15 19C19 13 26 15 30 20Q32 23 35 25C24 31 12 28 15 19Z"/>
+    <path fill="var(--paper)" d="M16 21C18 13 27 16 30 22Q25 17 21 18Q17 19 16 21Z"/>
+    <path class="gold" fill="var(--gold)" d="M22 17.5A4.5 4.5 0 1 0 26.6 24Q23 25 21.5 22Q20.5 20 22 17.5Z"/>
+    <path fill="var(--paper)" d="M25 18.3L25.7 20.4L27.7 21L25.7 21.7L25 24L24.3 21.7L22.3 21L24.3 20.4ZM29 22.8a.8.8 0 1 1 0 1.6a.8.8 0 1 1 0-1.6M12 13.6L12.5 16L15 17L12.5 17.6L12 20L11.3 17.6L9.2 17L11.3 16Z"/>
+    <path class="gold" fill="var(--gold)" d="M31 16Q32 19 35 20Q32 20 32 23Q31 20 28 19Q31 19 31 16Z"/>
+  </g>
+  <g transform="translate(84 0) scale(-1 1)">
+    <path class="wing" fill="var(--wing)" stroke="var(--paper)" stroke-width="2.3" d="M41 31C25 28 14 29 11 39Q10 44 15 47Q15 52 21 52C22 60 33 66 17 76C36 74 31 58 35 52Q40 46 41 31Z"/>
+    <path class="wing" fill="var(--wing)" stroke="var(--ink)" stroke-width="1.1" d="M41 31C25 28 14 29 11 39Q10 44 15 47Q15 52 21 52C22 60 33 66 17 76C36 74 31 58 35 52Q40 46 41 31Z"/>
+    <path class="ink" d="M13 37C9 42 15 46 17 45Q16 50 23 50C23 58 34 66 18 75C35 71 30 57 34 49C31 54 30 57 30 61Q24 49 31 45L34 42Q25 43 22 47Q17 45 19 41Q14 41 13 37Z"/>
+    <path fill="none" stroke="var(--ink)" stroke-width=".6" d="M40 32Q36 35 30 37Q20 38 17 45M23 50Q24 43 40 32M40 32Q31 46 29 57M38 39Q36 45 33 47"/>
+    <path class="ink" d="M21 42C21 36 29 33 36 35C35 43 26 49 21 42Z"/>
+    <path class="gold" fill="var(--gold)" d="M24 42Q20 36 34 36Q30 46 24 42Z"/>
+    <path class="ink" d="M26 41Q24 38 32 37Q29 43 26 41Z"/>
+    <path fill="var(--paper)" d="M15 41Q19 42 15 44Q13 42 15 41M19 47Q22 46 21 49Q18 49 19 47M29 39a1 1 0 1 1-2 0a1 1 0 1 1 2 0"/>
+    <path class="gold" fill="var(--gold)" d="M26 53Q31 61 29 66Q29 62 26 60Q24 55 26 53M29 67Q27 72 22 74Q27 70 29 67"/>
+    <path fill="none" stroke="var(--paper)" stroke-width="2.1" d="M41 21Q39 11 28 3Q30 1 35 6Q41 12 41 21Z"/>
+    <path class="gold" fill="var(--gold)" stroke="var(--ink)" stroke-width=".9" d="M41 21Q39 11 28 3Q30 1 35 6Q41 12 41 21Z"/>
+    <path fill="none" stroke="var(--ink)" stroke-width=".7" d="M31 5L33 4M33 7L35 6M35 9L37 8M36.8 11.3L38 10.6"/>
+    <path class="wing" fill="var(--wing)" stroke="var(--paper)" stroke-width="2.4" d="M42 23C34 18 31 10 19 8Q8 6 3 2C2 4 2 9 4 13Q1 17 5 22Q2 27 8 30Q7 36 15 37C25 38 32 31 40 37Z"/>
+    <path class="wing" fill="var(--wing)" stroke="var(--ink)" stroke-width="1.2" d="M42 23C34 18 31 10 19 8Q8 6 3 2C2 4 2 9 4 13Q1 17 5 22Q2 27 8 30Q7 36 15 37C25 38 32 31 40 37Z"/>
+    <path class="ink" d="M3 2Q8 6 19 8C31 10 34 18 42 23L40 33Q33 27 30 22C22 12 14 16 8 10Q9 13 7 15Q9 21 8 22Q11 24 11 28C17 36 31 27 40 35C30 32 20 39 13 36Q8 35 8 30Q3 27 5 22Q1 17 4 13Q2 9 3 3Z"/>
+    <path class="gold" fill="var(--gold)" d="M5 6C16 11 23 7 31 15Q27 14 24 14C19 11 10 13 5 6M5 14Q9 17 6 20Q3 18 5 14M6 23Q11 24 9 28Q6 27 6 23M10 30Q14 35 23 34C17 37 12 36 10 30"/>
+    <path fill="none" stroke="var(--ink)" stroke-width=".7" d="M7 10C13 18 26 24 39 27M7 15C14 20 14 24 27 25M7 22Q15 28 28 25M10 28Q20 29 25 26Q33 26 40 32M16.5 32.5Q23 27 34 29M24 33Q31 29 38 32"/>
+    <path class="ink" d="M15 19C19 13 26 15 30 20Q32 23 35 25C24 31 12 28 15 19Z"/>
+    <path fill="var(--paper)" d="M16 21C18 13 27 16 30 22Q25 17 21 18Q17 19 16 21Z"/>
+    <path class="gold" fill="var(--gold)" d="M22 17.5A4.5 4.5 0 1 0 26.6 24Q23 25 21.5 22Q20.5 20 22 17.5Z"/>
+    <path fill="var(--paper)" d="M25 18.3L25.7 20.4L27.7 21L25.7 21.7L25 24L24.3 21.7L22.3 21L24.3 20.4ZM29 22.8a.8.8 0 1 1 0 1.6a.8.8 0 1 1 0-1.6M12 13.6L12.5 16L15 17L12.5 17.6L12 20L11.3 17.6L9.2 17L11.3 16Z"/>
+    <path class="gold" fill="var(--gold)" d="M31 16Q32 19 35 20Q32 20 32 23Q31 20 28 19Q31 19 31 16Z"/>
+  </g>
+  <g class="ink">
+    <path fill="var(--ink)" stroke="var(--paper)" stroke-width=".7" d="M42 55C38 50 39 42 39 36C36 32 36 25 39 22C37 15 47 15 45 22C48 25 48 32 45 36C45 42 46 50 42 55Z"/>
+    <path fill="var(--gold)" d="M39 26L42 22L45 26L42 35ZM42 37L44 36L44 39L42 40L40 39L40 36ZM40 41L42 42L44 41V43L42 44L40 43ZM40.3 45L42 46L43.7 45L43.4 47L42 48L40.6 47ZM41 49L42 50L43 49L42 52Z"/>
+    <path d="M42 25L43.6 27L42 32L40.4 27Z"/>
+    <path fill="var(--paper)" d="M42 18L43.8 20L42 21L40.2 20Z"/>
+  </g>
+</g>
+`
+const paths={
+pointer:'M5 3l15 10-8 1-3 7z',hand:'M7 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7c0 10-10 8-13 3l-3-5q0-3 3-1l1 1',rect:'M4 5h16v14H4z',ellipse:'M3 12a9 8 0 1 0 18 0a9 8 0 1 0-18 0',line:'M4 20 20 4',polygon:'M12 3 22 10 18 21 6 21 2 10Z',star:'M12 2l3 7 7 .5-5 5 1.5 7L12 18l-6.5 3.5 1.5-7-5-5L9 9Z',text:'M4 7V4h16v3M12 4v16m-4 0h8',
+open:'M3 17V5h7l3 3h7v3M3 19h15l4-8H7z',image:'M3 3h18v18H3ZM4 18l6-7 4 4 3-3 4 5M14 7a1 1 0 1 0 2 0 1 1 0 0 0-2 0',undo:'M9 6 4 11l5 5M4 11h10a5 5 0 0 1 0 10',redo:'M15 6l5 5-5 5M20 11H10a5 5 0 0 0 0 10',copy:'M8 8h12v13H8zM5 16H3V3h12v2',trash:'M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7',flip:'M12 2v3m0 3v3m0 3v3m0 3v2M8 5v14H2ZM16 5v14h6Z',vertical:'M2 12h3m3 0h3m3 0h3m3 0h2M5 8h14V2ZM5 16h14v6Z',
+plus:'M18 10a8 8 0 1 1-16 0a8 8 0 0 1 16 0Zm-2 6 6 6M6 10h8m-4-4v8',minus:'M18 10a8 8 0 1 1-16 0a8 8 0 0 1 16 0Zm-2 6 6 6M6 10h8',fit:'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5M4 20 20 4',
+sun:'M17 12a5 5 0 1 0-10 0a5 5 0 1 0 10 0M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2',moon:'M20 15A9 9 0 0 1 9 4a9 9 0 1 0 11 11Z',
+down:'M12 4v16M5 13l7 7 7-7',up:'M12 20V4M5 11l7-7 7 7',toBack:'M12 3v14M6 11l6 6 6-6M4 21h16',toFront:'M12 21V7M6 13l6-6 6 6M4 3h16',right:'M4 12h16m-7-7 7 7-7 7',left:'M20 12H4m7-7-7 7 7 7',expand:'M5 9l7 7 7-7',collapse:'M9 5l7 7-7 7',layers:'M2 8l10-5 10 5-10 5ZM2 12l10 5 10-5M2 16l10 5 10-5',grid:'M3 3h18v18H3ZM3 12h18M12 3v18',link:'M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2M14 11a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2',alert:'M12 3 2 21h20ZM12 10v4m0 3v.3'}
+const icon=i=>`<svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="${paths[i]}"/></svg>`
+const ib=(i,name,n,extra='')=>`<button type="button" class="ghost" aria-label="${name}" title="${name}" ${n?'data-note="'+n+'"':''} ${extra}>${icon(i)}</button>`
+const note=(name,n,cls='')=>`<button class="${cls}" data-note="${n}">${name}</button>`
+const switcher=(arr,cur,key,cls='')=>`<div class="grid switch ${cls}" style="--n:${arr.length}">${arr.map(k=>`<button data-${key}="${k}" aria-pressed="${cur==k}">${k}</button>`).join('')}</div>`
+const sep='<span class="sep"></span>'
+let page='Replicate',sub='Transform',mode='Grid',side='Right',copies=3,cols=3,rows=3,gx=10,gy=10,linked=true,fill=false,phase='preview',open=true,pigment='Mint',output='Mixed',match='Fill',shapeAngle=0,alignment='Left',modify='Subtract',axis='Selection',reflected=false
+let lineColor='Ink',fillColor='Mint'
+let palette={Ink:'ink',Mint:'wing',Apricot:'gold',Coral:'coral',Lilac:'lilac',Sky:'blue',Cream:'paper'}
+const theme=scheme=>{document.documentElement.dataset.scheme=scheme;$('theme').innerHTML=icon(scheme==='dark'?'sun':'moon');$('theme').setAttribute('aria-label',scheme==='dark'?'Use light theme':'Use dark theme')}
+theme(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')
+$('theme').onclick=()=>theme(document.documentElement.dataset.scheme==='dark'?'light':'dark')
+const activeChapter=()=>page==='Replicate'?'05':page==='Mat'?'10':page==='Send'?'09':({Align:'03',Transform:'04',Style:'08',Modify:'06'}[sub])
+
+function orderExample(){
+ const root=document.createElement('section')
+ root.className='stack demo'
+ $('guidetext').children[0].after(root)
+ const atoms=[['Disc','wing',23,26,68,68],['Arch','gold',61,46,70,64],['Gem','lilac',93,21,78,78],['Bar','coral',39,69,119,17]]
+ const shapes=['<circle cx="57" cy="60" r="34"/>','<path d="M61 110V81a35 35 0 0 1 70 0v29Z"/>','<path d="M132 21l39 39-39 39-39-39Z"/>','<rect x="39" y="69" width="119" height="17" rx="8.5"/>']
+ let items,chosen,adding=false,serial=0
+ function reset(){items=[3,2,1,0].map(i=>({label:atoms[i][0],ids:[i]}));chosen=[items[1],items[2]];adding=false;serial=0}
+ reset()
+ function paint(){
+  const has=e=>chosen.includes(e),any=items.some(has),up=items.some((it,i)=>i>0&&has(it)&&!has(items[i-1])),down=items.some((it,i)=>i+1<items.length&&has(it)&&!has(items[i+1]))
+  const pieces=[...items].reverse().map(item=>item.ids.slice().reverse().map(i=>`<g fill="var(--${atoms[i][1]})" stroke="var(--ink)" stroke-width="1.4">${shapes[i]}</g>`).join('')).join('')
+  let selected=chosen.flatMap(item=>item.ids.map(id=>atoms[id]))
+  let x=Math.min(...selected.map(v=>v[2])),y=Math.min(...selected.map(v=>v[3])),r=Math.max(...selected.map(v=>v[2]+v[4])),b=Math.max(...selected.map(v=>v[3]+v[5]))
+  let frame=any?`<rect x="${x-3}" y="${y-3}" width="${r-x+6}" height="${b-y+6}" fill="none" stroke="var(--active)" stroke-width="1.5" stroke-dasharray="4 2"/>`:''
+  root.innerHTML=`<div class="row spread"><strong>Try stacking the objects</strong><button data-demo="Reset" class="ghost">Reset</button></div>
+  <div class="orderScene"><svg role="img" aria-label="Front to back, ${items.map(it=>it.label).join(', ')}" viewBox="0 0 196 130">${pieces+frame}</svg>
+  <div class="stack">${items.map((it,i)=>`<button data-pick="${i}" aria-pressed="${has(it)}">${it.children?icon('layers'):`<i class="chip" style="--color:var(--${atoms[it.ids[0]][1]})"></i>`}${it.label} ${it.children?'· '+it.ids.length:''}</button>`).join('')}</div></div>
+  <div class="row spread"><button aria-pressed="${adding}" data-demo="Add">Add to selection</button><small aria-live="polite">${chosen.length} selected</small></div>
+  <div class="demoActions grid">${[['To back',down],['Backward',down],['Forward',up],['To front',up],['Group',chosen.length>=2],['Ungroup',chosen.some(it=>it.children)]].map(([n,enabled])=>`<button data-demo="${n}" ${enabled?'':'disabled'}>${n}</button>`).join('')}</div>
+  <small>Frontmost first. Shift-click or turn on Add to selection to choose multiple objects.</small>`
+ }
+ root.onclick=e=>{
+  const button=e.target.closest('button')
+  if(!button)return
+  const {pick,demo}=button.dataset
+  const has=it=>chosen.includes(it)
+  if(pick!==undefined){const obj=items[+pick];chosen=e.shiftKey||adding?(has(obj)?chosen.filter(v=>v!==obj):[...chosen,obj]):[obj]}
+  if(demo==='Reset')reset()
+  if(demo==='Add')adding=!adding
+  if(demo==='Group'){
+   const children=items.filter(has),at=items.findIndex(has)
+   const g={label:'Group '+(++serial),ids:children.flatMap(it=>it.ids),children}
+   items=items.filter(it=>!has(it));items.splice(at,0,g);chosen=[g]
+  }
+  if(demo==='Ungroup'){items=items.flatMap(it=>has(it)&&it.children?it.children:[it]);chosen=chosen.flatMap(it=>it.children||[it])}
+  if(demo==='To front'||demo==='To back'){let a=items.filter(has),b=items.filter(i=>!has(i));items=demo==='To front'?[...a,...b]:[...b,...a]}
+  if(demo==='Forward'||demo==='Backward'){
+   let rev=demo==='Backward'
+   if(rev)items.reverse()
+   for(let i=1;i<items.length;i++)if(has(items[i])&&!has(items[i-1]))[items[i],items[i-1]]=[items[i-1],items[i]]
+   if(rev)items.reverse()
+  }
+  paint()
+  const next=root.querySelector(pick!==undefined?`[data-pick="${pick}"]`:`[data-demo="${demo}"]:enabled`)
+  ;(next||root.querySelector('[aria-pressed=true]'))?.focus({preventScroll:true})
+ }
+ paint()
+}
+
+
+const chapter=k=>{$('sections').value=k;$('guidetext').innerHTML=notes[k].body;if(k==='02')orderExample();$('guide').scrollTop=0}
+function guide(k){$('menu').close();chapter(k);$('guide').showModal()}
+$('sections').innerHTML=Object.keys(notes).sort().map(k=>`<option value="${k}">${notes[k].title}</option>`).join('')
+$('sections').onchange=e=>chapter(e.target.value)
+$('guideBtn').onclick=()=>guide(activeChapter())
+function commandMenu(title){
+ const edit=[['Cut to clipboard','07','⌘ X'],['Copy','07','⌘ C'],['Paste','07','⌘ V'],['Paste in front','07','⌘ F'],['Duplicate','07','⌘ D'],['Select by color…','Style','']]
+ const object=[['Bring to front','02','⇧ ⌘ ]'],['Bring forward','02','⌘ ]'],['Send backward','02','⌘ ['],['Send to back','02','⇧ ⌘ ['],['Group','02','⌘ G'],['Ungroup','02','⇧ ⌘ G'],...['Transform','Align','Replicate','Modify','Style'].map(n=>[n+'…',n,'›']),['Assign output…','09','']]
+ $('menuTitle').textContent=title
+ $('menus').innerHTML=(title==='Edit'?edit:object).map(([label,n,keys])=>`<button class="ghost" ${n[0]==='0'?'data-note':'data-to'}="${n}">${label}<span class="key">${keys}</span></button>`).join('')+(title==='Edit'?'<small>Paste retains the source position. Paste in front shifts the new artwork 2 mm right and 2 mm up.</small>':'')+'<small>Choose an action to inspect its design. Use Ctrl in place of ⌘ on Windows and Linux.</small>'
+ $('menu').showModal()
+}
+$('rail').innerHTML='<div class="grip">⋮⋮⋮⋮⋮</div>'+[['Navigate',[['pointer','Select'],['hand','Pan']]],['Draw',[['rect','Rectangle'],['ellipse','Ellipse'],['line','Line'],['polygon','Polygon'],['star','Star'],['text','Text']]]].map(([t,row])=>`<small>${t}</small><div class="grid">${row.map(([i,n])=>ib(i,n,'01',i==='pointer'?'aria-pressed="true"':'')).join('')}</div>`).join('')
+$('tools').innerHTML=ib('open','Open SVG','01')+ib('image','Trace image','01')+sep+ib('undo','Undo','07')+ib('redo','Redo','07')+sep+ib('copy','Duplicate','07')+ib('trash','Delete','01')+ib('flip','Flip horizontally','04')+ib('vertical','Flip vertically','04')+sep+ib('minus','Zoom out','01')+ib('plus','Zoom in','01')+ib('fit','Fit mat','01')+'<div class="row right"><strong>CAMEO 5 Alpha</strong>'+sep+'<span class="dim">Not connected</span></div>'
+
+
+const area=303.3, W=84, H=78, cx=(area-W)/2,cy=(area-H)/2
+const f=n=>String(+n.toFixed(2))
+function layout(){
+ let x=15.65,y=24.65,points=[],error='',info='',nc=cols,nr=rows
+ const cw=W+gx,ch=H+gy
+ if(mode==='Grid'){
+  if(fill){nc=Math.floor((area-2+gx)/cw);nr=Math.floor((area-2+gy)/ch)}
+  if(!Number.isFinite(gx)||!Number.isFinite(gy)||gx<0||gy<0)error='Enter a gap of 0 mm or more.'
+  else if(fill&&!linked)error='Link the gaps to fill the page.'
+  else if(!(Number.isInteger(nc)&&Number.isInteger(nr)&&nc>=1&&nr>=1))error='Rows and columns must be whole numbers of at least 1.'
+  else {
+   let width=nc*cw-gx,height=nr*ch-gy
+   if(fill){x=1;y=1}
+   if(nc*nr===1)error='Increase rows or columns to create a copy.'
+   else if(x+width>area-1||y+height>area-1)error='Outside the cut border. Reduce the grid or gaps.'
+   info=`${nr} rows × ${nc} columns · ${f(width)} × ${f(height)} mm`
+   if(fill&&(Math.abs(x-15.65)>.001||Math.abs(y-24.65)>.001))info+=`. Source moves to X ${f(x)}, Y ${f(y)} mm.`
+   if(!error)for(let j=0;j<nr;j++)for(let i=0;i<nc;i++)if(i||j)points.push([x+i*cw,y+j*ch])
+  }
+ }else{
+  x=cx;y=cy
+  if(mode==='Rotate'){
+   for(let i=1;i<=copies;i++)points.push([x,y,i*360/(copies+1)])
+   info=`${f(360/(copies+1))}° between copies. Paths can overlap.`
+  }else{
+   let dx=+(side==='Right')-+(side==='Left'),dy=+(side==='Down')-+(side==='Up')
+   let px=x+dx*cw,py=y+dy*ch
+   if(!Number.isFinite(gx)||!Number.isFinite(gy)||gx<0||gy<0)error='Enter a gap of 0 mm or more.'
+   else if(px<1||py<1||px+W>area-1||py+H>area-1)error='Outside the cut border. Decrease the gap.'
+   else points.push([px,py,0,mode==='Mirror'&&dx?-1:1,mode==='Mirror'&&dy?-1:1])
+   info=mode==='Mirror'?'The new copy faces the original.':'The new copy keeps its orientation.'
+  }
+ }
+ return {points,x,y,error,info,nc,nr}
+}
+const label=(title,id,v,min,step)=>`<label class="stack">${title}<input type="number" step="${step}" min="${min}" id="${id}" value="${v}" aria-describedby="message"></label>`
+const group=(name,items,extra='')=>`<section class="stack"><div class="row spread"><h3>${name}</h3>${extra}</div>${items}</section>`
+function replicate(){
+ let grid=mode==='Grid',rotate=mode==='Rotate',q=layout()
+ return '<section class="stack">'+switcher(['Duplicate','Mirror','Rotate','Grid'],mode,'mode')+'</section>'+
+ (grid?group('Grid size',`<div class="grid">${label('Rows','rows',q.nr,1,1)}${label('Columns','cols',q.nc,1,1)}</div><div class="help">The first cell contains the original.</div>`,`<button id="fill" aria-pressed="${fill}">${icon('grid')} Fill page</button>`):
+ rotate?group('New copies',switcher([1,2,3,5],copies,'copies')+'<small>Copies rotate around the selection center.</small>'):
+ group(mode==='Mirror'?'Mirror a copy':'Copy direction',`<div class="grid">${['Left','Right','Up','Down'].map(d=>`<button data-side="${d}" aria-pressed="${d===side}">${icon(d.toLowerCase())}${d}</button>`).join('')}</div>`))+
+ (!rotate?group('Edge gaps',`<div class="grid">${label('Horizontal (mm)','gx',gx,0,0.5)}${label('Vertical (mm)','gy',gy,0,0.5)}</div>`,`<button id="link" aria-pressed="${linked}" aria-label="Link horizontal and vertical gaps">${icon('link')} ${linked?'Linked':'Link'}</button>`):'')+
+ `<div class="row muted">${icon('layers')} Luna moth · 84 × 78 mm</div>`
+}
+function preview(){
+ let a=layout(),count=a.points.length,one=count===1,noun=one?'copy':'copies',done=phase==='applied',off=phase==='cancelled'
+ let title=off?'Preview canceled':a.error?'Check placement':done?`${count} ${noun} added`:`${1+count} total · ${count} new ${noun}`
+ $('commit').innerHTML=`<div class="row spread"><strong>${title}</strong><span class="metric">${!done&&!off&&!a.error?'Preview':''}</span></div><div id="message" aria-live="polite" class="tally ${a.error?'warning':''}">${off?'The original is unchanged.':done?'The new copies are selected. One undo restores the source.':a.error||a.info}</div>`+
+ ((done||off)?`<button id="again">${done?'Undo layout':'Show preview'}</button>`:
+ `<div class="row"><button id="cancel">Cancel</button><button class="grow primary" id="apply" ${a.error?'disabled':''}>${a.error?'Add copies':`Add ${count} ${noun}`}</button></div>`)
+ $('hint').textContent=off?'The source is unchanged.':done?'Undo removes the layout in one step.':'Dashed outlines show proposed placements. Esc cancels.'
+ $('statusNote').textContent=off?'Preview canceled':done?title:a.error||`${count} preview ${one?'copy':'copies'} excluded from output`
+ if($('cols')&&fill){$('cols').value=a.nc;$('rows').value=a.nr}
+ for(let id of ['gx','gy','cols','rows'])if($(id))$(id).setAttribute('aria-invalid',!!a.error)
+ draw()
+}
+function objects(){
+ let rep=page==='Replicate',several=page==='Design'&&sub==='Align',compound=page==='Design'&&sub==='Modify'
+ const line=(label,kind,c,child=true)=>`<div class="treeitem ${child?'child':'selected'}"><i class="chip" style="--color:var(--${c})"></i><span>${label}</span><small>${kind}</small></div>`
+ let n=rep&&phase==="applied"?layout().points.length:0
+ const heading=`<button id="expand" class="treeitem ghost ${n?'':'selected'}" aria-expanded="${open}">${icon(open?'expand':'collapse')}${icon('layers')} Luna moth · 3<small>${output}</small></button>`
+ $('objects').innerHTML=`<div class="row panelhead spread"><h3>Objects</h3><span class="dim">${compound?(modify==='Detach Lines'?'1 shape':'2 shapes'):several?'3 groups':n?`${n} selected`:'1 group'}</span></div><div class="tree">${compound&&modify==='Detach Lines'?line('Compound path · 2 contours','Cut','wing',false):compound?line('Circle','Cut','gold',false)+line('Arch','Cut','wing',false):several?line('Moth C','Mixed','lilac',false)+line('Moth B','Mixed','gold',false)+line('Moth A','Mixed','wing',false):Array.from({length:n},(_,i)=>line('Luna moth '+(n+1-i),output,palette[pigment],false)).join('')+heading+(open?line('Wing detail',output==='Mixed'?'Sketch · 2':output,palette[lineColor])+line('Moon inlay',output==='Mixed'?'Cut · 1':output,'gold')+line('Wing outline',output==='Mixed'?'Cut · 1':output,palette[fillColor]):'')}</div>
+ <div class="row arrange">${ib('toBack','Send to back','02')+ib('down','Send backward','02')+ib('up','Bring forward','02')+ib('toFront','Bring to front','02')+sep}${note('Group','02')+note('Ungroup','02')}</div>`
+ $('units').textContent=compound?(modify==='Detach Lines'?'1 shape':'2 shapes'):several?'3 groups':n?`${n+1} groups`:'1 group · 3 shapes'
+}
+
+
+const buttons=(items,key,n=2)=>`<div class="grid ${n===3?'trio':n===4?'four':''}" style="--n:${n}">${items.map(s=>`<button data-${key}="${s}">${s}</button>`).join('')}</div>`
+const effects={
+ 'Weld':'Join the closed areas into a single outline.',
+ 'Intersect':'Keep only the region shared by every input.',
+ 'Subtract':'Remove the front circle from the arch.',
+ 'Crop':'Keep the arch inside the front circle. Select exactly two objects.',
+ 'Subtract All':'Cut every upper shape from the back object. Keep its stack position.',
+ 'Divide':'Keep the two exclusive pieces. Remove the shared area.',
+ 'Detach Lines':'One compound path becomes two independent contours.'
+}
+const alignments=['Left','Center X','Right','Top','Center Y','Bottom','Center both axes','Space horizontally','Space vertically','Center on page']
+function design(){
+ let scope=sub==='Align'?'3 groups':sub==='Modify'?(modify==='Detach Lines'?'1 path':'2 shapes'):'Luna moth'
+ let out=sub==='Modify'?'Cut · 1':output
+ let common=switcher(['Transform','Align','Modify','Style'],sub,'sub')+
+ `<section class="row spread"><strong>${scope}</strong><label class="row">Output <select id="output" ${sub==='Modify'?'disabled':''}>${['Mixed','Cut · 1','Sketch · 2','Skip'].map(n=>`<option ${n===out?'selected':''} ${n==='Mixed'?'disabled':''}>${n}</option>`).join('')}</select></label></section>`
+ if(sub==='Transform'){
+  const a=shapeAngle*Math.PI/180,c=Math.abs(Math.cos(a)),sn=Math.abs(Math.sin(a)),bw=c*138+sn*138*78/84,bh=c*138*78/84+sn*138
+  return common+group('Selection bounds',`<div class="grid">${[['X (mm)',f((area-bw)/2)],['Y (mm)',f((area-bh)/2)],['Width (mm)',f(bw)],['Height (mm)',f(bh)]].map(([n,v])=>`<div class="stack"><span class="muted">${n}</span><button data-note="04" class="mono" aria-label="${n}, ${v}. Field rules">${v}</button></div>`).join('')}</div>`,note('Ratio locked','04'))+
+  group('Rotate by',buttons(['−180°','−90°','−45°','+45°','+90°','+180°'],'angle',3),`<span class="metric">${shapeAngle}°</span>`)+
+  group('Rotate to',buttons(['0°','90°','180°','270°'],'absolute',4)+'<small>Ungroup to set individual angles.</small>')+
+  group('Flip in place',buttons(['Horizontal','Vertical'],'flip'))
+ }
+ if(sub==='Align')return common+group('Reference',switcher(['Selection','Page'],axis,'axis'))+
+  group('Align',buttons(alignments.slice(0,6),'align',3)+buttons(alignments.slice(6,7),'align',1))+
+  group('Spacing',buttons(alignments.slice(7,9),'align')+'<small>Equal gaps keep the outer objects fixed.</small>')+
+  group('Page',buttons(alignments.slice(9),'align',1)+'<small>Moves all selected objects together.</small>')
+ if(sub==='Modify')return common+group('Closed areas',buttons(Object.keys(effects).slice(0,6),'modify'))+
+  group('Linework',buttons(['Detach Lines'],'modify',1))+
+  group('Offset',`<div class="row spread"><span>Distance (mm)</span>${note('2.00','06')}</div>${note('Round corners','06')+note('Add offset outline','06')}`)
+ return common+group('Document colors',switcher(['Fill','Line'],match,'match')+`<div class="grid swatches">${Object.keys(palette).map(k=>`<button data-color="${k}" aria-pressed="${k===pigment}"><span class="chip" style="--color:var(--${palette[k]})"></span>${k}</button>`).join('')}</div><div class="row spread">${note('None','08')} ${note('Hex value…','08')}</div><small>Sample wing color. Appearance never changes output.</small>`)+
+  group('Select by color',`<p class="muted">${match} · ${pigment} · 1 matching shape in 1 group</p>${note('Select matching group','08')}`)
+}
+function send(){
+ let counts=output==='Mixed'?[2,1,0]:[output==='Cut · 1'?3:0,output==='Sketch · 2'?3:0,output==='Skip'?3:0]
+ return group('Output review',counts.map((n,i)=>`<div class="row spread"><span>${['Cut · Tool 1','Sketch · Tool 2','Skip'][i]}</span><strong class="mono">${n} ${n===1?'shape':'shapes'}</strong></div>`).join('')+`<small>Only assigned paths are included. Preview copies are excluded.</small>`)+
+ group('Machine',`<div class="row spread">Not connected ${note('Connect','09')}</div><p class="warning">${counts[1]?'Sketch needs a verified pen in tool 2.':counts[0]?'Check the machine and loaded mat before sending.':'Assign Cut or Sketch to a shape.'}</p>`)+
+ group('Material',note('Copy paper · Cut settings…','09'))+group('Job','<button disabled>Send to machine</button><div class="grid"><button disabled>Test cut</button><button disabled>Stop</button></div><small>Design example only. Connect opens the output rules.</small>')
+}
+function refresh(reset=true){
+ let isRep=page==='Replicate'
+ $('tabs').innerHTML=['Design','Replicate','Mat','Send'].map(n=>`<button data-tab="${n}" aria-pressed="${page===n}">${n}</button>`).join('')
+ objects()
+ $('commit').innerHTML=''
+ $('action').textContent=page==='Design'?sub:page
+ $('hint').textContent='Choose a control to inspect its behavior. Notes explain each sample.'
+ $('statusNote').textContent=page==='Design'?'Selection example · '+sub:'Offline design study'
+ let old=$('panel').scrollTop
+ $('panel').innerHTML=isRep?replicate():page==='Design'?design():page==='Send'?send():
+ group('Mat',`<div class="row spread">Size ${note('12 × 12 in','01')}</div><span class="mono">Cut area 303.3 × 303.3 mm</span><div class="grid">${note('Show grid','01')+note('Snap 1 mm','01')}</div>`)+group('Later · Print &amp; Cut',note('Registration marks…','10')+note('Print and cut borders…','10')+'<small>Proposed locations for the print workflow.</small>')+group('Later · PixScan',note('Calibrate image…','10'))
+ if(isRep)preview()
+ else if(page==='Design'){
+  document.querySelectorAll('[data-absolute]').forEach(b=>b.disabled=true)
+  document.querySelectorAll('[data-align],[data-modify]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.align===alignment||b.dataset.modify===modify))
+  if(sub==='Align'){$('hint').textContent=alignment+' · Sample positions reset for each operation.';$('statusNote').textContent='3 groups · 9 shapes'}
+  if(sub==='Modify')$('commit').innerHTML=`<strong>${modify}</strong><div class="help">${effects[modify]}</div>${note('Review operation rules','06')}`
+ }
+ $('panel').scrollTop=reset?0:old
+ draw()
+}
+
+
+function draw(){
+ const svg=$('drawing'),w=svg.clientWidth,h=svg.clientHeight
+ if(w<10||h<10)return
+ const u=w<470?18:24,m=w<470?8:20,v=Math.min(w-u-2*m,h-u-2*m),scale=v/area,l=(w-v+u)/2,t=(h-v+u)/2
+ $('zoom').textContent=Math.round(scale/(96/25.4)*100)+'%'
+ const line=(x,y,a,b,c='var(--dim)')=>`<path d="M${x} ${y}L${a} ${b}" stroke="${c}" />`
+ const vr=(x,y,width,height,fill,extra='')=>`<rect x="${x}" y="${y}" width="${width}" height="${height}" fill="${fill}" ${extra}/>`
+ let scene=`<defs><g id="moth">${moth}</g><pattern id="minor" patternUnits="userSpaceOnUse" width="6.35" height="6.35"><path d="M0 6.35V0H6.35" fill="none" stroke="var(--grid)" stroke-width="${1.45/scale}"/></pattern><pattern id="check" patternUnits="userSpaceOnUse" width="25.4" height="25.4">${vr(0,0,25.4,25.4,'url(#minor)')}<path d="M0 25.4V0H25.4" fill="none" stroke="var(--grid2)" stroke-width="${1.7/scale}"/></pattern></defs>`
+ scene+=vr(0,0,w,u,'var(--bar)')+vr(0,0,u,h,'var(--bar)')+line(u,0,u,h,'var(--edge)')+line(0,u,w,u,'var(--edge)')+line(u/2,4,u/2,u-4)+line(4,u/2,u-4,u/2)
+ for(let a=0;a<2;a++){
+  let start=a?t:l,len=a?h:w
+  for(let i=-Math.ceil(start/scale/5)*5;i<=(len-start)/scale;i+=5){
+   let p=start+i*scale
+   if(p<u+1)continue
+   let major=i%50===0,off=major?2:i%10===0?u*.70:u*.83
+   scene+=a?line(off,p,u,p):line(p,off,p,u)
+   if(major&&p<len-26)scene+=`<text transform="translate(${a?u-7:p+3} ${a?p+3:u-7}) rotate(${a?90:0})" fill="var(--dim)" font-size="12" font-family="system-ui">${i}</text>`
+  }
+ }
+ scene+=`<g transform="translate(${l} ${t}) scale(${scale})">`+vr(0,0,area,area,'var(--mat)')+vr(0,0,area,area,'url(#check)',`stroke="var(--active)" stroke-width="${1/scale}"`)
+ const frame=(x,y,width,height,dash=false,handles=!dash)=>{
+  let c=`stroke="var(--active)" stroke-width="${1.4/scale}"`+(dash?` stroke-dasharray="${5/scale} ${4/scale}"`:'')
+  let b=vr(x,y,width,height,'none',c),sz=(v<400?5:7)/scale
+  if(handles)for(let i of [0,.5,1])for(let j of [0,.5,1])if(i!==.5||j!==.5)b+=vr(x+i*width-sz/2,y+j*height-sz/2,sz,sz,'var(--fg)',c)
+  return b
+ }
+ function art(x,y,angle=0,sx=1,sy=1,fade=1,size=1,color='wing'){
+  let scheme=''
+  if(!['Align','Modify'].includes(sub)||page!=='Design'){
+   const rawColor=k=>getComputedStyle(document.documentElement).getPropertyValue('--'+palette[k])
+   scheme='--wing:'+rawColor(fillColor)+';--ink:'+rawColor(lineColor)
+  }
+  if(color!=='wing')scheme='--wing:var(--'+color+')'
+  return `<use href="#moth" opacity="${fade}" style="${scheme}" transform="translate(${x+42*size} ${y+39*size}) rotate(${angle}) scale(${sx*size} ${sy*size}) translate(-42 -39)"/>`
+ }
+ let desc='Luna moth artwork'
+ if(page==='Replicate'){
+  let {x,y,points,error}=layout(),done=phase==='applied'
+  if(phase==='cancelled'||error){x=mode==='Grid'?15.65:cx;y=mode==='Grid'?24.65:cy;points=[]}
+  if(fill&&phase==='preview'&&!error&&(Math.abs(x-15.65)>.001||Math.abs(y-24.65)>.001)){
+   scene+=frame(15.65,24.65,W,H,true)
+   scene+=`<circle cx="15.65" cy="24.65" r="${4/scale}" fill="var(--warn)"/>`
+  }
+  for(let [a,b,ang,sx,sy] of points){
+   scene+=art(a,b,ang,sx,sy,done?1:mode==='Rotate'?.42:.59)
+   if(mode!=='Rotate')scene+=frame(a,b,W,H,!done,false)
+   else scene+=`<g transform="rotate(${ang} 151.65 151.65)">${frame(a,b,W,H,!done,false)}</g>`
+  }
+  scene+=art(x,y)+(!done?frame(x,y,W,H):'')
+  desc+=`, ${points.length} ${done?'committed copies':'preview copies'}`
+ }else if(page==='Design'&&sub==='Align'){
+  let items=[[13,28,.8,'wing'],[87,130,.91,'gold'],[221,200,.71,'lilac']]
+  let L=13,T=28,R=221+.71*W,B=200+.71*H
+  let [lo,top,hi,bot]=axis==='Selection'?[L,T,R,B]:[1,1,area-1,area-1]
+  if(alignment==='Center on page')for(let p of items){p[0]+=(area-L-R)/2;p[1]+=(area-T-B)/2}
+  for(let [idx,[x,y,s,c]] of items.entries()){
+   let bw=s*W,bh=s*H
+   if(alignment==='Space horizontally'&&idx===1)x=(L+.8*W+221-bw)/2
+   if(alignment==='Space vertically'&&idx===1)y=(T+.8*H+200-bh)/2
+   if(alignment==='Left')x=lo
+   if(alignment==='Right')x=hi-bw
+   if(alignment==='Top')y=top
+   if(alignment==='Bottom')y=bot-bh
+   if(alignment==='Center X'||alignment==='Center both axes')x=(lo+hi-bw)/2
+   if(alignment==='Center Y'||alignment==='Center both axes')y=(top+bot-bh)/2
+   scene+=art(x,y,0,1,1,.95,s,c)+frame(x,y,bw,bh,true)
+  }
+  desc='Three sample groups. '+alignment
+ }else if(page==='Design'&&sub==='Modify'){
+  const arch='M58 235V116a79 79 0 0 1 158 0v119Z',circle='<circle cx="193" cy="179" r="70"/>'
+  scene+=`<defs><clipPath id="inside"><path d="${arch}"/></clipPath><mask id="other"><g fill="white">${circle}</g><path d="${arch}" fill="black"/></mask><mask id="subtract"><path fill="white" d="${arch}"/><g fill="black">${circle}</g></mask></defs><g stroke="var(--dim)" stroke-width=".65" stroke-dasharray="2 2" fill="none"><path d="${arch}"/>${circle}</g>`
+  if(['Intersect','Crop'].includes(modify))scene+=`<g fill="var(--wing)" clip-path="url(#inside)">${circle}</g>`
+  else if(modify==='Weld')scene+=`<g fill="var(--wing)"><path d="${arch}"/>${circle}</g>`
+  else if(modify==='Detach Lines')scene+=`<g stroke="var(--gold)" stroke-width="2" fill="none"><path d="${arch}"/>${circle}</g>`
+  else scene+=`<path fill="var(--wing)" mask="url(#subtract)" d="${arch}"/>`+(['Subtract','Subtract All'].includes(modify)?'':`<g fill="var(--gold)" mask="url(#other)">${circle}</g>`)
+  desc='Two overlapping objects. '+modify
+ }else{
+  let trans=page==='Design'&&sub==='Transform',size=trans?138/84:2.5,x=(area-size*W)/2,y=(area-size*H)/2,angle=trans?shapeAngle:0
+  scene+=art(x,y,angle,trans&&reflected==='Horizontal'?-1:1,trans&&reflected==='Vertical'?-1:1,1,size)
+  if(page==='Design')scene+=`<g transform="rotate(${angle} 151.65 151.65)">${frame(x,y,W*size,H*size)}</g>`
+ }
+ svg.setAttribute('aria-label',desc)
+ svg.innerHTML=scene+'</g>'
+}
+
+
+$('panel').addEventListener('input',e=>{
+ let id=e.target.id
+ if(!['gx','gy','rows','cols'].includes(id))return
+ let val=e.target.valueAsNumber
+ if(id==='gx'||id==='gy'){
+  if(id==='gx'||linked)gx=val
+  if(id==='gy'||linked)gy=val
+  if(linked)$(id==='gx'?'gy':'gx').value=e.target.value
+ }else{
+  if(id==='rows')rows=val;else cols=val
+  if(fill){fill=false;$('fill').setAttribute('aria-pressed','false')}
+ }
+ phase='preview';objects();preview()
+})
+$('panel').addEventListener('change',e=>{if(e.target.id==='output'){output=e.target.value;objects();$('statusNote').textContent=output+' assigned to all 3 shapes in this example.'}})
+function go(dest){
+ $('menu').close()
+ if(['Transform','Align','Modify','Style'].includes(dest)){page='Design';sub=dest}else page=dest
+ phase='preview';refresh()
+ const target=[...$('tabs').children].find(b=>b.dataset.tab===page)
+ target.focus({preventScroll:true})
+}
+document.addEventListener('click',e=>{
+ let b=e.target.closest('button')
+ if(!b)return
+ let d=b.dataset,focus=null,reflow=false
+ if(b.hasAttribute('data-close'))return b.closest('dialog').close()
+ if(d.note)return guide(d.note)
+ if(d.menu)return commandMenu(d.menu)
+ if(d.to||d.tab)return go(d.to||d.tab)
+ if(d.sub){sub=d.sub;reflow=true}
+ else if(d.mode){mode=d.mode;phase='preview';reflow=true}
+ else if(d.side){side=d.side;phase='preview'}
+ else if(d.copies){copies=+d.copies;phase='preview'}
+ else if(d.match){match=d.match;pigment=match==='Fill'?fillColor:lineColor}
+ else if(d.color){pigment=d.color;if(match==='Fill')fillColor=pigment;else lineColor=pigment}
+ else if(d.align)alignment=d.align
+ else if(d.axis)axis=d.axis
+ else if(d.modify)modify=d.modify
+ else if(d.angle)shapeAngle=(shapeAngle+parseInt(d.angle.replace('−','-'))+360)%360
+ else if(d.flip)reflected=reflected===d.flip?false:d.flip
+ else if(b.id==='fill'){fill=!fill;phase='preview'}
+ else if(b.id==='link'){linked=!linked;if(linked)gy=gx;phase='preview'}
+ else if(b.id==='expand'){open=!open;objects();$('expand').focus({preventScroll:true});return}
+ else if(b.id==='apply'){phase='applied';focus='#again'}
+ else if(b.id==='cancel'){phase='cancelled';focus='#again'}
+ else if(b.id==='again'){phase='preview';focus='#cancel'}
+ else return
+ let k=Object.keys(d)[0]
+ focus=focus||(b.id?'#'+b.id:'[data-'+k+'="'+d[k]+'"]')
+ refresh(reflow)
+ document.querySelector(focus)?.focus({preventScroll:true})
+})
+for(let id of ['mat','objects'])$(id).oncontextmenu=e=>{e.preventDefault();commandMenu('Object')}
+document.addEventListener('keydown',e=>{
+ if(document.querySelector('dialog[open]'))return
+ if(e.key==='Escape'&&page==='Replicate'&&phase==='preview'){$('cancel').click();return}
+ if(e.key==='F10'&&e.shiftKey){e.preventDefault();commandMenu('Object')}
+})
+new ResizeObserver(draw).observe($('mat'))
+refresh()
+</script></body></html>
