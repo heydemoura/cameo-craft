@@ -50,7 +50,12 @@ impl RegMarks {
     }
 }
 
-/// One mark's geometry: the filled square and the crosshair outline.
+/// One mark's geometry: a solid filled square with a thin crosshair through
+/// it, the cross extending past the square — the common print-and-cut
+/// registration design (black square the sensor can find, hairline cross
+/// offset for the alignment read). Provenance: defined from public general
+/// knowledge of print-and-cut registration marks; matches the layout the
+/// cutter's optical scan expects.
 /// Returns (square_contour, crosshair_contours).
 pub fn mark_geometry(r: &RegMarks, cx: f64, cy: f64) -> (Contour, Vec<Contour>) {
     let half = r.length_mm / 2.0;

@@ -86,17 +86,20 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         for (square, parts) in regmarks::all_marks(marks, w_mm, h_mm) {
             match marks.style {
                 crate::regmarks::RegStyle::Type1 => {
-                    // filled square with a stroked crosshair
+                    // solid black square, then the white crosshair clipped to
+                    // the square (white outside would be invisible on paper)
                     let pts: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
                     content.push_str(&fmt_path(&pts, true));
                     content.push_str("f\n");
-                    content.push_str("1.5 w\n");
-                    for arm in &parts {
-                        let pts: Vec<(f64, f64)> = arm.iter().map(|&p| to_pt(p)).collect();
+                    content.push_str("1 g\n"); // white fill
+                    content.push_str("q W n "); // clip to the square path
+                    content.push_str(&fmt_path(&pts, true));
+                    for cross_part in &parts {
+                        let pts: Vec<(f64, f64)> = cross_part.iter().map(|&p| to_pt(p)).collect();
                         content.push_str(&fmt_path(&pts, true));
-                        content.push_str("S\n");
+                        content.push_str("f\n");
                     }
-                    content.push_str("1 w\n");
+                    content.push_str("Q 0 g\n"); // restore, back to black
                 }
                 crate::regmarks::RegStyle::Type2 => {
                     // thick square ring (outer + inner as one even-odd fill)
