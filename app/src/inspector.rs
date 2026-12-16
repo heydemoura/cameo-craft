@@ -32,6 +32,7 @@ use craft::behavior::Mixed;
 use craft::theme::{Rgba, Srgba};
 use craft::ui::choice::Swatch;
 use craft::ui::text::HexField;
+use crate::regmarks::RegStyle;
 use crate::replicate::Side;
 use crate::ops;
 
@@ -908,4 +909,31 @@ mod tests {
         assert_eq!((d.shapes[0].x, d.shapes[0].y), (10.0, 10.0), "fill's move of the original undoes with it");
         assert!(!d.can_undo());
     }
+}
+
+// ---------------------------------------------------------------- Mat
+
+/// The Mat tab's registration marks: printed with the sheet so the machine
+/// can line the cut up with the print.
+pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
+    let m = &mut s.marks;
+    Switch::new(Bind::bound(&mut m.enabled)).label("Print registration marks").show(ui);
+    if m.enabled {
+        let styles = [Entry::new(RegStyle::Type1, "Square and cross"), Entry::new(RegStyle::Type2, "Outline and diagonals")];
+        Field::new("Style").show(ui, |ui, _| {
+            Segmented::new("Mark style", Bind::bound(&mut m.style), &styles).show(ui);
+        });
+        let (mut inset, mut length, mut thick) = (Some(m.inset_mm), Some(m.length_mm), Some(m.thickness_mm));
+        FieldGroup::new("Marks").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            setting(ui, "Inset", &mut inset, "mm", 2.0..=40.0, 0.5);
+            setting(ui, "Length", &mut length, "mm", 3.0..=40.0, 0.5);
+            setting(ui, "Thickness", &mut thick, "mm", 0.1..=3.0, 0.1);
+        });
+        (m.inset_mm, m.length_mm, m.thickness_mm) = (inset.unwrap_or(m.inset_mm), length.unwrap_or(m.length_mm), thick.unwrap_or(m.thickness_mm));
+        let (w, h) = s.mat_area();
+        let ((x0, y0), (x1, y1)) = s.marks.cut_area(w, h);
+        Text::new(format!("Keep the design inside {:.0} × {:.0} mm, clear of the marks.", x1 - x0, y1 - y0)).shade(Shade::Muted).show(ui);
+        Text::new("Lining a cut up with printed marks isn't supported yet; this prints the sheet only.").shade(Shade::Muted).show(ui);
+    }
+    Button::command(Action::SaveSheet).show(ui);
 }

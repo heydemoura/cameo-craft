@@ -160,6 +160,8 @@ enum Conn {
 enum Ask {
     OpenSvg,
     TraceImage,
+    PlacePicture,
+    SaveSheet,
 }
 
 struct Studio {
@@ -214,6 +216,8 @@ struct Studio {
     /// the Replicate tab showed this frame (its preview goes when it hides)
     rep_seen: bool,
     stipple_spacing: Option<f64>,
+    /// Registration marks for print and cut (printed with the sheet).
+    marks: regmarks::RegMarks,
     /// Style page: the colour channel, the hex field's last valid value, and
     /// colours typed this session (offered to the next selection)
     channel: doc::Channel,
@@ -286,6 +290,7 @@ impl Studio {
             rep_seen: false,
             stipple_spacing: Some(3.0),
             stipple_radius: Some(0.5),
+            marks: regmarks::RegMarks::default(),
             channel: doc::Channel::Fill,
             hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
             custom_colors: vec![],
@@ -394,6 +399,64 @@ impl Studio {
         }
     }
 
+    /// A dropped or named file: SVG opens as cut lines, PDF is placed for
+    /// printing, other pictures are traced.
+    fn open_any(&mut self, p: PathBuf) {
+        let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "svg" => self.open_svg(p),
+            "pdf" => self.place_picture(p),
+            _ => self.trace_image(p),
+        }
+    }
+
+    /// Places an image, or each page of a PDF, on the mat for printing.
+    fn place_picture(&mut self, path: PathBuf) {
+        let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        let placed = if is_pdf { picture::load_pdf(&path) } else { picture::load_image(&path).map(|p| vec![p]) };
+        let placed = match placed {
+            Ok(p) => p,
+            Err(e) => {
+                self.note = format!("Couldn't open {}: {e:#}", path.display());
+                return;
+            }
+        };
+        let (w, h) = self.mat_area();
+        let ((x0, y0), (x1, y1)) = if self.marks.enabled { self.marks.cut_area(w, h) } else { ((10.0, 10.0), (w - 10.0, h - 10.0)) };
+        self.doc.checkpoint();
+        let mut ids = vec![];
+        let mut fitted = false;
+        for (i, p) in placed.into_iter().enumerate() {
+            let spec = picture::PictureSpec::new(p.name, p.raster);
+            let id = self.doc.next_id();
+            let Some(mut s) = Shape::new(id, Kind::Picture(spec.clone()), spec.outline()) else { continue };
+            // its paper size, shrunk to the printable area when larger
+            let k = ((x1 - x0) / p.size_mm.0).min((y1 - y0) / p.size_mm.1).min(1.0);
+            fitted |= k < 1.0;
+            (s.w, s.h) = (p.size_mm.0 * k, p.size_mm.1 * k);
+            (s.x, s.y) = (x0 + i as f64 * 5.0, y0 + i as f64 * 5.0);
+            s.output = doc::Output::Skip;
+            ids.push(s.id);
+            self.doc.shapes.push(s);
+        }
+        let n = ids.len();
+        self.doc.selected = ids;
+        self.doc.touched();
+        self.note = match (n, fitted) {
+            (1, false) => "Placed for printing. Pictures are printed, never cut.".into(),
+            (1, true) => "Placed for printing, scaled down to fit. Pictures are printed, never cut.".into(),
+            (n, _) => format!("Placed {n} pages for printing. Pictures are printed, never cut."),
+        };
+    }
+
+    fn save_sheet(&mut self, path: PathBuf) {
+        let (w, h) = self.mat_area();
+        self.note = match print_sheet::write_pdf(&self.doc, &self.marks, w, h, &path) {
+            Ok(()) => format!("Saved the print sheet to {}", path.display()),
+            Err(e) => format!("Couldn't save the print sheet: {e}"),
+        };
+    }
+
     fn open_svg(&mut self, path: PathBuf) {
         match cameo5a::svg::load(&path, 0.05, (0.0, 0.0)) {
             Ok(cs) if !cs.is_empty() => {
@@ -499,6 +562,7 @@ impl DockPanels<Panel> for Bodies<'_> {
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
         let mat = Mat { area: s.mat_area() };
+        s.view.marks = if s.marks.enabled { regmarks::all_marks(&s.marks, mat.area.0, mat.area.1) } else { vec![] };
         s.view.show(ui, rect, &mut s.doc, &mat, &mut s.tool);
         if let Some(e) = s.view.error.take() {
             s.note = e;
@@ -725,6 +789,7 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     let mut sides = s.view.sides as f64;
     SliderField::new("Polygon and star points", Bind::bound(&mut sides), 3.0..=12.0).step(1.0).show(ui);
     s.view.sides = sides.round() as u32;
+    Section::fixed("Registration marks").show(ui, |ui, _| inspector::marks_section(ui, s));
 }
 
 impl ShellApp for Studio {
@@ -762,11 +827,7 @@ impl ShellApp for Studio {
         let ctx = ui.ctx().clone();
         if !self.open_args.is_empty() {
             for p in std::mem::take(&mut self.open_args) {
-                if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                    self.open_svg(p);
-                } else {
-                    self.trace_image(p);
-                }
+                self.open_any(p);
             }
         }
         if std::mem::take(&mut self.auto_connect) {
@@ -795,6 +856,10 @@ impl ShellApp for Studio {
                 Ask::TraceImage => FileDialog::open()
                     .title("Trace an image")
                     .filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+                Ask::PlacePicture => FileDialog::open()
+                    .title("Place a picture or PDF for printing")
+                    .filter("Pictures and PDFs", &["pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+                Ask::SaveSheet => FileDialog::save().title("Save the print sheet as PDF").filter("PDF", &["pdf"]).file_name("print-sheet.pdf"),
             };
             self.dialogs(&ctx).ask(dialog, ask);
         }
@@ -802,11 +867,7 @@ impl ShellApp for Studio {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
-            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                self.open_svg(p);
-            } else {
-                self.trace_image(p);
-            }
+            self.open_any(p);
         }
 
         self.rep_seen = false;
@@ -843,6 +904,8 @@ impl ShellApp for Studio {
                     match ask {
                         Ask::OpenSvg => self.open_svg(p),
                         Ask::TraceImage => self.trace_image(p),
+                        Ask::PlacePicture => self.place_picture(p),
+                        Ask::SaveSheet => self.save_sheet(p),
                     }
                 }
             }

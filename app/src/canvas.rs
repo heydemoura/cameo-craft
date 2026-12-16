@@ -7,7 +7,7 @@ use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
     ZoomScheme,
 };
-use craft::egui::{Color32, CornerRadius, Pos2, Rect, Ui, Vec2};
+use craft::egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
 use craft::ui::canvas::{
     Canvas, NavigationOptions, PageFrame, Pasteboard, PasteboardColor, RulerText, Rulers, ViewTarget, WheelScheme, pan,
 };
@@ -118,6 +118,10 @@ pub struct View {
     pub error: Option<String>,
     /// Outlines previewed by a panel (Replicate), drawn faintly; never cut.
     pub ghosts: Vec<Contour>,
+    /// Registration marks to show: each a filled square and stroked arms.
+    pub marks: Vec<(Contour, Vec<Contour>)>,
+    /// Uploaded pictures, by their raster's address.
+    textures: std::collections::HashMap<usize, TextureHandle>,
 }
 
 impl Default for View {
@@ -133,6 +137,8 @@ impl Default for View {
             rubber: None,
             new_text: None,
             ghosts: vec![],
+            marks: vec![],
+            textures: Default::default(),
             error: None,
         }
     }
@@ -222,12 +228,39 @@ impl View {
         let mut changed = false;
         let mut placed = false;
 
+        // pictures: upload each raster once, drop the ones no longer used
+        let mut used = std::collections::HashSet::new();
+        for shape in &doc.shapes {
+            if let Kind::Picture(p) = &shape.kind {
+                let key = std::sync::Arc::as_ptr(&p.picture.0) as usize;
+                used.insert(key);
+                self.textures.entry(key).or_insert_with(|| {
+                    let r = &p.picture.0;
+                    let image = ColorImage::from_rgba_unmultiplied([r.width as usize, r.height as usize], &r.rgba);
+                    ui.ctx().load_texture(format!("picture-{key}"), image, TextureOptions::LINEAR)
+                });
+            }
+        }
+        self.textures.retain(|k, _| used.contains(k));
         let single = if doc.selected.len() == 1 { doc.selection().next().cloned() } else { None };
         let mut handle_pts = Vec::new();
         let mut rot_handle = None;
         let handles = tokens.size.handle;
         space.paint_overlay(ui, |draw, style| {
             for shape in &doc.shapes {
+                if let Kind::Picture(p) = &shape.kind
+                    && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
+                {
+                    let [tl, tr, br, bl] = shape.corners().map(to_s);
+                    let quad = match (shape.flip_x, shape.flip_y) {
+                        (false, false) => [tl, tr, br, bl],
+                        (true, false) => [tr, tl, bl, br],
+                        (false, true) => [bl, br, tr, tl],
+                        (true, true) => [br, bl, tl, tr],
+                    };
+                    draw.texture_quad(quad, tex.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)));
+                    continue;
+                }
                 let world = shape.world();
                 if let Some([r, g, b]) = shape.fill {
                     // even-odd: a contour inside an odd number of others is a hole
@@ -258,6 +291,13 @@ impl View {
             }
 
             let accent = style.color(colors.overlay.line);
+            let mark_ink = style.color(colors.text.normal);
+            for (square, arms) in &self.marks {
+                draw.fill(&PaintShape::Polygon(square.iter().copied().map(to_s).collect()), mark_ink);
+                for arm in arms {
+                    draw.stroke_path(arm.iter().copied().map(to_s).collect(), StrokeWidth::Thin, mark_ink);
+                }
+            }
             for contour in &self.ghosts {
                 draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
             }

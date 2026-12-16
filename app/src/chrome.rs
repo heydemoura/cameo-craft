@@ -21,6 +21,10 @@ pub(super) enum Action {
     Open,
     #[command(label = "Trace image…", icon = "image")]
     Trace,
+    #[command(label = "Place picture or PDF for printing…", icon = "image")]
+    Place,
+    #[command(label = "Save print sheet as PDF…")]
+    SaveSheet,
     #[command(label = "Duplicate", icon = "copy", default = "Cmd+D")]
     Duplicate,
     #[command(label = "Mirror horizontally", icon = "flip_horizontal")]
@@ -72,6 +76,8 @@ impl Studio {
         match action {
             Action::Open => self.ask = Some(Ask::OpenSvg),
             Action::Trace => self.ask = Some(Ask::TraceImage),
+            Action::Place => self.ask = Some(Ask::PlacePicture),
+            Action::SaveSheet => self.ask = Some(Ask::SaveSheet),
             Action::Duplicate => self.doc.duplicate_selected(),
             Action::FlipX => self.doc.mirror_selected(true),
             Action::FlipY => self.doc.mirror_selected(false),
@@ -158,6 +164,9 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                     MenuTitle::new("&File", |ui| {
                         MenuItem::command(Action::Open).show(ui);
                         MenuItem::command(Action::Trace).show(ui);
+                        MenuItem::command(Action::Place).show(ui);
+                        Divider::horizontal().show(ui);
+                        MenuItem::command(Action::SaveSheet).show(ui);
                     }),
                     MenuTitle::new("&Edit", |ui| {
                         MenuItem::command(EditCommands::Undo).enabled(s.doc.can_undo()).show(ui);
