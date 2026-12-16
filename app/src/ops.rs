@@ -233,6 +233,28 @@ mod tests {
     }
 
     #[test]
+    fn detached_pieces_keep_their_stacking_position() {
+        let mut d = Doc::default();
+        let bottom = d.next_id();
+        d.shapes.push(Shape::drawn(bottom, Kind::Rect, 0.0, 0.0, 5.0, 5.0));
+        let multi = d.next_id();
+        d.shapes.push(Shape::new(multi, Kind::Path("multi".into()), vec![
+            vec![(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0), (10.0, 0.0)],
+            vec![(10.0, 20.0), (20.0, 20.0)],
+        ]).unwrap());
+        let top = d.next_id();
+        d.shapes.push(Shape::drawn(top, Kind::Rect, 40.0, 0.0, 5.0, 5.0));
+        d.selected = vec![multi];
+        detach_lines(&mut d).unwrap();
+        // the pieces sit between bottom and top, not above top
+        let order: Vec<u64> = d.shapes.iter().map(|s| s.id).collect();
+        let pos = |id: u64| order.iter().position(|&x| x == id).unwrap();
+        assert!(pos(bottom) < pos(order[1]), "pieces after the bottom shape");
+        assert_eq!(order.last().unwrap(), &top, "the top shape stays on top");
+        assert_eq!(d.shapes.len(), 4);
+    }
+
+    #[test]
     fn detach_of_mixed_selection_keeps_single_contour_shapes() {
         let mut d = Doc::default();
         let multi = d.next_id();
@@ -484,8 +506,10 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
         doc.touched();
         return Err("Nothing to detach: each selected shape is one line.".into());
     }
-    // only the split shapes leave the drawing; untouched selections stay
-    let at = doc.shapes.iter().rposition(|s| split_ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
+    // only the split shapes leave the drawing; untouched selections stay.
+    // Pieces take the LOWEST split shape's place, so they don't jump above
+    // shapes that were above the split.
+    let at = doc.shapes.iter().position(|s| split_ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i);
     doc.shapes.retain(|s| !split_ids.contains(&s.id));
     let mut sel_new = vec![];
     for (i, sh) in made.into_iter().enumerate() {
