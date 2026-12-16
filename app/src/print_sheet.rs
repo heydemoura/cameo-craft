@@ -93,60 +93,18 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     let to_pt = |(x, y): (f64, f64)| (x * PT_PER_MM, h - y * PT_PER_MM); // flip y
 
     let mut content = String::new();
-    // the pictures (the artwork), drawn first under everything else.
-    // Each maps the unit image to its rotated/flipped frame via the shape's
-    // corners: the cm matrix places u→(TL→TR) and v→(TL→BL) in PDF space.
-    for (i, img) in images.iter().enumerate() {
-        let (tl, tr, bl) = (to_pt(img.tl), to_pt(img.tr), to_pt(img.bl));
-        // An image fills the unit square with its first row at the top:
-        // (0,0) is its bottom-left, (1,0) its bottom-right, (0,1) its top-left.
-        let (a, b) = (tr.0 - tl.0, tr.1 - tl.1);
-        let (c, d) = (tl.0 - bl.0, tl.1 - bl.1);
-        content.push_str(&format!(
-            "q {a:.6} {b:.6} {c:.6} {d:.6} {:.2} {:.2} cm /Im{i} Do Q\n",
-            bl.0, bl.1
-        ));
-    }
-    // black strokes and fills for the marks
-    content.push_str("0 G 0 g\n");
-    // the artwork: fills with holes (even-odd) then line strokes. Style
-    // decides what prints (any shape with a colour), Output only decides
-    // what the blade does — a Skip shape with a colour still prints. Skip
-    // Pictures (drawn above as images).
+    // walk the shapes in document order: pictures and vectors interleave,
+    // so stacking is preserved (a picture between two vectors stays put)
+    let mut pic_i = 0usize;
     for s in doc.shapes.iter() {
         if matches!(s.kind, crate::doc::Kind::Picture(_)) {
+            if let Some(img) = images.get(pic_i) {
+                draw_picture(&mut content, img, pic_i, h);
+                pic_i += 1;
+            }
             continue;
         }
-        if s.fill.is_none() && s.line.is_none() {
-            continue;
-        }
-        let world = s.world();
-        // fill: even-odd across all contours so holes stay open. A single
-        // closed contour fills with plain f (f* on one subpath also works,
-        // but f is the honest operator for it).
-        if let Some(fill) = s.fill {
-            content.push_str(&format!("{} {} {} rg\n", fill[0] as f64 / 255.0, fill[1] as f64 / 255.0, fill[2] as f64 / 255.0));
-            let mut any_closed = false;
-            for c in &world {
-                let is_closed = c.len() > 2 && c.first() == c.last();
-                any_closed |= is_closed;
-                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, is_closed));
-            }
-            if any_closed {
-                content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
-            }
-        }
-        // line
-        if let Some(line) = s.line {
-            content.push_str(&format!("{} {} {} RG\n", line[0] as f64 / 255.0, line[1] as f64 / 255.0, line[2] as f64 / 255.0));
-            content.push_str("0.75 w\n");
-            for c in &world {
-                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-                content.push_str("S\n");
-            }
-        }
+        draw_shape_artwork(&mut content, s, h);
     }
     // cut lines: printed only when the sheet asks for them (the
     // print-and-cut default prints the artwork; the cutter does the lines)
@@ -395,6 +353,63 @@ pub fn print_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str
 
 #[allow(unused)]
 fn kind_note(k: &Kind) {}
+
+/// Mat height in PDF points (for the y-flip closure).
+fn to_pt_f(p: (f64, f64), h_pt: f64) -> (f64, f64) {
+    (p.0 * PT_PER_MM, h_pt - p.1 * PT_PER_MM)
+}
+
+/// Draws one picture at its mat frame.
+fn draw_picture(content: &mut String, img: &SheetImage, i: usize, h_pt: f64) {
+    let (tl, tr, bl) = (to_pt_f(img.tl, h_pt), to_pt_f(img.tr, h_pt), to_pt_f(img.bl, h_pt));
+    // The cm maps the unit image square (0..1) onto the frame: origin at the
+    // frame's bottom-left, u toward the top-right, v toward the top-left.
+    // PDF image space has its first row at v=1, so the picture's top row
+    // lands on the frame's top edge.
+    let (ux, uy) = (tr.0 - tl.0, tr.1 - tl.1);
+    let (vx, vy) = (tl.0 - bl.0, tl.1 - bl.1);
+    let (a, b) = (ux, uy);
+    let (c, d) = (vx, vy);
+    content.push_str(&format!(
+        "q {a:.6} {b:.6} {c:.6} {d:.6} {:.2} {:.2} cm /Im{i} Do Q\n",
+        bl.0, bl.1
+    ));
+}
+
+/// Draws one non-picture shape's artwork: its fill (even-odd with holes)
+/// and its line stroke, in the shape's Style colours.
+fn draw_shape_artwork(content: &mut String, s: &crate::doc::Shape, h_pt: f64) {
+    if s.fill.is_none() && s.line.is_none() {
+        return;
+    }
+    let world = s.world();
+    // fill: even-odd across all contours so holes stay open. A single
+    // closed contour fills with plain f (f* on one subpath also works,
+    // but f is the honest operator for it).
+    if let Some(fill) = s.fill {
+        content.push_str(&format!("{} {} {} rg\n", fill[0] as f64 / 255.0, fill[1] as f64 / 255.0, fill[2] as f64 / 255.0));
+        let mut any_closed = false;
+        for c in &world {
+let is_closed = c.len() > 2 && c.first() == c.last();
+any_closed |= is_closed;
+let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
+content.push_str(&fmt_path(&pts, is_closed));
+        }
+        if any_closed {
+content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
+        }
+    }
+    // line
+    if let Some(line) = s.line {
+        content.push_str(&format!("{} {} {} RG\n", line[0] as f64 / 255.0, line[1] as f64 / 255.0, line[2] as f64 / 255.0));
+        content.push_str("0.75 w\n");
+        for c in &world {
+let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
+content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+content.push_str("S\n");
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

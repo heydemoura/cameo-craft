@@ -168,7 +168,13 @@ mod tests {
             has_alpha: false,
             alpha: vec![],
         };
-        let bytes = sheet_pdf_with(&Doc::default(), &marks, 60.0, 60.0, &[red], false);
+        let mut d = Doc::default();
+        let pic_id = d.next_id();
+        let outline = vec![vec![(0.0, 0.0), (25.0, 0.0), (25.0, 25.0), (0.0, 25.0), (0.0, 0.0)]];
+        let mut sh = crate::doc::Shape::new(pic_id, crate::doc::Kind::Picture(crate::picture::PictureSpec::new("red".into(), craft::trace::Raster::new(1, 1, vec![255, 0, 0, 255]).unwrap())), outline).unwrap();
+        sh.output = crate::doc::Output::Skip;
+        d.shapes.push(sh);
+        let bytes = sheet_pdf_with(&d, &marks, 60.0, 60.0, &[red], false);
         if std::env::var_os("DUMP_PDF").is_some() {
             std::fs::write("/tmp/sil-prep/mark-test.pdf", &bytes).unwrap();
         }
@@ -185,8 +191,8 @@ mod tests {
             let pxv = sample(point.0, point.1);
             if pxv != [255, 0, 0, 255] {
                 eprintln!("artwork sample at {point:?} = {pxv:?}");
-                for y in [8.0f64, 10.0, 12.0, 14.0] {
-                    let row: Vec<String> = (2..18).step_by(2).map(|x| {
+                for y in [6.0f64, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0] {
+                    let row: Vec<String> = (0..26).step_by(2).map(|x| {
                         let q = sample(x as f64, y);
                         if q == [255, 0, 0, 255] { "R".into() }
                         else if q == [255; 4] { "W".into() }
