@@ -124,6 +124,7 @@ fn glyph(kind: &Kind) -> &'static str {
         Kind::Text(_) => "text",
         Kind::Trace(_) => "image",
         Kind::Imported(_) | Kind::Path(_) => "layers",
+        Kind::Picture(_) => "image",
     }
 }
 

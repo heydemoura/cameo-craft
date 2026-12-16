@@ -12,12 +12,25 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 cameo5a = { path = "core" }
-craft = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02", features = ["ui-app", "theme-store", "dialogs", "geom", "pathops", "keymap", "font-catalog", "trace"] }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02", features = ["ui-app", "theme-store", "dialogs", "geom", "pathops", "keymap", "font-catalog", "trace", "pdf-read", "pdf-raster"] }
 egui = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f", default-features = false, features = ["accesskit"] }
 winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }
 
 [patch.crates-io]
+# craft-libs vendors these (patched); craft-pdf needs its copies
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+skrifa = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
+kurbo = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02" }
 ecolor = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 emath = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 epaint = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }

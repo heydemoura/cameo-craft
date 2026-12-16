@@ -25,6 +25,8 @@ pub enum Kind {
     Text(crate::text::TextSpec),
     /// A traced picture; its outline is redone when a trace setting changes.
     Trace(crate::trace::TraceSpec),
+    /// A picture placed for printing (an image or a PDF page); never cut.
+    Picture(crate::picture::PictureSpec),
 }
 
 impl Kind {
@@ -37,6 +39,7 @@ impl Kind {
             Kind::Star(n) => format!("Star ({n} points)"),
             Kind::Imported(f) | Kind::Path(f) => f.clone(),
             Kind::Trace(t) => format!("Trace of {}", t.name),
+            Kind::Picture(p) => p.name.clone(),
             Kind::Text(t) => {
                 let first = t.text.lines().next().unwrap_or("");
                 let short: String = first.chars().take(24).collect();
@@ -65,7 +68,7 @@ impl Kind {
             Kind::Line => vec![vec![(0.0, 0.0), (1.0, 1.0)]],
             Kind::Polygon(n) => vec![ring((*n).max(3), &|_| 1.0)],
             Kind::Star(n) => vec![ring((*n).max(3) * 2, &|i| if i % 2 == 0 { 1.0 } else { 0.45 })],
-            Kind::Imported(_) | Kind::Path(_) | Kind::Text(_) | Kind::Trace(_) => vec![],
+            Kind::Imported(_) | Kind::Path(_) | Kind::Text(_) | Kind::Trace(_) | Kind::Picture(_) => vec![],
         }
     }
 }
@@ -542,7 +545,11 @@ impl Doc {
 
     /// The outlines the blade follows, top to bottom of the drawing order.
     pub fn cut_contours(&self) -> Vec<Contour> {
-        self.shapes.iter().filter(|s| s.output == Output::Cut).flat_map(|s| s.world()).collect()
+        self.shapes
+            .iter()
+            .filter(|s| s.output == Output::Cut && !matches!(s.kind, Kind::Picture(_)))
+            .flat_map(|s| s.world())
+            .collect()
     }
 }
 

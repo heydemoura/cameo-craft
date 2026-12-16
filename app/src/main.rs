@@ -9,6 +9,7 @@ mod inspector;
 mod machine;
 mod arrange;
 mod ops;
+mod picture;
 mod regmarks;
 mod print_sheet;
 mod replicate;
