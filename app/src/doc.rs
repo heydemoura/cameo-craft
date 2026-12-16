@@ -338,6 +338,12 @@ impl Doc {
 
     /// Copies of `shapes` with new ids; each group among them becomes a
     /// new group, so copies never join the originals' groups.
+    /// A copy of the shapes and selection with no history, to preview an
+    /// operation on without touching the document.
+    pub fn scratch(&self) -> Doc {
+        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), next_id: self.next_id, ..Doc::default() }
+    }
+
     pub fn fresh_copies(&mut self, shapes: &[Shape]) -> Vec<Shape> {
         let mut regroup = std::collections::HashMap::new();
         shapes

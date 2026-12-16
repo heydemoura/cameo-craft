@@ -1,7 +1,7 @@
 //! The mat is a Craft Canvas. Its view, rulers, grid and gestures share one
 //! transform from document millimetres to screen points.
 
-use crate::doc::{Doc, Kind, Pt, Shape, rotate};
+use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
@@ -116,6 +116,8 @@ pub struct View {
     pub new_text: Option<u64>,
     /// A problem to show in the status bar (e.g. no fonts).
     pub error: Option<String>,
+    /// Outlines previewed by a panel (Replicate), drawn faintly; never cut.
+    pub ghosts: Vec<Contour>,
 }
 
 impl Default for View {
@@ -130,6 +132,7 @@ impl Default for View {
             sides: 5,
             rubber: None,
             new_text: None,
+            ghosts: vec![],
             error: None,
         }
     }
@@ -232,6 +235,9 @@ impl View {
             }
 
             let accent = style.color(colors.overlay.line);
+            for contour in &self.ghosts {
+                draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
+            }
             if let Some(s) = &single {
                 let handle = style.handle();
                 draw.stroke(&PaintShape::Polygon(s.corners().map(to_s).to_vec()), StrokeWidth::Thin, accent);

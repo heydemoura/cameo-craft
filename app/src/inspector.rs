@@ -3,18 +3,21 @@
 //! Commands here are the same ones the Object menu, shortcuts and the
 //! command field run (`chrome::Action`).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+use craft::behavior::{DisplayOrder, ItemSource, Selection};
 
 use craft::behavior::EditEvent;
 use craft::egui::Ui;
 use craft::theme::Variant;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, SelectMode, ShowCollection as _, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::{Field, FieldGroup, SliderField};
 use craft::ui::layout_components::Row;
-use craft::ui::list::ListRow;
+use craft::ui::list::{List, ListRow};
 use craft::ui::pickers::Select;
 use craft::ui::sections::Section;
 use craft::ui::choice::Switch;
@@ -24,7 +27,8 @@ use craft::ui::text::{NumberField, StepArrows};
 use super::chrome::Action;
 use super::{Studio, icon};
 use crate::arrange::Align;
-use crate::doc::{Kind, Shape};
+use crate::doc::{Doc, Kind, Pt, Shape};
+use crate::replicate::Side;
 use crate::ops;
 
 /// The Design tab's pages.
@@ -132,79 +136,122 @@ fn output_label<'a>(shapes: impl Iterator<Item = &'a Shape>) -> &'static str {
     }
 }
 
+/// The rows of the Objects tree: units front first, members under open groups.
+struct Rows {
+    /// (key, depth, is_group); a group's key is its group id, a shape's its id
+    rows: Vec<(u64, usize, bool)>,
+    names: Vec<String>,
+    open: Vec<bool>,
+}
+
+impl DisplayOrder<u64> for Rows {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+    fn key(&self, at: usize) -> u64 {
+        self.rows[at].0
+    }
+    fn index_of(&self, key: &u64) -> Option<usize> {
+        self.rows.iter().position(|r| r.0 == *key)
+    }
+    fn depth(&self, at: usize) -> usize {
+        self.rows[at].1
+    }
+    fn has_children(&self, at: usize) -> bool {
+        self.rows[at].2
+    }
+    fn open(&self, at: usize) -> bool {
+        self.open[at]
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        Some(Cow::Borrowed(&self.names[at]))
+    }
+}
+
+impl ItemSource<u64> for Rows {}
+
 pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     if s.doc.shapes.is_empty() {
         Text::new("No shapes yet. Draw one with the tools, or open an SVG.").shade(Shade::Muted).show(ui);
         return;
     }
     let units = units_front_first(s);
-    let mut picked: Option<u64> = None;
-    let mut toggle: Option<u64> = None;
+    let shape = |id: u64| s.doc.shapes.iter().find(|x| x.id == id);
+    let mut rows = Rows { rows: vec![], names: vec![], open: vec![] };
+    // what each row shows: icon, label, output
+    let mut look: HashMap<u64, (&'static str, String, &'static str)> = HashMap::new();
+    let mut members_of: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut picked: Vec<u64> = vec![];
     for u in &units {
-        let first = s.doc.shapes.iter().find(|x| x.id == u.members[0]).cloned();
-        let Some(first) = first else { continue };
+        let members: Vec<&Shape> = u.members.iter().filter_map(|m| shape(*m)).collect();
+        let Some(first) = members.first() else { continue };
         let selected = u.members.iter().all(|m| s.doc.is_selected(*m));
         match u.group {
             None => {
-                let row = ListRow::new(first.name())
-                    .id_salt(("object", first.id))
-                    .sizing(Sizing::FillWidth)
-                    .selected(selected)
-                    .icon(icon(glyph(&first.kind)).into())
-                    .trailing(output_label(std::iter::once(&first)))
-                    .show(ui);
-                if row.response.clicked() {
-                    picked = Some(first.id);
+                rows.rows.push((first.id, 0, false));
+                rows.names.push(first.name());
+                rows.open.push(false);
+                look.insert(first.id, (glyph(&first.kind), first.name(), output_label(std::iter::once(*first))));
+                if selected {
+                    picked.push(first.id);
                 }
             }
             Some(g) => {
                 let open = s.expanded.contains(&g);
-                let members: Vec<Shape> = u.members.iter().filter_map(|m| s.doc.shapes.iter().find(|x| x.id == *m).cloned()).collect();
-                Row::new().show(ui, |ui, _| {
-                    let (glyph, label) = if open { ("chevron_down", "Collapse group") } else { ("chevron_right", "Expand group") };
-                    if IconButton::new(icon(glyph)).label(label).variant(Variant::GHOST).show(ui).clicked() {
-                        toggle = Some(g);
-                    }
-                    let row = ListRow::new(format!("Group · {}", members.len()))
-                        .id_salt(("group", g))
-                        .sizing(Sizing::FillWidth)
-                        .selected(selected)
-                        .icon(icon("layers").into())
-                        .trailing(output_label(members.iter()))
-                        .show(ui);
-                    if row.response.clicked() {
-                        picked = Some(first.id);
-                    }
-                });
+                let name = format!("Group · {}", members.len());
+                rows.rows.push((g, 0, true));
+                rows.names.push(name.clone());
+                rows.open.push(open);
+                look.insert(g, ("layers", name, output_label(members.iter().copied())));
+                members_of.insert(g, u.members.clone());
+                if selected {
+                    picked.push(g);
+                }
                 if open {
                     for m in &members {
-                        Row::new().show(ui, |ui, _| {
-                            ui.add_space(28.0);
-                            let row = ListRow::new(m.name())
-                                .id_salt(("member", m.id))
-                                .sizing(Sizing::FillWidth)
-                                .selected(selected)
-                                .icon(icon(glyph(&m.kind)).into())
-                                .trailing(output_label(std::iter::once(m)))
-                                .show(ui);
-                            // a member selects its outer group
-                            if row.response.clicked() {
-                                picked = Some(m.id);
-                            }
-                        });
+                        rows.rows.push((m.id, 1, false));
+                        rows.names.push(m.name());
+                        rows.open.push(false);
+                        look.insert(m.id, (glyph(&m.kind), m.name(), output_label(std::iter::once(*m))));
                     }
                 }
             }
         }
     }
-    if let Some(g) = toggle
-        && !s.expanded.remove(&g)
-    {
-        s.expanded.insert(g);
+    let before = picked.clone();
+    let mut sel = Selection::new(picked, before.first().copied(), before.first().copied());
+    let out = List::<u64>::new("Objects")
+        .tree(true)
+        .natural_height(true)
+        .select(SelectMode::Multi)
+        .selection(Bind::bound(&mut sel))
+        .show_items(ui, &rows, &mut |key, _| {
+            let (g, name, output) = look.get(key).cloned().unwrap_or(("layers", String::new(), ""));
+            let at = rows.index_of(key).unwrap_or(0);
+            let row = ListRow::new(name).depth(rows.rows[at].1).icon(icon(g).into()).trailing(output);
+            if rows.rows[at].2 { row.group(rows.open[at]) } else { row }
+        });
+    for event in &out.events {
+        if let CollectionEvent::Open(change) = event {
+            if change.open {
+                s.expanded.insert(change.key);
+            } else {
+                s.expanded.remove(&change.key);
+            }
+        }
     }
-    if let Some(id) = picked {
-        let shift = ui.input(|i| i.modifiers.shift);
-        s.doc.select_unit(id, shift);
+    if sel.items != before {
+        // a group row or any member row selects the whole outer group
+        let mut ids: Vec<u64> = vec![];
+        for k in &sel.items {
+            match members_of.get(k) {
+                Some(m) => ids.extend(m),
+                None => ids.push(*k),
+            }
+        }
+        s.doc.selected = ids;
+        s.doc.complete_groups();
+        s.doc.touched();
     }
 }
 
@@ -465,6 +512,18 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
         });
         Text::new("Subtract and Crop work on the bottom shape of the selection.").shade(Shade::Muted).show(ui);
     });
+    Section::fixed("Stipple").show(ui, |ui, _| {
+        FieldGroup::new("Dots").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            setting(ui, "Spacing", &mut s.stipple_spacing, "mm", 0.5..=50.0, 0.5);
+            setting(ui, "Dot size", &mut s.stipple_radius, "mm", 0.1..=10.0, 0.1);
+        });
+        let one_closed = shapes.len() == 1 && shapes.iter().all(closed);
+        if Button::new("Fill with dots").enabled(one_closed).tooltip("Fill the shape with a grid of small circles").show(ui).clicked() {
+            let (sp, d) = (s.stipple_spacing.unwrap_or(3.0), s.stipple_radius.unwrap_or(1.0));
+            let r = ops::stipple(&mut s.doc, sp, d / 2.0);
+            run(s, "Stipple", r);
+        }
+    });
     Section::fixed("Offset").show(ui, |ui, _| {
         SliderField::new("Distance (mm)", Bind::bound(&mut s.offset_mm), -10.0..=10.0).step(0.5).show(ui);
         Switch::new(Bind::bound(&mut s.offset_round)).label("Round corners").show(ui);
@@ -479,4 +538,240 @@ fn style_page(ui: &mut Ui, _s: &mut Studio) {
     Text::new("Fill and line colours, document swatches and Select by colour come next. Colour never changes what is cut.")
         .shade(Shade::Muted)
         .show(ui);
+}
+
+// ---------------------------------------------------------------- Replicate
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum RepMode {
+    Duplicate,
+    Mirror,
+    Rotate,
+    Grid,
+}
+
+/// The Replicate tab's settings. Nothing changes the document until Apply.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Replicate {
+    mode: RepMode,
+    side: Side,
+    count: Option<f64>,
+    gap: Option<f64>,
+    /// copies around, besides the original
+    around: usize,
+    pivot_below: bool,
+    rows: Option<f64>,
+    cols: Option<f64>,
+    gap_x: Option<f64>,
+    gap_y: Option<f64>,
+    same_gaps: bool,
+    fill: bool,
+    /// a preview is showing
+    armed: bool,
+}
+
+impl Default for Replicate {
+    fn default() -> Self {
+        Replicate {
+            mode: RepMode::Duplicate,
+            side: Side::Right,
+            count: Some(1.0),
+            gap: Some(2.0),
+            around: 3,
+            pivot_below: true,
+            rows: Some(2.0),
+            cols: Some(2.0),
+            gap_x: Some(2.0),
+            gap_y: Some(2.0),
+            same_gaps: true,
+            fill: false,
+            armed: false,
+        }
+    }
+}
+
+fn whole(v: Option<f64>, lo: usize) -> usize {
+    v.unwrap_or(lo as f64).round().max(lo as f64) as usize
+}
+
+/// Runs the settings on `doc`; the number of shapes added.
+fn replicate(doc: &mut Doc, r: &Replicate, page: (Pt, Pt)) -> usize {
+    let gap = r.gap.unwrap_or(0.0);
+    let gx = r.gap_x.unwrap_or(0.0);
+    let gy = if r.same_gaps { gx } else { r.gap_y.unwrap_or(0.0) };
+    match r.mode {
+        RepMode::Duplicate | RepMode::Mirror => doc.replicate_side(r.side, whole(r.count, 1), gap, r.mode == RepMode::Mirror),
+        RepMode::Rotate => {
+            let Some((lo, hi)) = doc.selection_bounds() else { return 0 };
+            let pivot = if r.pivot_below { ((lo.0 + hi.0) / 2.0, hi.1) } else { ((lo.0 + hi.0) / 2.0, (lo.1 + hi.1) / 2.0) };
+            doc.replicate_around(r.around + 1, pivot)
+        }
+        RepMode::Grid if r.fill => doc.fill_area(page, gx),
+        RepMode::Grid => doc.replicate_grid(whole(r.rows, 1), whole(r.cols, 1), (gx, gy)),
+    }
+}
+
+/// Number field without a label column, for settings (no undo grouping).
+fn setting(ui: &mut Ui, label: &str, v: &mut Option<f64>, unit: &'static str, range: std::ops::RangeInclusive<f64>, step: f64) {
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        NumberField::new(label.to_string(), Bind::bound(v))
+            .unit(unit)
+            .range(range.clone())
+            .step(step)
+            .max_decimals(2)
+            .step_arrows(StepArrows::Trailing)
+            .show(ui);
+    });
+}
+
+pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
+    s.rep_seen = true;
+    if s.doc.selected.is_empty() {
+        s.rep.armed = false;
+        nothing_selected(ui, "make copies of it");
+        return;
+    }
+    let before = s.rep.clone();
+    let r = &mut s.rep;
+    let modes = [
+        Entry::new(RepMode::Duplicate, "Duplicate"),
+        Entry::new(RepMode::Mirror, "Mirror"),
+        Entry::new(RepMode::Rotate, "Rotate"),
+        Entry::new(RepMode::Grid, "Grid"),
+    ];
+    Segmented::new("Replicate how", Bind::bound(&mut r.mode), &modes).show(ui);
+    match r.mode {
+        RepMode::Duplicate | RepMode::Mirror => {
+            let sides = [
+                Entry::new(Side::Left, "Left"),
+                Entry::new(Side::Right, "Right"),
+                Entry::new(Side::Above, "Above"),
+                Entry::new(Side::Below, "Below"),
+            ];
+            Field::new("Side").show(ui, |ui, _| {
+                Segmented::new("Side", Bind::bound(&mut r.side), &sides).show(ui);
+            });
+            FieldGroup::new("Copies").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                setting(ui, "Copies", &mut r.count, "", 1.0..=50.0, 1.0);
+                setting(ui, "Gap", &mut r.gap, "mm", -100.0..=100.0, 0.5);
+            });
+            if r.mode == RepMode::Mirror {
+                Text::new("Every other copy is mirrored across the edge it touches.").shade(Shade::Muted).show(ui);
+            }
+        }
+        RepMode::Rotate => {
+            Text::new("Copies around").shade(Shade::Muted).show(ui);
+            Row::new().wrap(true).show(ui, |ui, _| {
+                for n in [1usize, 2, 3, 5] {
+                    let label = format!("+{n}");
+                    let b = Button::new(label).variant(if r.around == n { Variant::PRIMARY } else { Variant::SECONDARY });
+                    if b.show(ui).clicked() {
+                        r.around = n;
+                    }
+                }
+            });
+            let pivots = [Entry::new(true, "Below the selection"), Entry::new(false, "Its centre")];
+            Field::new("Turn around").show(ui, |ui, _| {
+                Segmented::new("Turn around", Bind::bound(&mut r.pivot_below), &pivots).show(ui);
+            });
+        }
+        RepMode::Grid => {
+            Switch::new(Bind::bound(&mut r.fill)).label("Fill the mat").show(ui);
+            FieldGroup::new("Grid").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                if !r.fill {
+                    setting(ui, "Rows", &mut r.rows, "", 1.0..=50.0, 1.0);
+                    setting(ui, "Columns", &mut r.cols, "", 1.0..=50.0, 1.0);
+                }
+                setting(ui, if r.same_gaps { "Gap" } else { "Gap across" }, &mut r.gap_x, "mm", 0.0..=100.0, 0.5);
+                if !r.same_gaps && !r.fill {
+                    setting(ui, "Gap down", &mut r.gap_y, "mm", 0.0..=100.0, 0.5);
+                }
+            });
+            if !r.fill {
+                Switch::new(Bind::bound(&mut r.same_gaps)).label("Same gap both ways").show(ui);
+            }
+        }
+    }
+    let mut changed = s.rep != before;
+    if changed {
+        s.rep.armed = true;
+    }
+    let (w, h) = s.mat_area();
+    let page = ((0.0, 0.0), (w, h));
+    // the preview: the same operation on a scratch copy
+    let key = (s.doc.revision, s.rep.clone());
+    if s.rep.armed && s.rep_key.as_ref() != Some(&key) {
+        let mut scratch = s.doc.scratch();
+        let len = scratch.shapes.len();
+        let added = replicate(&mut scratch, &s.rep, page);
+        let moved: Vec<&Shape> = scratch.shapes[..len].iter().filter(|x| s.doc.shapes.iter().any(|o| o.id == x.id && o != *x)).collect();
+        s.view.ghosts = scratch.shapes[len..].iter().chain(moved).flat_map(|x| x.world()).collect();
+        s.rep_added = added;
+        s.rep_key = Some(key);
+        changed = true;
+    }
+    if !s.rep.armed {
+        s.view.ghosts.clear();
+        s.rep_key = None;
+    }
+    let n = if s.rep.armed { s.rep_added / s.doc.selected.len().max(1) } else { 0 };
+    let escape = ui.input(|i| i.key_pressed(craft::egui::Key::Escape));
+    Row::new().show(ui, |ui, _| {
+        let cancel = Button::new("Cancel").variant(Variant::SECONDARY).enabled(s.rep.armed).show(ui).clicked();
+        let label = match n {
+            0 => "Add copies".to_string(),
+            1 => "Add 1 copy".to_string(),
+            n => format!("Add {n} copies"),
+        };
+        if Button::new(label).variant(Variant::PRIMARY).enabled(n > 0).show(ui).clicked() {
+            let made = replicate(&mut s.doc, &s.rep, page);
+            s.note = format!("Added {made} shapes");
+            s.rep.armed = false;
+            changed = true;
+        }
+        if cancel || (escape && s.rep.armed) {
+            s.rep.armed = false;
+            changed = true;
+        }
+    });
+    if s.rep.armed && n == 0 {
+        Text::new("Nothing fits with these settings.").shade(Shade::Muted).show(ui);
+    } else if !s.rep.armed {
+        Text::new("Pick a setting to see the copies on the mat. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
+    }
+    if !s.rep.armed {
+        s.view.ghosts.clear();
+        s.rep_key = None;
+    }
+    if changed {
+        ui.ctx().request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replicate_preview_leaves_the_document_alone_and_apply_is_one_undo_step() {
+        let mut d = Doc::default();
+        let id = d.next_id();
+        d.shapes.push(Shape::drawn(id, Kind::Rect, 10.0, 10.0, 20.0, 20.0));
+        d.selected = vec![id];
+        let page = ((0.0, 0.0), (300.0, 300.0));
+        for mode in [RepMode::Duplicate, RepMode::Mirror, RepMode::Rotate, RepMode::Grid] {
+            let r = Replicate { mode, count: Some(3.0), ..Default::default() };
+            let mut scratch = d.scratch();
+            assert!(replicate(&mut scratch, &r, page) > 0, "{mode:?} adds copies");
+            assert_eq!(d.shapes.len(), 1);
+            assert!(!d.can_undo());
+        }
+        let r = Replicate { mode: RepMode::Grid, fill: true, ..Default::default() };
+        let n = replicate(&mut d, &r, page);
+        assert!(n > 50);
+        d.undo();
+        assert_eq!(d.shapes.len(), 1);
+        assert_eq!((d.shapes[0].x, d.shapes[0].y), (10.0, 10.0), "fill's move of the original undoes with it");
+        assert!(!d.can_undo());
+    }
 }

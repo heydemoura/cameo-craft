@@ -2,13 +2,10 @@
 //! copies around a centre, grids, and filling the page. Each copy of a group
 //! is a new group; the copies end up selected, the originals stay.
 
-// The UI for these lands with the Replicate designs.
-#![allow(dead_code)]
-
 use crate::doc::{Doc, Pt, Shape, rotate};
 
 /// Which side of the selection a copy goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
     Left,
     Right,

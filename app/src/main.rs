@@ -55,6 +55,7 @@ enum Panel {
     Canvas,
     Objects,
     Design,
+    Replicate,
     Mat,
     Send,
 }
@@ -71,6 +72,7 @@ impl PanelSpecs<Panel> for Specs {
             Panel::Canvas => ("Cutting mat", "grid"),
             Panel::Objects => ("Objects", "layers"),
             Panel::Design => ("Design", "settings"),
+            Panel::Replicate => ("Replicate", "copy"),
             Panel::Mat => ("Mat", "ruler"),
             Panel::Send => ("Send", "scissors"),
         };
@@ -94,7 +96,7 @@ impl PanelSpecs<Panel> for Specs {
 
 fn workspace(sizes: &DockSizes) -> Arc<Workspace<Panel>> {
     let tools = Column::new(vec![Group::new(vec![Panel::Tools], 0)]).with_steps(2);
-    let side = Column::new(vec![Group::new(vec![Panel::Objects], 0), Group::new(vec![Panel::Design, Panel::Mat, Panel::Send], 0)])
+    let side = Column::new(vec![Group::new(vec![Panel::Objects], 0), Group::new(vec![Panel::Design, Panel::Replicate, Panel::Mat, Panel::Send], 0)])
         .with_width(sizes.column);
     let centre = Node::split(
         Axis::X,
@@ -201,6 +203,14 @@ struct Studio {
     lock_ratio: bool,
     /// Groups opened in the Objects tree.
     expanded: std::collections::HashSet<u64>,
+    rep: inspector::Replicate,
+    /// what the Replicate preview was made from, and how many shapes it adds
+    rep_key: Option<(u64, inspector::Replicate)>,
+    rep_added: usize,
+    /// the Replicate tab showed this frame (its preview goes when it hides)
+    rep_seen: bool,
+    stipple_spacing: Option<f64>,
+    stipple_radius: Option<f64>,
 }
 
 /// A cut the user is about to confirm.
@@ -260,6 +270,12 @@ impl Studio {
             align_to_page: false,
             lock_ratio: true,
             expanded: Default::default(),
+            rep: Default::default(),
+            rep_key: None,
+            rep_added: 0,
+            rep_seen: false,
+            stipple_spacing: Some(3.0),
+            stipple_radius: Some(1.0),
         }
     }
 
@@ -430,6 +446,7 @@ impl DockPanels<Panel> for Bodies<'_> {
         Stack::new().id_salt(p).fill().scroll(Scroll::vertical()).show(ui, |ui, _| match p {
             Panel::Design => inspector::design_panel(ui, s),
             Panel::Objects => inspector::objects_panel(ui, s),
+            Panel::Replicate => inspector::replicate_panel(ui, s),
             Panel::Send => send_panel(ui, s),
             Panel::Mat => mat_panel(ui, s),
             Panel::Canvas | Panel::Tools => {}
@@ -776,6 +793,7 @@ impl ShellApp for Studio {
             }
         }
 
+        self.rep_seen = false;
         AppShell::new(WindowKey::main())
             .title_bar(|_| None, |ui, _, s: &mut Studio| chrome::title_bar(ui, s))
             .options_bar(true, |_| None, |ui, _, s| chrome::options_bar(ui, s))
@@ -794,6 +812,11 @@ impl ShellApp for Studio {
             })
             .show(ui, self);
 
+        if !self.rep_seen && !self.view.ghosts.is_empty() {
+            self.view.ghosts.clear();
+            self.rep_key = None;
+            ctx.request_repaint();
+        }
         if let Some(d) = &mut self.dialogs {
             d.show_pending(None::<&winit::window::Window>);
             let answers = d.take_answers();
