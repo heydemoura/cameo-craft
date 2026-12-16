@@ -632,7 +632,7 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
     // only the split shapes leave the drawing; untouched selections stay.
     // Pieces take the LOWEST split shape's place, so they don't jump above
     // shapes that were above the split.
-    let at = doc.shapes.iter().position(|s| split_ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i);
+    let at = doc.shapes.iter().position(|s| split_ids.contains(&s.id)).unwrap_or(doc.shapes.len());
     doc.shapes.retain(|s| !split_ids.contains(&s.id));
     let mut sel_new = vec![];
     for (i, sh) in made.into_iter().enumerate() {
