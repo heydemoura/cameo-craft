@@ -195,10 +195,20 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
-/// Opens the system print dialog with the sheet. `title` names the job.
-/// macOS uses `lp` with the PDF piped in; without a printer the caller
-/// falls back to [`write_pdf`].
+/// Prints the sheet through the system's printing path. `title` names the
+/// job. On macOS the print dialog itself is the sheet of the default
+/// printer: the PDF is handed to `lp`, which routes to CUPS. Without any
+/// printer configured the error says so, and the caller can fall back to
+/// [`write_pdf`] (print-to-PDF).
 pub fn print(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str) -> Result<(), String> {
+    // any configured queue? `lpstat -e` lists them
+    let printers = std::process::Command::new("lpstat")
+        .arg("-e")
+        .output()
+        .map_err(|e| format!("running lpstat: {e}"))?;
+    if !printers.status.success() || printers.stdout.is_empty() {
+        return Err("No printer configured — save the print sheet as a PDF instead.".into());
+    }
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm);
     let tmp = std::env::temp_dir().join(format!("cameo-craft-print-{title}.pdf"));
     std::fs::write(&tmp, &bytes).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
