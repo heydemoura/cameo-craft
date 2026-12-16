@@ -255,6 +255,39 @@ impl Doc {
         }
     }
 
+    /// Places and sizes the selection as one piece: its bounding box gets
+    /// the given left, top, width and height (`None` keeps that one).
+    /// Shapes keep their places within the box; a shape turned by other
+    /// than a right angle is scaled evenly, so it never skews.
+    pub fn set_selection_box(&mut self, x: Option<f64>, y: Option<f64>, w: Option<f64>, h: Option<f64>) {
+        let Some((lo, hi)) = self.selection_bounds() else { return };
+        let (bw, bh) = (hi.0 - lo.0, hi.1 - lo.1);
+        let nx = x.unwrap_or(lo.0);
+        let ny = y.unwrap_or(lo.1);
+        let sx = match w { Some(w) if bw > 1e-9 => w.max(0.01) / bw, _ => 1.0 };
+        let sy = match h { Some(h) if bh > 1e-9 => h.max(0.01) / bh, _ => 1.0 };
+        if nx == lo.0 && ny == lo.1 && sx == 1.0 && sy == 1.0 {
+            return;
+        }
+        self.checkpoint();
+        for s in self.selection_mut() {
+            let c = s.center();
+            let nc = (nx + (c.0 - lo.0) * sx, ny + (c.1 - lo.1) * sy);
+            let quarter = (s.rot / 90.0).round();
+            let (kw, kh) = if (s.rot - quarter * 90.0).abs() > 1e-6 {
+                let k = (sx * sy).sqrt();
+                (k, k)
+            } else if quarter.rem_euclid(2.0) == 1.0 {
+                (sy, sx)
+            } else {
+                (sx, sy)
+            };
+            s.w *= kw;
+            s.h *= kh;
+            (s.x, s.y) = (nc.0 - s.w / 2.0, nc.1 - s.h / 2.0);
+        }
+    }
+
     /// Sets every selected shape's own rotation to `deg`, each about its centre.
     pub fn set_rotation(&mut self, deg: f64) {
         if self.selected.is_empty() {
@@ -389,5 +422,23 @@ mod tests {
         assert!(close(d.shapes[0].center().0, 5.0) && close(d.shapes[0].rot, 0.0));
         d.set_rotation(180.0);
         assert!(d.shapes.iter().all(|s| close(s.rot, 180.0)));
+    }
+
+    #[test]
+    fn transform_the_selection_box() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 10.0, 10.0), (30.0, 10.0, 10.0, 10.0)]);
+        d.selected = ids.clone();
+        d.set_selection_box(Some(100.0), Some(50.0), Some(80.0), None);
+        let (lo, hi) = d.selection_bounds().unwrap();
+        assert!(close(lo.0, 100.0) && close(lo.1, 50.0) && close(hi.0, 180.0) && close(hi.1, 70.0), "{lo:?} {hi:?}");
+        assert!(close(d.shapes[0].w, 20.0) && close(d.shapes[0].h, 10.0));
+        // a shape at 90°: width on the mat is its own height
+        let (mut d, ids) = doc(&[(0.0, 0.0, 20.0, 10.0)]);
+        d.selected = ids.clone();
+        d.set_rotation(90.0);
+        d.set_selection_box(None, None, Some(20.0), None);
+        let (lo, hi) = d.selection_bounds().unwrap();
+        assert!(close(hi.0 - lo.0, 20.0) && close(hi.1 - lo.1, 20.0), "{lo:?} {hi:?}");
+        assert!(close(d.shapes[0].h, 20.0) && close(d.shapes[0].w, 20.0));
     }
 }

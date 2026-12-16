@@ -8,6 +8,7 @@ mod doc;
 mod machine;
 mod arrange;
 mod ops;
+mod replicate;
 mod text;
 mod trace;
 

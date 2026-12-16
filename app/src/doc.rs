@@ -257,6 +257,16 @@ impl Doc {
         self.revision += 1;
     }
 
+    /// How many undo steps there are, to fold later ones into one.
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Drops undo steps made after depth `n`, so they undo together with step `n`.
+    pub fn merge_undo_to(&mut self, n: usize) {
+        self.undo.truncate(n);
+    }
+
     pub fn touched(&mut self) {
         self.revision += 1;
     }
@@ -326,28 +336,45 @@ impl Doc {
         self.shapes.retain(|s| !sel.contains(&s.id));
     }
 
+    /// Copies of `shapes` with new ids; each group among them becomes a
+    /// new group, so copies never join the originals' groups.
+    pub fn fresh_copies(&mut self, shapes: &[Shape]) -> Vec<Shape> {
+        let mut regroup = std::collections::HashMap::new();
+        shapes
+            .iter()
+            .cloned()
+            .map(|mut s| {
+                s.id = self.next_id();
+                for g in &mut s.group {
+                    *g = *regroup.entry(*g).or_insert_with(|| {
+                        self.next_id += 1;
+                        self.next_id
+                    });
+                }
+                s
+            })
+            .collect()
+    }
+
+    /// Adds `copies` on top and selects them (no undo step: the caller makes one).
+    pub fn push_selected(&mut self, copies: Vec<Shape>) {
+        self.selected = copies.iter().map(|s| s.id).collect();
+        self.shapes.extend(copies);
+        self.revision += 1;
+    }
+
     pub fn duplicate_selected(&mut self) {
         if self.selected.is_empty() {
             return;
         }
         self.checkpoint();
-        let copies: Vec<Shape> = self.selection().cloned().collect();
-        let mut ids = vec![];
-        let mut regroup = std::collections::HashMap::new();
-        for mut s in copies {
-            s.id = self.next_id();
-            for g in &mut s.group {
-                *g = *regroup.entry(*g).or_insert_with(|| {
-                    self.next_id += 1;
-                    self.next_id
-                });
-            }
+        let sel: Vec<Shape> = self.selection().cloned().collect();
+        let mut copies = self.fresh_copies(&sel);
+        for s in &mut copies {
             s.x += 5.0;
             s.y += 5.0;
-            ids.push(s.id);
-            self.shapes.push(s);
         }
-        self.selected = ids;
+        self.push_selected(copies);
     }
 
     /// Mirrors the selection across its own centre line.
