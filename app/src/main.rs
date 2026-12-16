@@ -840,7 +840,7 @@ impl ShellApp for Studio {
         if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
             ctx.input(|i| {
                 for e in &i.raw.events {
-                    if matches!(e, egui::Event::Key { .. } | egui::Event::Text(_)) {
+                    if matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::AccessKitActionRequest(_)) {
                         eprintln!("raw {e:?}");
                     }
                 }
