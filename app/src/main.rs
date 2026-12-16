@@ -426,15 +426,36 @@ impl DockPanels<Panel> for Bodies<'_> {
     }
 
     fn footer(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if *p == Panel::Objects {
-            let doc = &mut self.0.doc;
-            let selected = !doc.selected.is_empty();
-            for (label, front) in [("Bring to front", true), ("Send to back", false)] {
-                if Button::new(label).enabled(selected).show(ui).clicked() {
-                    doc.restack(front);
-                }
-            }
+        if *p != Panel::Objects {
+            return;
         }
+        let s = &mut self.0;
+        let selected = !s.doc.selected.is_empty();
+        ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(selected, egui::Button::new("Top")).on_hover_text("Bring to front").clicked() {
+                s.doc.bring_to_front();
+                s.doc.touched();
+            }
+            if ui.add_enabled(selected, egui::Button::new("Up")).on_hover_text("Bring forward").clicked() {
+                s.doc.step(true);
+                s.doc.touched();
+            }
+            if ui.add_enabled(selected, egui::Button::new("Down")).on_hover_text("Send backward").clicked() {
+                s.doc.step(false);
+                s.doc.touched();
+            }
+            if ui.add_enabled(selected, egui::Button::new("End")).on_hover_text("Send to back").clicked() {
+                s.doc.send_to_back();
+                s.doc.touched();
+            }
+            ui.separator();
+            if ui.add_enabled(selected, egui::Button::new("Group")).clicked() && s.doc.group_selected() {
+                s.doc.touched();
+            }
+            if ui.add_enabled(selected, egui::Button::new("Ungroup")).clicked() && s.doc.ungroup_selected() {
+                s.doc.touched();
+            }
+        });
     }
 
     fn group_view(&mut self, panels: &[Panel], _: usize, ui: &mut Ui, at: GroupAt, _: &mut BodyCx<'_>) -> Option<f32> {
@@ -735,34 +756,6 @@ fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         }
         s.doc.touched();
     }
-    // Arrange + group footer (Myagi's Objects-panel spec)
-    ui.separator();
-    ui.horizontal_wrapped(|ui| {
-        let selected = !s.doc.selected.is_empty();
-        if ui.add_enabled(selected, egui::Button::new("⬆")).on_hover_text("Bring to front").clicked() {
-            s.doc.bring_to_front();
-            s.doc.touched();
-        }
-        if ui.add_enabled(selected, egui::Button::new("↑")).on_hover_text("Bring forward").clicked() {
-            s.doc.step(true);
-            s.doc.touched();
-        }
-        if ui.add_enabled(selected, egui::Button::new("↓")).on_hover_text("Send backward").clicked() {
-            s.doc.step(false);
-            s.doc.touched();
-        }
-        if ui.add_enabled(selected, egui::Button::new("⬇")).on_hover_text("Send to back").clicked() {
-            s.doc.send_to_back();
-            s.doc.touched();
-        }
-        ui.separator();
-        if ui.add_enabled(selected, egui::Button::new("Group")).clicked() && s.doc.group_selected() {
-            s.doc.touched();
-        }
-        if ui.add_enabled(selected, egui::Button::new("Ungroup")).clicked() && s.doc.ungroup_selected() {
-            s.doc.touched();
-        }
-    });
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
