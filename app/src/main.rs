@@ -562,6 +562,7 @@ impl DockPanels<Panel> for Bodies<'_> {
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
         let mat = Mat { area: s.mat_area() };
+        s.view.marks_solid = s.marks.style == regmarks::RegStyle::Type1;
         s.view.marks = if s.marks.enabled { regmarks::all_marks(&s.marks, mat.area.0, mat.area.1) } else { vec![] };
         s.view.show(ui, rect, &mut s.doc, &mat, &mut s.tool);
         if let Some(e) = s.view.error.take() {
