@@ -55,7 +55,7 @@ Use Craft `NumberField` with `UnitKind::Millimetres` or `UnitKind::Degrees`, `st
 
 ## Arrange and Group
 
-Use the **Objects footer**, **Object menu**, **canvas and row context menus** and **command field**. Keep a single six-button row in the fixed dock footer, outside the scrollable object list. Keep the top toolbar and left tool rail clear. Reuse the same command IDs everywhere. Route field edits before document shortcuts.
+Use the **Objects footer**, **Object menu**, **canvas and row context menus** and **command field**. Keep the single pinned row shipped in `e6d04ab`. The text labels Top, Up, Down, End, Group and Ungroup replace the prototype’s arrow icons. Use the full command names below in tooltips and accessibility descriptions. Keep the top toolbar and left tool rail clear. Reuse the same command IDs everywhere. Route field edits before document shortcuts.
 
 | Footer order | Command | macOS | Windows / Linux |
 |---|---|---|---|

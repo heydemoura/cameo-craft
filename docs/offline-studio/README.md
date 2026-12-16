@@ -26,7 +26,7 @@ The prototype models selected interactions. Reference controls open notes. It ha
 
 One Undo should restore the input geometry and selection. The two earlier workarounds restricting Crop to exactly two inputs and Detach Lines to homogeneous selections are retired.
 
-## Native review for Porygon · 7c99874
+## Native review for Porygon
 
-- **Objects** — In the Linux build the new six-button row sits inside the scrolling body. With eight objects it scrolls out of view, while the older pair of Bring to front and Send to back controls remains fixed. Replace the pair in `DockPanels::footer` with the six actions and remove the copy in `objects_panel`. Use named Craft icons for the first and fourth buttons. The current font renders both outer arrow characters as missing glyphs.
+- **Objects footer resolved in `e6d04ab`** — Verified on Linux at 1440 × 900 and 1040 × 695 with 18 objects. Top, Up, Down, End, Group and Ungroup stay visible at both ends of the list. The labels render correctly, all six controls disable without a selection, and the duplicate row is gone. The native text labels supersede the prototype’s stack icons.
 - **Mixed Detach Lines** — The original geometry and selection now survive. In the test with a compound path below a rectangle, the new pieces appeared above the rectangle. To preserve the visual stack, replace each split input in its own stack slot and leave the order of other objects unchanged.
