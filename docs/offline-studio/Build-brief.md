@@ -24,9 +24,11 @@ Use one local selector inside Design for its four pages. Align to selection need
 
 ## Modify · selection and eligibility
 
-After a successful operation select its outputs. Crop and Subtract All produce one selected shape. Divide and Detach Lines select all pieces. Divide keeps the overlap. Use shoelace area for checks on nonrectangular regions.
+The app at `7c99874` selects all generated results plus untouched selected objects. Keep this behavior in every command entry point.
 
-Before editing, guard the mixed selections in `77b4ef1`. Enable Crop only for two eligible closed inputs. Enable Detach Lines only when every selected object has multiple contours, unless the operation preserves untouched siblings. A rejected operation leaves geometry, selection and history unchanged.
+- **Crop** uses the frontmost selected shape as the mask and the backmost as the base. Allow extra selected shapes between them. Preserve these shapes and include them in the selection alongside the result.
+- **Detach Lines** is available if at least one selected shape has multiple contours. Select the split pieces and leave the unsplit shapes selected.
+- **Subtract All** selects the new base. **Divide** selects all pieces, including the overlap. Use shoelace area for checks on nonrectangular regions.
 
 ## Replicate · top to bottom
 
@@ -53,14 +55,14 @@ Use Craft `NumberField` with `UnitKind::Millimetres` or `UnitKind::Degrees`, `st
 
 ## Arrange and Group
 
-Use the **Objects footer**, **Object menu**, **canvas and row context menus** and **command field**. Keep the top toolbar and left tool rail clear. Reuse the same command IDs everywhere. Route field edits before document shortcuts.
+Use the **Objects footer**, **Object menu**, **canvas and row context menus** and **command field**. Keep a single six-button row in the fixed dock footer, outside the scrollable object list. Keep the top toolbar and left tool rail clear. Reuse the same command IDs everywhere. Route field edits before document shortcuts.
 
 | Footer order | Command | macOS | Windows / Linux |
 |---|---|---|---|
-| Send to back | `back` | ⌘⇧[ | Ctrl+Shift+[ |
-| Send backward | `backward` | ⌘[ | Ctrl+[ |
-| Bring forward | `forward` | ⌘] | Ctrl+] |
 | Bring to front | `front` | ⌘⇧] | Ctrl+Shift+] |
+| Bring forward | `forward` | ⌘] | Ctrl+] |
+| Send backward | `backward` | ⌘[ | Ctrl+[ |
+| Send to back | `back` | ⌘⇧[ | Ctrl+Shift+[ |
 | Group | `group` | ⌘G | Ctrl+G |
 | Ungroup | `ungroup` | ⌘⇧G | Ctrl+Shift+G |
 
