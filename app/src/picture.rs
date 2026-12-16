@@ -199,4 +199,65 @@ mod tests {
             assert_eq!(pxv, [255, 0, 0, 255], "artwork immediately outside square");
         }
     }
+
+    /// Prints one picture on a 100 mm sheet and draws the sheet back:
+    /// the colour at mat point `at` (mm).
+    fn printed(shape_edit: impl Fn(&mut crate::doc::Shape), raster: Raster, at: &[(f64, f64)]) -> Vec<[u8; 4]> {
+        use crate::doc::{Doc, Kind, Shape};
+        let spec = PictureSpec::new("p".into(), raster);
+        let mut d = Doc::default();
+        let id = d.next_id();
+        let mut s = Shape::new(id, Kind::Picture(spec.clone()), spec.outline()).unwrap();
+        (s.x, s.y, s.w, s.h) = (20.0, 20.0, 40.0, 20.0);
+        shape_edit(&mut s);
+        d.shapes.push(s);
+        let pdf = crate::print_sheet::sheet_pdf(&d, &crate::regmarks::RegMarks::default(), 100.0, 100.0, false);
+        let pages = pdf_pages(pdf).unwrap();
+        let (r, (w, _)) = &pages[0];
+        let k = r.width as f64 / w;
+        at.iter().map(|(x, y)| r.pixel((x * k) as u32, (y * k) as u32)).collect()
+    }
+
+    /// Left half red, right half blue.
+    fn halves() -> Raster {
+        Raster::from_fn(2, 1, |x, _| if x == 0 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })
+    }
+
+    fn reddish(c: [u8; 4]) -> bool {
+        c[0] > 200 && c[2] < 60
+    }
+
+    fn bluish(c: [u8; 4]) -> bool {
+        c[2] > 200 && c[0] < 60
+    }
+
+    #[test]
+    fn a_printed_picture_sits_where_the_mat_shows_it() {
+        // upright: red left, blue right, paper outside
+        let c = printed(|_| {}, halves(), &[(25.0, 30.0), (55.0, 30.0), (80.0, 80.0)]);
+        assert!(reddish(c[0]) && bluish(c[1]), "{c:?}");
+        assert_eq!(c[2], [255, 255, 255, 255]);
+        // a quarter turn clockwise about its centre (40, 30): red goes to the top
+        let c = printed(|s| s.rot = 90.0, halves(), &[(40.0, 15.0), (40.0, 45.0)]);
+        assert!(reddish(c[0]) && bluish(c[1]), "turned: {c:?}");
+        // mirrored left to right, then turned: red goes to the bottom
+        let c = printed(
+            |s| {
+                s.rot = 90.0;
+                s.flip_x = true;
+            },
+            halves(),
+            &[(40.0, 15.0), (40.0, 45.0)],
+        );
+        assert!(bluish(c[0]) && reddish(c[1]), "mirrored and turned: {c:?}");
+    }
+
+    #[test]
+    fn a_transparent_part_of_a_picture_prints_as_paper() {
+        let r = Raster::from_fn(2, 1, |x, _| if x == 0 { [255, 0, 0, 0] } else { [0, 0, 255, 255] });
+        let c = printed(|_| {}, r, &[(25.0, 30.0), (55.0, 30.0)]);
+        assert_eq!(c[0], [255, 255, 255, 255], "see-through prints nothing");
+        assert!(bluish(c[1]), "{c:?}");
+    }
+
 }

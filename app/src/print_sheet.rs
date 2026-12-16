@@ -53,13 +53,16 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
         // the frame's turned corners on the mat, flips applied by mirroring
         // the corners' order: flip_x swaps left/right, flip_y swaps top/bottom
         let corners = s.corners(); // TL, TR, BR, BL in mat mm (turn applied)
-        let (mut tl, mut tr, mut _br, mut bl) = (corners[0], corners[1], corners[2], corners[3]);
+        let [mut tl, mut tr, mut br, mut bl] = corners;
         if s.flip_x {
             std::mem::swap(&mut tl, &mut tr);
+            std::mem::swap(&mut bl, &mut br);
         }
         if s.flip_y {
-            std::mem::swap(&mut _br, &mut bl);
+            std::mem::swap(&mut tl, &mut bl);
+            std::mem::swap(&mut tr, &mut br);
         }
+        let _ = br;
         out.push(SheetImage {
             rgb,
             width: raster.width,
@@ -94,17 +97,14 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     // Each maps the unit image to its rotated/flipped frame via the shape's
     // corners: the cm matrix places u→(TL→TR) and v→(TL→BL) in PDF space.
     for (i, img) in images.iter().enumerate() {
-        let (sw, sh) = (img.width as f64, img.height as f64);
         let (tl, tr, bl) = (to_pt(img.tl), to_pt(img.tr), to_pt(img.bl));
-        // PDF images: origin at the frame's top-left, u toward the top-right,
-        // v downward (the image's rows stack downward on the mat).
-        let (ux, uy) = (tr.0 - tl.0, tr.1 - tl.1);
-        let (vx, vy) = (bl.0 - tl.0, bl.1 - tl.1);
-        let (a, b) = (ux / sw, uy / sw);
-        let (c, d) = (vx / sh, vy / sh);
+        // An image fills the unit square with its first row at the top:
+        // (0,0) is its bottom-left, (1,0) its bottom-right, (0,1) its top-left.
+        let (a, b) = (tr.0 - tl.0, tr.1 - tl.1);
+        let (c, d) = (tl.0 - bl.0, tl.1 - bl.1);
         content.push_str(&format!(
             "q {a:.6} {b:.6} {c:.6} {d:.6} {:.2} {:.2} cm /Im{i} Do Q\n",
-            tl.0, tl.1
+            bl.0, bl.1
         ));
     }
     // black strokes and fills for the marks
