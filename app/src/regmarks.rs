@@ -54,21 +54,44 @@ impl RegMarks {
 /// Returns (square_contour, crosshair_contours).
 pub fn mark_geometry(r: &RegMarks, cx: f64, cy: f64) -> (Contour, Vec<Contour>) {
     let half = r.length_mm / 2.0;
+    let t = r.thickness_mm / 2.0;
     let square = vec![
         (cx - half, cy - half), (cx + half, cy - half),
         (cx + half, cy + half), (cx - half, cy + half), (cx - half, cy - half),
     ];
-    let arm = half * 2.2; // the crosshair arms reach past the square
-    let t = r.thickness_mm / 2.0;
-    // horizontal and vertical arms as thin closed rects
-    let cross = vec![
-        vec![
-            (cx - arm, cy - t), (cx + arm, cy - t), (cx + arm, cy + t), (cx - arm, cy + t), (cx - arm, cy - t),
-        ],
-        vec![
-            (cx - t, cy - arm), (cx + t, cy - arm), (cx + t, cy + arm), (cx - t, cy + arm), (cx - t, cy - arm),
-        ],
-    ];
+    let cross = match r.style {
+        // Type 1: a crosshair through the square, arms reaching past it
+        RegStyle::Type1 => {
+            let arm = half * 2.2;
+            vec![
+                vec![
+                    (cx - arm, cy - t), (cx + arm, cy - t), (cx + arm, cy + t), (cx - arm, cy + t), (cx - arm, cy - t),
+                ],
+                vec![
+                    (cx - t, cy - arm), (cx + t, cy - arm), (cx + t, cy + arm), (cx - t, cy + arm), (cx - t, cy - arm),
+                ],
+            ]
+        }
+        // Type 2: the square's own outline, thick, with a diagonal cross inside
+        RegStyle::Type2 => {
+            let d = half * 0.85;
+            vec![
+                // the thick square outline (outer + inner rings)
+                vec![
+                    (cx - half, cy - half), (cx + half, cy - half), (cx + half, cy + half),
+                    (cx - half, cy + half), (cx - half, cy - half),
+                ],
+                vec![
+                    (cx - half + t * 2.0, cy - half + t * 2.0), (cx + half - t * 2.0, cy - half + t * 2.0),
+                    (cx + half - t * 2.0, cy + half - t * 2.0), (cx - half + t * 2.0, cy + half - t * 2.0),
+                    (cx - half + t * 2.0, cy - half + t * 2.0),
+                ],
+                // diagonal cross
+                vec![(cx - d, cy - d), (cx + d, cy + d)],
+                vec![(cx - d, cy + d), (cx + d, cy - d)],
+            ]
+        }
+    };
     (square, cross)
 }
 
@@ -112,6 +135,27 @@ mod tests {
         let w = (cross[0][1].0 - cross[0][0].0).abs();
         assert!(w > r.length_mm, "arm {w} reaches past the {r:?} square");
         let _ = r.style;
+    }
+
+    #[test]
+    fn type2_has_a_thick_square_and_diagonals() {
+        let r = RegMarks { style: RegStyle::Type2, ..RegMarks::default() };
+        let (square, parts) = mark_geometry(&r, 10.0, 10.0);
+        assert_eq!(square.len(), 5);
+        // outline ring + inner ring + two diagonals
+        assert_eq!(parts.len(), 4);
+        // the diagonals are inside the square
+        let d = (parts[2][1].0 - parts[2][0].0).abs();
+        assert!(d < r.length_mm, "diagonal {d} inside the square");
+    }
+
+    #[test]
+    fn type1_and_type2_differ() {
+        let r1 = RegMarks { style: RegStyle::Type1, ..RegMarks::default() };
+        let r2 = RegMarks { style: RegStyle::Type2, ..RegMarks::default() };
+        let (_, c1) = mark_geometry(&r1, 10.0, 10.0);
+        let (_, c2) = mark_geometry(&r2, 10.0, 10.0);
+        assert_ne!(c1.len(), c2.len(), "type 1: 2 arms; type 2: ring+diagonals");
     }
 
     #[test]
