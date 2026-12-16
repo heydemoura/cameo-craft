@@ -24,6 +24,10 @@ or **Save print sheet as PDF**. On macOS, choose the printer in the system
 print dialog. On other desktops, print from the PDF viewer. Use matching
 paper and actual size to preserve dimensions.
 
+For a full-page sticker sheet, place it first and then enable registration marks.
+White and transparent image margins can extend into the hatched areas. If the
+artwork itself overlaps a reserved area, the app tells you which object to move.
+
 ## Check the cut
 
 Select a placed picture and choose **Trace for cutting** to add an aligned

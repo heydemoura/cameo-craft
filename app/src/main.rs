@@ -194,6 +194,7 @@ struct Studio {
     paper: paper::Paper,
     other_view: View,
     print_job: Option<std::thread::JoinHandle<Result<String, String>>>,
+    sheet_problem: Option<String>,
     slots: Tracked<Vec<ToolSlot<Tool>>>,
     last_used: Tracked<LastUsed<Tool>>,
     command: String,
@@ -278,6 +279,7 @@ impl Studio {
             paper: paper::Paper::default(),
             other_view: View::for_cutting(),
             print_job: None,
+            sheet_problem: None,
             slots: Tracked::new(slots()),
             last_used: Tracked::new(LastUsed::default()),
             command: String::new(),
@@ -360,6 +362,11 @@ impl Studio {
         self.marks.guides((w, h))
     }
 
+    fn report_sheet_problem(&mut self, message: String) {
+        self.note = message.clone();
+        self.sheet_problem = Some(message);
+    }
+
     /// Always use page coordinates for both the print dialog and PDF export.
     fn output_sheet(&mut self, save: bool) {
         if self.print_job.is_some() {
@@ -368,7 +375,7 @@ impl Studio {
         }
         let (w, h) = self.paper.area();
         if let Err(why) = print_sheet::check_artwork(&self.doc, &self.marks, w, h, self.print_cut_lines) {
-            self.note = why;
+            self.report_sheet_problem(why);
             return;
         }
         #[cfg(not(target_os = "macos"))]
@@ -381,7 +388,7 @@ impl Studio {
             (s.has_artwork() && visible(s.world_bounds()))
                 || (self.print_cut_lines && s.is_cut() && s.cut_paths().ok().and_then(|cs| doc::bounds(&cs)).is_some_and(visible))
         }) {
-            self.note = "Add artwork on the page or choose a fill or line colour before printing.".into();
+            self.report_sheet_problem("Add artwork on the page or choose a fill or line colour before printing.".into());
             return;
         }
         let snapshot = self.doc.scratch();
@@ -560,10 +567,10 @@ impl Studio {
 
     fn save_sheet(&mut self, path: PathBuf) {
         let (w, h) = self.paper.area();
-        self.note = match print_sheet::write_pdf_opts(&self.doc, &self.marks, w, h, &path, self.print_cut_lines) {
-            Ok(()) => format!("Saved the print sheet to {}", path.display()),
-            Err(e) => format!("Couldn't save the print sheet: {e}"),
-        };
+        match print_sheet::write_pdf_opts(&self.doc, &self.marks, w, h, &path, self.print_cut_lines) {
+            Ok(()) => self.note = format!("Saved the print sheet to {}", path.display()),
+            Err(e) => self.report_sheet_problem(format!("Couldn't save the print sheet. {e}")),
+        }
     }
 
     fn open_svg(&mut self, path: PathBuf) {
@@ -583,16 +590,24 @@ impl Studio {
         }
     }
 
-    /// Both entry points ask first, before choosing a file or changing the drawing.
-    fn trace_prompt(&mut self, ctx: &egui::Context) {
-        if self.trace_request.is_none() {
+    fn prompt_pending(&self) -> bool {
+        self.trace_request.is_some() || self.sheet_problem.is_some()
+    }
+
+    /// Keep the trace and print prompts separate even if a background print
+    /// job reports a problem while the user is choosing a trace mode.
+    fn show_prompt(&mut self, ctx: &egui::Context) {
+        if !self.prompt_pending() {
             return;
         }
         let answer = WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
             if let Some(result) = host.take::<StandardPrompt>() {
                 return Some(result);
             }
-            if !host.is_open::<StandardPrompt>() {
+            if host.is_open::<StandardPrompt>() {
+                return None;
+            }
+            if self.trace_request.is_some() {
                 host.open(
                     StandardPrompt::custom("What should the trace follow?")
                         .title("Trace image")
@@ -602,10 +617,20 @@ impl Studio {
                         .button(PromptChoice::Proceed, "Image lines")
                         .alternate_role(DialogRole::Alternative),
                 );
+            } else if let Some(reason) = &self.sheet_problem {
+                host.open(
+                    StandardPrompt::custom(reason.clone())
+                        .title("Check the print sheet")
+                        .button(PromptChoice::Proceed, "OK"),
+                );
             }
             None
         });
         if let Some(result) = answer {
+            if self.trace_request.is_none() {
+                self.sheet_problem = None;
+                return;
+            }
             let mode = match result {
                 DialogResult::Ok(answer) => match answer.choice {
                     PromptChoice::Proceed => Some(TraceMode::Lines),
@@ -1090,7 +1115,7 @@ impl ShellApp for Studio {
     /// Dispatch shortcuts, menu items and toolbar commands once, after Craft routes field edits.
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
-            if self.trace_request.is_some() { break; }
+            if self.prompt_pending() { break; }
             if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
                 eprintln!("fired {:?}", fired.command);
             }
@@ -1126,10 +1151,11 @@ impl ShellApp for Studio {
         self.events();
         if self.print_job.as_ref().is_some_and(|job| job.is_finished()) {
             let job = self.print_job.take().unwrap();
-            self.note = match job.join() {
-                Ok(Ok(msg) | Err(msg)) => msg,
-                Err(_) => "The print dialog stopped unexpectedly.".into(),
-            };
+            match job.join() {
+                Ok(Ok(msg)) => self.note = msg,
+                Ok(Err(msg)) => self.report_sheet_problem(msg),
+                Err(_) => self.report_sheet_problem("The print dialog stopped unexpectedly.".into()),
+            }
         }
         let ctx = ui.ctx().clone();
         if !self.open_args.is_empty() {
@@ -1157,7 +1183,7 @@ impl ShellApp for Studio {
                 }
             });
         }
-        self.trace_prompt(&ctx);
+        self.show_prompt(&ctx);
         if let Some(ask) = self.ask.take() {
             let dialog = match ask {
                 Ask::OpenSvg => FileDialog::open().title("Open SVG").filter("SVG", &["svg"]),
@@ -1175,7 +1201,7 @@ impl ShellApp for Studio {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
-            if self.trace_request.is_some() { break; }
+            if self.prompt_pending() { break; }
             if self.preview {
                 self.note = "Switch to Design to place artwork.".into();
                 break;
@@ -1386,6 +1412,7 @@ mod tests {
         s.run(chrome::Action::Print);
         assert!(s.print_job.is_none());
         assert!(s.note.contains("on the page"));
+        assert_eq!(s.sheet_problem.as_ref(), Some(&s.note));
     }
 
     #[test]
@@ -1396,6 +1423,7 @@ mod tests {
         s.run(chrome::Action::SaveSheet);
         assert!(s.ask.is_none());
         assert!(s.note.contains(&s.doc.shapes[0].name()));
+        assert_eq!(s.sheet_problem.as_ref(), Some(&s.note));
         #[cfg(not(target_os = "macos"))]
         {
             s.doc.shapes.clear();

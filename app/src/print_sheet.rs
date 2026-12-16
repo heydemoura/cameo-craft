@@ -1,8 +1,8 @@
 //! PDF print sheets in document order. Only artwork, optional cut lines and
 //! the four black registration strokes print. The hatch and border are UI guides.
 
-use crate::doc::{Doc, Kind};
-use crate::regmarks::RegMarks;
+use crate::doc::{Doc, Kind, Pt, Shape};
+use crate::regmarks::{Guides, RegMarks};
 
 /// Points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
@@ -24,6 +24,21 @@ pub struct SheetImage {
     pub alpha: Vec<u8>,
 }
 
+/// Three corners in raster order, including the image's rotation and flips.
+/// Printing and registration checks must use the same pixel-to-page map.
+fn image_corners(s: &Shape) -> [Pt; 3] {
+    let mut corners = s.corners();
+    if s.flip_x {
+        corners.swap(0, 1);
+        corners.swap(2, 3);
+    }
+    if s.flip_y {
+        corners.swap(0, 3);
+        corners.swap(1, 2);
+    }
+    [corners[0], corners[1], corners[3]]
+}
+
 /// Embed placed pictures in document order with their page transforms.
 pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
     let mut out = vec![];
@@ -41,19 +56,7 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
         } else {
             vec![]
         };
-        // the frame's turned corners on the mat, flips applied by mirroring
-        // the corners' order: flip_x swaps left/right, flip_y swaps top/bottom
-        let corners = s.corners(); // TL, TR, BR, BL in mat mm (turn applied)
-        let [mut tl, mut tr, mut br, mut bl] = corners;
-        if s.flip_x {
-            std::mem::swap(&mut tl, &mut tr);
-            std::mem::swap(&mut bl, &mut br);
-        }
-        if s.flip_y {
-            std::mem::swap(&mut tl, &mut bl);
-            std::mem::swap(&mut tr, &mut br);
-        }
-        let _ = br;
+        let [tl, tr, bl] = image_corners(s);
         out.push(SheetImage {
             rgb,
             width: raster.width,
@@ -238,6 +241,45 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
     write_pdf_opts(doc, marks, w_mm, h_mm, path, false)
 }
 
+/// A full-page PNG or PDF can have blank margins over the registration
+/// guides. Check the footprint of each run of ink, including the full area
+/// of the first and last pixels. Gaps can cross a corner after rotation.
+fn fits_guides(shape: &Shape, guides: Guides) -> bool {
+    if shape.world().iter().all(|c| guides.allows(c)) {
+        return true;
+    }
+    let Kind::Picture(p) = &shape.kind else { return false };
+    let image = &p.picture.0;
+    if image.width == 0 || image.height == 0 {
+        return false;
+    }
+    let [a, b, c] = image_corners(shape);
+    let point = |x: usize, y: usize| {
+        let u = x as f64 / image.width as f64;
+        let v = y as f64 / image.height as f64;
+        (a.0 + u * (b.0 - a.0) + v * (c.0 - a.0), a.1 + u * (b.1 - a.1) + v * (c.1 - a.1))
+    };
+    let blank = |px: &[u8; 4]| px[3] == 0 || px[..3] == [255; 3];
+    for (y, row) in image.rgba.as_chunks::<4>().0.chunks_exact(image.width as usize).enumerate() {
+        let mut x = 0;
+        while x < row.len() {
+            if blank(&row[x]) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < row.len() && !blank(&row[x]) {
+                x += 1;
+            }
+            let tl = point(start, y);
+            if !guides.allows(&[tl, point(x, y), point(x, y + 1), point(start, y + 1), tl]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Share the page's border and corner exclusions with both output paths.
 pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_lines: bool) -> Result<(), String> {
     let guides = marks.guides((w, h));
@@ -248,7 +290,7 @@ pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_line
     for s in &doc.shapes {
         let cuts = if s.padded() && (guides.is_some() || print_cut_lines) { s.cut_paths()? } else { vec![] };
         if let Some(guides) = &guides
-            && s.world().iter().chain(&cuts).any(|c| !guides.allows(c))
+            && (!fits_guides(s, *guides) || cuts.iter().any(|c| !guides.allows(c)))
         {
             names.push(s.name());
         }
@@ -402,6 +444,66 @@ mod tests {
         marks.enabled = false;
         d.shapes[0].x = 0.0;
         assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_ok());
+    }
+
+    fn picture_doc(image: craft::trace::Raster) -> Doc {
+        let pic = crate::picture::PictureSpec::new("stickers.png".into(), image);
+        let frame = pic.outline();
+        let mut d = Doc::default();
+        let id = d.next_id();
+        d.shapes.push(Shape::new(id, Kind::Picture(pic), frame).unwrap());
+        d
+    }
+
+    #[test]
+    fn a4_sheet_with_blank_margins_can_print_at_full_size_with_marks() {
+        let marks = RegMarks { enabled: true, length_mm: 14.5, inset_mm: 10., ..RegMarks::default() };
+        for paper in [[0, 0, 0, 0], [255; 4]] {
+            let image = craft::trace::Raster::from_fn(420, 594, |x, y| {
+                if (64..356).contains(&x) && (75..519).contains(&y) { [30, 45, 60, 255] } else { paper }
+            });
+            let mut d = picture_doc(image);
+            d.shapes[0].w = 210.;
+            d.shapes[0].h = 297.;
+            check_artwork(&d, &marks, 210., 297., false).unwrap();
+            let images = images_of(&d).unwrap();
+            assert_eq!((images[0].tl, images[0].tr, images[0].bl), ((0., 0.), (210., 0.), (0., 297.)));
+            d.shapes[0].x -= 23.;
+            assert!(check_artwork(&d, &marks, 210., 297., false).unwrap_err().contains("stickers.png"));
+        }
+    }
+
+    #[test]
+    fn a_partially_transparent_pixel_crossing_a_corner_still_blocks_printing() {
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let image = craft::trace::Raster::from_fn(100, 100, |x, y| {
+            if x == 35 && y == 35 { [0, 0, 0, 1] } else { [0; 4] }
+        });
+        let mut d = picture_doc(image);
+        // The centre clears the corner, but a sliver of the pixel still enters it.
+        d.shapes[0].x = 0.75;
+        assert!(check_artwork(&d, &marks, 210., 297., false).is_err());
+        d.shapes[0].x = 1.;
+        assert!(check_artwork(&d, &marks, 210., 297., false).is_ok());
+    }
+
+    #[test]
+    fn the_ink_check_uses_the_same_flips_and_rotation_as_the_printed_image() {
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let image = craft::trace::Raster::from_fn(100, 100, |x, y| {
+            if x < 5 && y < 5 { [0, 0, 0, 255] } else { [255; 4] }
+        });
+        let mut d = picture_doc(image);
+        let fits = |doc: &Doc| check_artwork(doc, &marks, 210., 297., false).is_ok();
+        assert!(!fits(&d));
+        d.shapes[0].flip_x = true;
+        assert!(!fits(&d));
+        d.shapes[0].flip_y = true;
+        assert!(fits(&d));
+        d.shapes[0].rot = 90.;
+        assert!(!fits(&d));
+        d.shapes[0].rot = 45.;
+        assert!(fits(&d));
     }
 
     #[test]
