@@ -211,4 +211,18 @@ mod tests {
         assert!(bytes.starts_with(b"%PDF-1.4"));
         let _ = std::fs::remove_file(&path);
     }
+
+    /// Generates /tmp/cameo-sample.pdf with marks + a square for eyeballing
+    /// in Preview. Run with: cargo test -p cameo-craft print_sheet::tests::sample -- --nocapture --ignored
+    #[test]
+    #[ignore]
+    fn sample() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        d.shapes.push(Shape::drawn(a, Kind::Rect, 40.0, 40.0, 80.0, 80.0));
+        let m = RegMarks { enabled: true, ..RegMarks::default() };
+        let path = std::env::temp_dir().join("cameo-sample.pdf");
+        write_pdf(&d, &m, 210.0, 297.0, &path).unwrap();
+        println!("wrote {}", path.display());
+    }
 }
