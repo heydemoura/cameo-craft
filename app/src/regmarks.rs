@@ -54,49 +54,29 @@ impl RegMarks {
 /// Returns (square_contour, crosshair_contours).
 pub fn mark_geometry(r: &RegMarks, cx: f64, cy: f64) -> (Contour, Vec<Contour>) {
     let half = r.length_mm / 2.0;
-    let t = r.thickness_mm / 2.0;
+    let t = r.thickness_mm;
+    // Solid filled square (Studio's Type 1: a black block with a hairline
+    // white cross through it, the cross extending past the square).
     let square = vec![
         (cx - half, cy - half), (cx + half, cy - half),
         (cx + half, cy + half), (cx - half, cy + half), (cx - half, cy - half),
     ];
-    let cross = match r.style {
-        // Type 1: a crosshair through the square, arms reaching past it
-        RegStyle::Type1 => {
-            // arms reach past the square but stay inside the sheet's inset
-            let arm = half * 1.6;
-            vec![
-                vec![
-                    (cx - arm, cy - t), (cx + arm, cy - t), (cx + arm, cy + t), (cx - arm, cy + t), (cx - arm, cy - t),
-                ],
-                vec![
-                    (cx - t, cy - arm), (cx + t, cy - arm), (cx + t, cy + arm), (cx - t, cy + arm), (cx - t, cy - arm),
-                ],
-            ]
-        }
-        // Type 2: the square's own outline, thick, with a diagonal cross inside
-        RegStyle::Type2 => {
-            let d = half * 0.85;
-            vec![
-                // the thick square outline (outer + inner rings)
-                vec![
-                    (cx - half, cy - half), (cx + half, cy - half), (cx + half, cy + half),
-                    (cx - half, cy + half), (cx - half, cy - half),
-                ],
-                vec![
-                    (cx - half + t * 2.0, cy - half + t * 2.0), (cx + half - t * 2.0, cy - half + t * 2.0),
-                    (cx + half - t * 2.0, cy + half - t * 2.0), (cx - half + t * 2.0, cy + half - t * 2.0),
-                    (cx - half + t * 2.0, cy - half + t * 2.0),
-                ],
-                // diagonal cross
-                vec![(cx - d, cy - d), (cx + d, cy + d)],
-                vec![(cx - d, cy + d), (cx + d, cy - d)],
-            ]
-        }
-    };
+    let arm = half * 1.6;
+    // the white cross: one horizontal and one vertical hairline
+    let cross = vec![
+        vec![
+            (cx - arm, cy - t / 2.0), (cx + arm, cy - t / 2.0),
+            (cx + arm, cy + t / 2.0), (cx - arm, cy + t / 2.0), (cx - arm, cy - t / 2.0),
+        ],
+        vec![
+            (cx - t / 2.0, cy - arm), (cx + t / 2.0, cy - arm),
+            (cx + t / 2.0, cy + arm), (cx - t / 2.0, cy + arm), (cx - t / 2.0, cy - arm),
+        ],
+    ];
     (square, cross)
 }
 
-/// All four marks for a sheet: one filled square + crosshair per corner.
+/// All four marks for a sheet: one square + white cross per corner.
 pub fn all_marks(r: &RegMarks, w: f64, h: f64) -> Vec<(Contour, Vec<Contour>)> {
     r.centres(w, h).iter().map(|&(cx, cy)| mark_geometry(r, cx, cy)).collect()
 }
@@ -139,24 +119,16 @@ mod tests {
     }
 
     #[test]
-    fn type2_has_a_thick_square_and_diagonals() {
-        let r = RegMarks { style: RegStyle::Type2, ..RegMarks::default() };
-        let (square, parts) = mark_geometry(&r, 10.0, 10.0);
-        assert_eq!(square.len(), 5);
-        // outline ring + inner ring + two diagonals
-        assert_eq!(parts.len(), 4);
-        // the diagonals are inside the square
-        let d = (parts[2][1].0 - parts[2][0].0).abs();
-        assert!(d < r.length_mm, "diagonal {d} inside the square");
-    }
-
-    #[test]
-    fn type1_and_type2_differ() {
-        let r1 = RegMarks { style: RegStyle::Type1, ..RegMarks::default() };
-        let r2 = RegMarks { style: RegStyle::Type2, ..RegMarks::default() };
-        let (_, c1) = mark_geometry(&r1, 10.0, 10.0);
-        let (_, c2) = mark_geometry(&r2, 10.0, 10.0);
-        assert_ne!(c1.len(), c2.len(), "type 1: 2 arms; type 2: ring+diagonals");
+    fn mark_is_a_solid_square_with_a_wide_cross() {
+        let r = RegMarks::default();
+        let (square, cross) = mark_geometry(&r, 10.0, 10.0);
+        assert_eq!(square.len(), 5, "closed square");
+        assert_eq!(cross.len(), 2, "two hairline rects");
+        // the cross arms extend past the square
+        let arm_w = cross[0][1].0 - cross[0][0].0;
+        assert!(arm_w > r.length_mm, "arm {arm_w} past the square");
+        // the hairline is thin relative to the square
+        assert!(cross[0][3].1 - cross[0][2].1 < r.length_mm / 2.0);
     }
 
     #[test]
