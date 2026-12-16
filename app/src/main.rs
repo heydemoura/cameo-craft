@@ -318,9 +318,12 @@ impl Studio {
             Some(s) => return Some(format!("The machine isn't ready ({s:?}).")),
             None => return Some("Reading the machine's status…".into()),
         }
+        if job == Job::Design && self.doc.shapes.iter().any(|x| x.output == doc::Output::Sketch) {
+            return Some("Sketching with a pen isn't supported yet. Set sketch shapes to Cut or Skip.".into());
+        }
         let cs = self.job_contours(job);
         if cs.is_empty() {
-            return Some("Nothing to cut: every shape is set to not cut.".into());
+            return Some("Nothing to cut: every shape is set to Skip.".into());
         }
         let (w, h) = self.mat_area();
         let margin = if self.overlap { 1.0 } else { 0.0 };
@@ -654,7 +657,7 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         let what = if job == Job::Test {
             "a test cut (10 mm square)".to_string()
         } else {
-            format!("{} shapes", s.doc.shapes.iter().filter(|x| x.cut).count())
+            format!("{} shapes", s.doc.shapes.iter().filter(|x| x.output == doc::Output::Cut).count())
         };
         Notice::new(Tone::Info, format!("Cut {what}? Check that the mat with your material is loaded.")).show(ui);
         Row::new().wrap(true).show(ui, |ui, _| {

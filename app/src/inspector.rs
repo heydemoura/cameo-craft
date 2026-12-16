@@ -27,7 +27,7 @@ use craft::ui::text::{NumberField, StepArrows};
 use super::chrome::Action;
 use super::{Studio, icon};
 use crate::arrange::Align;
-use crate::doc::{Doc, Kind, Pt, Shape};
+use crate::doc::{Doc, Kind, Output, Pt, Shape};
 use crate::replicate::Side;
 use crate::ops;
 
@@ -123,17 +123,17 @@ fn glyph(kind: &Kind) -> &'static str {
     }
 }
 
-/// The written output of some shapes: "Cut · 1", "Skip" or "Mixed".
+/// The output of some shapes as the tree writes it: one label, or "Mixed".
 fn output_label<'a>(shapes: impl Iterator<Item = &'a Shape>) -> &'static str {
-    let (mut cut, mut skip) = (false, false);
+    let mut seen: Option<Output> = None;
     for s in shapes {
-        if s.cut { cut = true } else { skip = true }
+        match seen {
+            None => seen = Some(s.output),
+            Some(o) if o != s.output => return "Mixed",
+            _ => {}
+        }
     }
-    match (cut, skip) {
-        (true, true) => "Mixed",
-        (false, true) => "Skip",
-        _ => "Cut · 1",
-    }
+    seen.unwrap_or_default().label()
 }
 
 /// The rows of the Objects tree: units front first, members under open groups.
@@ -380,37 +380,35 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     }
 }
 
-/// What the machine does with the selection. Sketch (tool 2) arrives with the pen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Output {
-    Cut,
-    Skip,
-    Mixed,
-}
-
+/// What the machine does with the selection; a mixed selection shows "Mixed"
+/// until one is picked.
 fn output_select(ui: &mut Ui, s: &mut Studio) {
-    let (mut cut, mut skip) = (false, false);
-    for x in s.doc.selection() {
-        if x.cut { cut = true } else { skip = true }
-    }
-    let now = match (cut, skip) {
-        (true, true) => Output::Mixed,
-        (false, true) => Output::Skip,
-        _ => Output::Cut,
-    };
+    let outs: Vec<Output> = s.doc.selection().map(|x| x.output).collect();
+    let first = outs.first().copied();
+    let now = if outs.iter().all(|o| Some(*o) == first) { first } else { None };
     let mut pick = now;
-    let mut entries = vec![Entry::new(Output::Cut, "Cut · Tool 1"), Entry::new(Output::Skip, "Skip")];
-    if now == Output::Mixed {
-        entries.push(Entry::new(Output::Mixed, "Mixed"));
+    let mut entries = vec![
+        Entry::new(Some(Output::Cut), "Cut · Tool 1"),
+        Entry::new(Some(Output::Sketch), "Sketch · Tool 2"),
+        Entry::new(Some(Output::Skip), "Skip"),
+    ];
+    if now.is_none() {
+        entries.push(Entry::new(None, "Mixed"));
     }
     Field::new("Output").show(ui, |ui, _| {
         Select::new("Output", Bind::bound(&mut pick), &entries).sizing(Sizing::FillWidth).show(ui);
     });
-    if pick != now && pick != Output::Mixed {
+    if let Some(o) = pick
+        && pick != now
+    {
         s.doc.checkpoint();
         for x in s.doc.selection_mut() {
-            x.cut = pick == Output::Cut;
+            x.output = o;
         }
+        s.doc.touched();
+    }
+    if now == Some(Output::Sketch) {
+        Text::new("Sketching with a pen in holder 2 is coming; until then these shapes block sending.").shade(Shade::Muted).show(ui);
     }
 }
 

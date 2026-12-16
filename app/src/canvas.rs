@@ -1,7 +1,7 @@
 //! The mat is a Craft Canvas. Its view, rulers, grid and gestures share one
 //! transform from document millimetres to screen points.
 
-use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
+use crate::doc::{Contour, Doc, Kind, Output, Pt, Shape, rotate};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
@@ -228,7 +228,11 @@ impl View {
         let handles = tokens.size.handle;
         space.paint_overlay(ui, |draw, style| {
             for shape in &doc.shapes {
-                let ink = style.color(if shape.cut { colors.status.bad.fg } else { colors.text.muted });
+                let ink = style.color(match shape.output {
+                    Output::Cut => colors.status.bad.fg,
+                    Output::Sketch => colors.status.info.fg,
+                    Output::Skip => colors.text.muted,
+                });
                 for contour in shape.world() {
                     draw.stroke_path(contour.into_iter().map(to_s).collect(), StrokeWidth::Medium, ink);
                 }

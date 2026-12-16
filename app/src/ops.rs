@@ -1,7 +1,7 @@
 //! Shape operations on outlines: weld (union), subtract, intersect and
 //! offset, through craft-pathops (curve-aware booleans and offsets).
 
-use crate::doc::{Contour, Doc, Kind, Shape};
+use crate::doc::{Contour, Doc, Kind, Output, Shape};
 use craft::geom::{Anchor, FillRule, PathData, Point, SubPath};
 use craft::pathops::{self, BoolOp, Join};
 
@@ -98,7 +98,7 @@ pub fn combine(doc: &mut Doc, op: Combine) -> Result<(), String> {
     let Some(mut shape) = Shape::new(id, Kind::Path(name.into()), cs) else {
         return Err("The result is empty: the shapes don't overlap.".into());
     };
-    shape.cut = sel.iter().any(|s| s.cut);
+    shape.output = Output::merge(sel.iter().map(|s| s.output));
     doc.checkpoint();
     let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
     // the result takes the place of the topmost input
@@ -406,7 +406,7 @@ pub fn subtract_all(doc: &mut Doc) -> Result<(), String> {
     let Some(mut shape) = Shape::new(id, Kind::Path("Subtract All".into()), cs) else {
         return Err("The result is empty.".into());
     };
-    shape.cut = base.cut;
+    shape.output = base.output;
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
     doc.shapes.insert(at, shape);
@@ -438,7 +438,7 @@ pub fn crop(doc: &mut Doc) -> Result<(), String> {
     let Some(mut shape) = Shape::new(id, Kind::Path("Crop".into()), cs) else {
         return Err("The shapes don't overlap, so the crop is empty.".into());
     };
-    shape.cut = base.cut;
+    shape.output = base.output;
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
     doc.shapes.insert(at, shape);
@@ -507,7 +507,7 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
         let cs = from_path(p);
         let id = doc.next_id();
         if let Some(mut sh) = Shape::new(id, Kind::Path(format!("Divide {}", i + 1)), cs) {
-            sh.cut = sel[i.min(sel.len() - 1)].cut;
+            sh.output = sel[i.min(sel.len() - 1)].output;
             made.push(sh);
         }
     }
@@ -620,7 +620,7 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
             let id = doc.next_id();
             let name = format!("{} {}", s.name(), i + 1);
             if let Some(mut sh) = Shape::new(id, Kind::Path(name), vec![c.clone()]) {
-                sh.cut = s.cut;
+                sh.output = s.output;
                 made.push(sh);
             }
         }

@@ -85,10 +85,37 @@ pub struct Shape {
     pub rot: f64,
     pub flip_x: bool,
     pub flip_y: bool,
-    /// Whether the blade cuts this shape (off: shown, not sent).
-    pub cut: bool,
+    /// What the machine does with this shape.
+    pub output: Output,
     /// The groups it belongs to, outermost first (empty: not grouped).
     pub group: Vec<u64>,
+}
+
+/// What the machine does with a shape: cut it with the blade in holder 1,
+/// draw it with a pen in holder 2, or leave it (shown, never sent).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Output {
+    #[default]
+    Cut,
+    Sketch,
+    Skip,
+}
+
+impl Output {
+    pub fn label(self) -> &'static str {
+        match self {
+            Output::Cut => "Cut · 1",
+            Output::Sketch => "Sketch · 2",
+            Output::Skip => "Skip",
+        }
+    }
+
+    /// The output of a shape made from several: the first that reaches the
+    /// machine wins, cut before sketch.
+    pub fn merge(all: impl IntoIterator<Item = Output>) -> Output {
+        let all: Vec<Output> = all.into_iter().collect();
+        [Output::Cut, Output::Sketch].into_iter().find(|o| all.contains(o)).unwrap_or(Output::Skip)
+    }
 }
 
 pub fn bounds(cs: &[Contour]) -> Option<(Pt, Pt)> {
@@ -113,7 +140,7 @@ impl Shape {
             rot: 0.0,
             flip_x: false,
             flip_y: false,
-            cut: true,
+            output: Output::Cut,
             group: vec![],
         })
     }
@@ -435,13 +462,30 @@ impl Doc {
 
     /// The outlines the blade follows, top to bottom of the drawing order.
     pub fn cut_contours(&self) -> Vec<Contour> {
-        self.shapes.iter().filter(|s| s.cut).flat_map(|s| s.world()).collect()
+        self.shapes.iter().filter(|s| s.output == Output::Cut).flat_map(|s| s.world()).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_cut_shapes_reach_the_blade() {
+        let mut d = Doc::default();
+        for (x, o) in [(0.0, Output::Cut), (20.0, Output::Sketch), (40.0, Output::Skip)] {
+            let id = d.next_id();
+            let mut s = Shape::drawn(id, Kind::Rect, x, 0.0, 10.0, 10.0);
+            s.output = o;
+            d.shapes.push(s);
+        }
+        let cs = d.cut_contours();
+        assert_eq!(cs.len(), 1);
+        assert!(cs[0].iter().all(|p| p.0 <= 10.0));
+        assert_eq!(Output::merge([Output::Skip, Output::Sketch]), Output::Sketch);
+        assert_eq!(Output::merge([Output::Sketch, Output::Cut]), Output::Cut);
+        assert_eq!(Output::merge([Output::Skip]), Output::Skip);
+    }
 
     #[test]
     fn mirror_keeps_selection_in_place() {
