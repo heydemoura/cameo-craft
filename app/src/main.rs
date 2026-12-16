@@ -476,6 +476,8 @@ impl Studio {
         for e in link.drain() {
             match e {
                 Event::Connecting => {
+                    self.status = None;
+                    self.confirm = None;
                     self.conn = Conn::Connecting;
                     self.note = "Looking for the CAMEO…".into();
                 }
