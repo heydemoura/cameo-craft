@@ -860,7 +860,11 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
             1 => "Add 1 copy".to_string(),
             n => format!("Add {n} copies"),
         };
-        if Button::new(label).variant(Variant::PRIMARY).enabled(n > 0).show(ui).clicked() {
+        let add = Button::new(label).variant(Variant::PRIMARY).enabled(n > 0).show(ui);
+        if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() && ui.input(|i| i.events.iter().any(|e| matches!(e, craft::egui::Event::AccessKitActionRequest(_)))) {
+            eprintln!("add-copies node {:?} clicked={}", add.response.id.accesskit_id(), add.clicked());
+        }
+        if add.clicked() {
             let made = replicate(&mut s.doc, &s.rep, page);
             s.note = format!("Added {made} shapes");
             s.rep.armed = false;
