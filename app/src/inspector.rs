@@ -314,6 +314,12 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     };
     Text::new(title).role(TypeRole::Title).elide(Elide::Middle).show(ui);
 
+    // The trace choice should be reachable without scrolling past all transforms.
+    let mut edited = single.clone();
+    if let (Some(Shape { kind: Kind::Trace(spec), .. }), Some(shape)) = (&single, &mut edited) {
+        super::trace_fields(ui, s, spec, shape);
+    }
+
     let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
     FieldGroup::new("Position and size").labels(LabelScheme::Inspector).show(ui, |ui, _| {
         if let Some(e) = number(ui, "X", lo.0, "mm", 0.1, true) {
@@ -367,15 +373,11 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
 
     output_select(ui, s);
 
-    if let Some(sh) = single {
-        let mut edited = sh.clone();
+    if let (Some(sh), Some(mut edited)) = (single, edited) {
         if let Kind::Text(spec) = &sh.kind {
             FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 super::text_fields(ui, s, spec, &mut edited);
             });
-        }
-        if let Kind::Trace(spec) = &sh.kind {
-            super::trace_fields(ui, s, spec, &mut edited);
         }
         if edited != sh {
             s.doc.checkpoint();

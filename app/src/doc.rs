@@ -38,6 +38,7 @@ impl Kind {
             Kind::Polygon(n) => format!("Polygon ({n} sides)"),
             Kind::Star(n) => format!("Star ({n} points)"),
             Kind::Imported(f) | Kind::Path(f) => f.clone(),
+            Kind::Trace(t) if t.mode == crate::trace::TraceMode::Silhouettes => format!("Silhouette of {}", t.name),
             Kind::Trace(t) => format!("Trace of {}", t.name),
             Kind::Picture(p) => p.name.clone(),
             Kind::Text(t) => {

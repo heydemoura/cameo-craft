@@ -27,7 +27,17 @@ paper and actual size to preserve dimensions.
 ## Check the cut
 
 Select a placed picture and choose **Trace for cutting** to add an aligned
-outline. Group the trace with the picture if you want to move them together.
+outline. For a standalone trace, use **File → Trace image**. Both offer two choices.
+
+- **Image lines** includes interior details, such as the centre of a flower.
+- **Silhouettes** follows the outside of each separate object and leaves holes
+  and interior details uncut. Use artwork with a transparent or plain background.
+  Touching objects can share an outline.
+
+To change the mode, select the trace in Objects and open **Properties → Transform**.
+In Silhouettes, lower **Minimum contrast** to include fainter colours or increase it
+to exclude background noise. Group the trace with the picture to move them together.
+
 Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
 **Show artwork** to inspect just the paths. Pictures and objects set to Skip
 stay out of the cut. **Design** returns to your page.
@@ -45,4 +55,4 @@ On Linux the Bluetooth layer needs `libdbus-1-dev`. `nas-build.sh` and
 `shot.sh` are dev helpers for building and screenshotting in a container.
 
 Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
-to the cutter on startup. Use **File → Trace image** for a standalone trace.
+to the cutter on startup.

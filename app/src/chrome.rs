@@ -1,6 +1,6 @@
 //! Window chrome and commands shared by the menus, tool buttons and command line.
 
-use super::{Ask, Conn, JobMat, Studio, Tool, icon, status_words};
+use super::{Ask, Conn, JobMat, Studio, Tool, TraceSource, icon, status_words};
 use craft::egui::{self, Ui};
 use craft::theme::{Mode, ModeChoice, Size, ThemeId, Variant};
 use craft::ui::bars::{Bar, BarKind};
@@ -91,8 +91,14 @@ impl Studio {
         }
         match action {
             Action::Open => self.ask = Some(Ask::OpenSvg),
-            Action::TraceSelected => self.trace_selected(),
-            Action::Trace => self.ask = Some(Ask::TraceImage),
+            Action::TraceSelected => {
+                self.trace_request = self.selected_picture().map(|p| TraceSource::Placed(p.id));
+                return;
+            }
+            Action::Trace => {
+                self.trace_request = Some(TraceSource::File);
+                return;
+            }
             Action::Place => self.ask = Some(Ask::PlacePicture),
             Action::Setup => {
                 self.set_preview(false);

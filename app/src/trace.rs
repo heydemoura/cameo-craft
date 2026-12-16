@@ -1,9 +1,8 @@
-//! Image → cut lines: a picture traced to outlines with craft-trace, in
-//! black and white (the dark parts are what gets cut around).
+//! Trace image details or the outer silhouettes of separate objects with craft-trace.
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use craft::trace::{self as ct, Mode, Raster, TraceParams};
 
 use crate::doc::Contour;
@@ -22,11 +21,21 @@ impl PartialEq for Picture {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TraceMode {
+    Lines,
+    Silhouettes,
+}
+
 /// What a traced shape was made from and how.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceSpec {
     pub name: String,
     pub picture: Picture,
+    pub mode: TraceMode,
+    /// Per-pixel distance from the background, shared across edits and undo.
+    contrast: Arc<[u8]>,
+    pub min_contrast: u8,
     /// Pixels darker than this (0–255) are cut around.
     pub threshold: u8,
     /// Specks smaller than this many pixels are dropped.
@@ -38,66 +47,148 @@ pub struct TraceSpec {
 }
 
 impl TraceSpec {
-    pub fn new(name: String, picture: Raster) -> TraceSpec {
-        TraceSpec { name, picture: Picture(Arc::new(picture)), threshold: 128, noise: 25, smooth: 50.0, invert: false }
-    }
-}
-
-/// Decodes a PNG, JPEG, GIF, WebP… and scales it down to [`MAX_SIDE`].
-pub fn load(bytes: &[u8]) -> Result<Raster> {
-    let r = Raster::decode_to_fit(bytes).map_err(|e| anyhow!("{e}"))?;
-    Ok(shrink(&r))
-}
-
-/// Box-filtered downscale so the longest side is at most [`MAX_SIDE`];
-/// transparent pixels count as white (paper).
-pub fn shrink(r: &Raster) -> Raster {
-    let side = r.width.max(r.height);
-    let k = side.div_ceil(MAX_SIDE).max(1);
-    let flat = |x: u32, y: u32| -> [f64; 3] {
-        let p = r.pixel(x, y);
-        let a = p[3] as f64 / 255.0;
-        [0, 1, 2].map(|i| p[i] as f64 * a + 255.0 * (1.0 - a))
-    };
-    if k == 1 {
-        return Raster::from_fn(r.width, r.height, |x, y| {
-            let c = flat(x, y);
-            [c[0] as u8, c[1] as u8, c[2] as u8, 255]
-        });
-    }
-    let (w, h) = (r.width.div_ceil(k), r.height.div_ceil(k));
-    Raster::from_fn(w, h, |x, y| {
-        let (mut sum, mut n) = ([0.0f64; 3], 0.0f64);
-        for yy in y * k..((y + 1) * k).min(r.height) {
-            for xx in x * k..((x + 1) * k).min(r.width) {
-                let c = flat(xx, yy);
-                for i in 0..3 {
-                    sum[i] += c[i];
-                }
-                n += 1.0;
-            }
+    pub fn new(name: String, raw: &Raster, mode: TraceMode) -> Self {
+        let (flat, alpha) = shrink(raw);
+        let (contrast, min_contrast) = separation(&flat, alpha);
+        Self {
+            name,
+            picture: Picture(Arc::new(flat)),
+            mode,
+            contrast: contrast.into(),
+            min_contrast,
+            threshold: 128,
+            noise: 25,
+            smooth: 50.0,
+            invert: false,
         }
-        let c = sum.map(|v| (v / n.max(1.0)).round() as u8);
-        [c[0], c[1], c[2], 255]
-    })
+    }
+
+    pub fn load(name: String, bytes: &[u8], mode: TraceMode) -> Result<Self> {
+        let raw = Raster::decode_to_fit(bytes).map_err(|e| anyhow!("{e}"))?;
+        Ok(Self::new(name, &raw, mode))
+    }
 }
 
-/// The outlines of the dark parts, in pixels (y down).
+/// Estimate the background from the picture's perimeter. Use opacity for a
+/// transparent background, including white artwork that disappears on paper.
+/// On a solid background, any differing channel counts, even for pale colours.
+fn separation(flat: &Raster, mut alpha: Vec<u8>) -> (Vec<u8>, u8) {
+    let (w, h) = (flat.width as usize, flat.height as usize);
+    let rim = (0..w).flat_map(|x| [x, (h - 1) * w + x]).chain((1..h.saturating_sub(1)).flat_map(|y| [y * w, y * w + w - 1]));
+    let mut border: Vec<_> = rim
+        .map(|i| {
+            let rgb = &flat.rgba[i * 4..];
+            [rgb[0], rgb[1], rgb[2], alpha[i]]
+        })
+        .collect();
+    let mid = border.len() / 2;
+    let mut median = |channel: usize| border.select_nth_unstable_by_key(mid, |p| p[channel]).1[channel];
+    let base = median(3);
+    if base < 128 {
+        for a in &mut alpha {
+            *a = a.saturating_sub(base);
+        }
+        let peak = alpha.iter().copied().max().unwrap_or(0);
+        // A faint sticker can itself be translucent.
+        if peak > 0 {
+            return (alpha, (peak / 2).clamp(1, 96));
+        }
+    }
+    let bg = [0, 1, 2].map(median);
+    let contrast = flat.rgba.chunks_exact(4).map(|p| p[0].abs_diff(bg[0]).max(p[1].abs_diff(bg[1])).max(p[2].abs_diff(bg[2]))).collect();
+    (contrast, 24)
+}
+
+/// Only background connected to a paper edge is outside. Fill holes and
+/// nested islands, preserving open notches and the gaps between objects.
+fn silhouettes(spec: &TraceSpec) -> Raster {
+    let src = &spec.picture.0;
+    let (w, h) = (src.width as usize, src.height as usize);
+    let mut exterior = vec![false; w * h];
+    let mut stack = Vec::new();
+    let visit = |i: usize, exterior: &mut [bool], stack: &mut Vec<usize>| {
+        if !exterior[i] && spec.contrast[i] < spec.min_contrast {
+            exterior[i] = true;
+            stack.push(i);
+        }
+    };
+    for x in 0..w {
+        visit(x, &mut exterior, &mut stack);
+        visit((h - 1) * w + x, &mut exterior, &mut stack);
+    }
+    for y in 0..h {
+        visit(y * w, &mut exterior, &mut stack);
+        visit(y * w + w - 1, &mut exterior, &mut stack);
+    }
+    while let Some(i) = stack.pop() {
+        if i % w > 0 {
+            visit(i - 1, &mut exterior, &mut stack);
+        }
+        if i % w + 1 < w {
+            visit(i + 1, &mut exterior, &mut stack);
+        }
+        if i >= w {
+            visit(i - w, &mut exterior, &mut stack);
+        }
+        if i + w < exterior.len() {
+            visit(i + w, &mut exterior, &mut stack);
+        }
+    }
+    Raster::from_fn(src.width, src.height, |x, y| if exterior[y as usize * w + x as usize] { [255; 4] } else { [0, 0, 0, 255] })
+}
+
+/// Average the same source blocks for both modes. Lines keep their original
+/// white-paper composite, while silhouettes can also use the original alpha.
+fn shrink(r: &Raster) -> (Raster, Vec<u8>) {
+    let k = r.width.max(r.height).div_ceil(MAX_SIDE).max(1);
+    let (width, height) = (r.width.div_ceil(k), r.height.div_ceil(k));
+    let len = (width * height) as usize;
+    let mut rgba = Vec::with_capacity(len * 4);
+    let mut alpha = Vec::with_capacity(len);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0.0; 3];
+            let mut coverage = 0.0;
+            let mut n = 0.0;
+            for yy in y * k..((y + 1) * k).min(r.height) {
+                for xx in x * k..((x + 1) * k).min(r.width) {
+                    let p = r.pixel(xx, yy);
+                    let a = p[3] as f64 / 255.0;
+                    for i in 0..3 {
+                        sum[i] += p[i] as f64 * a + 255.0 * (1.0 - a);
+                    }
+                    coverage += p[3] as f64;
+                    n += 1.0;
+                }
+            }
+            rgba.extend(sum.map(|c| (c / n) as u8));
+            rgba.push(255);
+            alpha.push((coverage / n) as u8);
+        }
+    }
+    (Raster { width, height, rgba }, alpha)
+}
+
+/// Image details or exterior boundaries, in source pixels (y down).
 pub fn outline(spec: &TraceSpec) -> Result<Vec<Contour>> {
     let src = &spec.picture.0;
-    let inverted;
-    let img: &Raster = if spec.invert {
-        inverted = Raster::from_fn(src.width, src.height, |x, y| {
+    let processed;
+    let outer = spec.mode == TraceMode::Silhouettes;
+    let img = if outer {
+        processed = silhouettes(spec);
+        &processed
+    } else if spec.invert {
+        processed = Raster::from_fn(src.width, src.height, |x, y| {
             let p = src.pixel(x, y);
             [255 - p[0], 255 - p[1], 255 - p[2], p[3]]
         });
-        &inverted
+        &processed
     } else {
         src
     };
     let params = TraceParams {
         mode: Mode::BlackAndWhite,
-        threshold: spec.threshold,
+        threshold: if outer { 128 } else { spec.threshold },
         noise: spec.noise,
         paths: 100.0 - spec.smooth.clamp(0.0, 100.0),
         ignore_white: true,
@@ -108,10 +199,20 @@ pub fn outline(spec: &TraceSpec) -> Result<Vec<Contour>> {
     let result = ct::trace(img, &params);
     let mut out = vec![];
     for p in result.paths.iter().filter(|p| luma(p.color) < 128.0) {
-        out.extend(crate::ops::flatten_path(&p.path, 0.25));
+        let contours = crate::ops::flatten_path(&p.path, 0.25);
+        if outer {
+            // Each fitted component starts with its perimeter, followed by holes.
+            out.extend(contours.into_iter().next());
+        } else {
+            out.extend(contours);
+        }
     }
     if out.is_empty() {
-        return Err(anyhow!("nothing dark enough to trace: try a higher threshold"));
+        return Err(if outer {
+            anyhow!("No silhouettes found. Try an image with a clear background or choose Image lines.")
+        } else {
+            anyhow!("No image lines found. Try Silhouettes or a darker image.")
+        });
     }
     Ok(out)
 }
@@ -132,7 +233,7 @@ mod tests {
             let hole = (40..60).contains(&x) && (40..60).contains(&y);
             if sq && !hole { [0, 0, 0, 255] } else { [255, 255, 255, 255] }
         });
-        let spec = TraceSpec::new("t".into(), img);
+        let spec = TraceSpec::new("t".into(), &img, TraceMode::Lines);
         let cs = outline(&spec).expect("trace");
         assert_eq!(cs.len(), 2, "outer edge and the hole: {}", cs.len());
         let b = crate::doc::bounds(&cs).unwrap();
@@ -143,10 +244,100 @@ mod tests {
         assert!(outline(&inv).is_ok());
     }
 
+    fn silhouettes_of(image: &Raster) -> Vec<Contour> {
+        let spec = TraceSpec::new("objects".into(), image, TraceMode::Silhouettes);
+        let paths = outline(&spec).expect("find the objects");
+        assert!(paths.iter().all(|c| c.len() > 3 && c.first() == c.last()));
+        paths
+    }
+
+    #[test]
+    fn six_flowers_keep_their_centres_and_stay_separate() {
+        let image = Raster::from_fn(320, 220, |x, y| {
+            let dx = (x % 105) as f64 - 52.;
+            let dy = (y % 110) as f64 - 55.;
+            let radius = dx.hypot(dy);
+            if radius > 14. && radius < 35. + 7. * (6. * dy.atan2(dx)).cos() { [48, 72, 120, 255] } else { [255; 4] }
+        });
+        let mut spec = TraceSpec::new("flowers".into(), &image, TraceMode::Lines);
+        assert_eq!(outline(&spec).unwrap().len(), 12);
+        spec.mode = TraceMode::Silhouettes;
+        let paths = outline(&spec).unwrap();
+        assert_eq!(paths.len(), 6);
+        for c in paths {
+            let ((x, y), (r, b)) = crate::doc::bounds(&[c]).unwrap();
+            assert!((80.0..88.0).contains(&(r - x)) && (70.0..84.0).contains(&(b - y)));
+        }
+        spec.mode = TraceMode::Lines;
+        assert_eq!(outline(&spec).unwrap().len(), 12);
+    }
+
+    #[test]
+    fn silhouettes_ignore_nested_islands_but_keep_objects_in_open_notches() {
+        let image = Raster::from_fn(180, 100, |x, y| {
+            let u = (10..85).contains(&x) && (10..90).contains(&y) && (!(22..73).contains(&x) || y > 75);
+            let ring = (100..170).contains(&x) && (10..90).contains(&y) && !((112..158).contains(&x) && (22..78).contains(&y));
+            let dots = (40..60).contains(&y) && ((35..55).contains(&x) || (125..145).contains(&x));
+            if u || ring || dots { [10, 20, 30, 255] } else { [247; 4] }
+        });
+        let shapes = silhouettes_of(&image);
+        assert_eq!(shapes.len(), 3);
+        // The U and its separate inset dot both survive. The ring keeps only its outside.
+        let mut xs: Vec<_> = shapes.into_iter().map(|c| crate::doc::bounds(&[c]).unwrap().0.0.round() as i32).collect();
+        xs.sort();
+        assert_eq!(xs, [10, 35, 100]);
+    }
+
+    #[test]
+    fn silhouettes_use_alpha_for_white_art_and_ignore_invisible_rgb() {
+        let image = Raster::from_fn(1800, 540, |x, y| {
+            if (140..420).contains(&x) && (70..500).contains(&y) {
+                [255; 4]
+            } else if (820..1500).contains(&x) && (50..470).contains(&y) {
+                [250, 250, 100, 180]
+            } else {
+                [0, 0, 0, 0]
+            }
+        });
+        let spec = TraceSpec::load("white".into(), &image.encode_png(), TraceMode::Silhouettes).unwrap();
+        assert_eq!(spec.picture.0.width, 900);
+        let cs = outline(&spec).unwrap();
+        assert_eq!(cs.len(), 2);
+        let (a, b) = crate::doc::bounds(&cs).unwrap();
+        assert!((a.0 - 70.).abs() < 1. && (b.0 - 750.).abs() < 1.);
+    }
+
+    #[test]
+    fn silhouettes_find_light_colours_on_paper_and_on_dark_backgrounds() {
+        for background in [[255; 4], [20, 24, 45, 255]] {
+            let image = Raster::from_fn(200, 120, |x, y| {
+                if (10..60).contains(&x) && (20..80).contains(&y) {
+                    [255, 245, 140, 255]
+                } else if (95..196).contains(&x) && (40..90).contains(&y) {
+                    [245, 180, 230, 255]
+                } else if x == 75 && y == 95 {
+                    [155, 40, 112, 255]
+                } else {
+                    background
+                }
+            });
+            assert_eq!(silhouettes_of(&image).len(), 2);
+        }
+    }
+
+    #[test]
+    fn uniform_images_never_cut_a_page_frame() {
+        for pixel in [[255; 4], [0, 0, 0, 0], [15, 20, 10, 96], [10, 10, 10, 160], [5, 5, 10, 255]] {
+            let image = Raster::from_fn(65, 33, |_, _| pixel);
+            let spec = TraceSpec::new("blank".into(), &image, TraceMode::Silhouettes);
+            assert!(outline(&spec).is_err());
+        }
+    }
+
     #[test]
     fn big_pictures_shrink() {
         let img = Raster::from_fn(2000, 1000, |_, _| [255, 255, 255, 255]);
-        let s = shrink(&img);
+        let (s, _) = shrink(&img);
         assert!(s.width <= MAX_SIDE && s.height <= MAX_SIDE / 2 + 1, "{}x{}", s.width, s.height);
     }
 
@@ -157,10 +348,9 @@ mod tests {
     fn text_and_trace_go_through_the_same_checks() {
         use crate::doc::{Doc, Kind, Shape};
         use cameo5a::job::{self, Mat, Settings};
-        let img = Raster::from_fn(100, 100, |x, y| {
-            if (20..80).contains(&x) && (20..80).contains(&y) { [0, 0, 0, 255] } else { [255, 255, 255, 255] }
-        });
-        let spec = TraceSpec::new("t".into(), img);
+        let img =
+            Raster::from_fn(100, 100, |x, y| if (20..80).contains(&x) && (20..80).contains(&y) { [0, 0, 0, 255] } else { [255, 255, 255, 255] });
+        let spec = TraceSpec::new("t".into(), &img, TraceMode::Lines);
         let mut d = Doc::default();
         let id = d.next_id();
         let mut sh = Shape::new(id, Kind::Trace(spec.clone()), outline(&spec).unwrap()).unwrap();

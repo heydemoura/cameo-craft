@@ -30,7 +30,8 @@ use craft::egui::{self, Ui};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::choice::Switch;
+use craft::ui::choice::{Segmented, Switch};
+use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::contract::CommandSet as _;
 use craft::ui::contract::{Entry, LabelScheme};
 use craft::ui::contract::{Bind, BodyCx, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
@@ -45,13 +46,14 @@ use craft::ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft::ui::runtime::commands::EditCommands;
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
-use craft::ui::sections::Section;
+use craft::ui::sections::{DialogRole, Section};
 use craft::ui::shell::app::{AppSpec, ShellApp};
-use craft::ui::shell::{AppShell, Slot, SlotSize};
+use craft::ui::shell::{AppShell, Slot, SlotSize, WindowDialogs};
 use craft::ui::text::TextField;
 use doc::{Doc, Kind, Shape};
 use machine::{Cmd, Event, Link};
 use std::path::PathBuf;
+use trace::TraceMode;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
@@ -171,9 +173,15 @@ enum Conn {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
     OpenSvg,
-    TraceImage,
+    TraceImage(TraceMode),
     PlacePicture,
     SaveSheet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TraceSource {
+    File,
+    Placed(u64),
 }
 
 struct Studio {
@@ -190,6 +198,7 @@ struct Studio {
     last_used: Tracked<LastUsed<Tool>>,
     command: String,
     ask: Option<Ask>,
+    trace_request: Option<TraceSource>,
     specs: Tracked<Specs>,
     doc: Doc,
     view: View,
@@ -272,6 +281,7 @@ impl Studio {
             last_used: Tracked::new(LastUsed::default()),
             command: String::new(),
             ask: None,
+            trace_request: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
             doc: Doc::default(),
             view: View::default(),
@@ -570,6 +580,53 @@ impl Studio {
         }
     }
 
+    /// Both entry points ask first, before choosing a file or changing the drawing.
+    fn trace_prompt(&mut self, ctx: &egui::Context) {
+        if self.trace_request.is_none() {
+            return;
+        }
+        let answer = WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
+            if let Some(result) = host.take::<StandardPrompt>() {
+                return Some(result);
+            }
+            if !host.is_open::<StandardPrompt>() {
+                host.open(
+                    StandardPrompt::custom("What should the trace follow?")
+                        .title("Trace image")
+                        .paragraph("Image lines include interior details. Silhouettes trace only the outside of each separate object.")
+                        .button(PromptChoice::Cancel, "Cancel")
+                        .button(PromptChoice::Alternate, "Silhouettes")
+                        .button(PromptChoice::Proceed, "Image lines")
+                        .alternate_role(DialogRole::Alternative),
+                );
+            }
+            None
+        });
+        if let Some(result) = answer {
+            let mode = match result {
+                DialogResult::Ok(answer) => match answer.choice {
+                    PromptChoice::Proceed => Some(TraceMode::Lines),
+                    PromptChoice::Alternate => Some(TraceMode::Silhouettes),
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.finish_trace_request(mode);
+        }
+    }
+
+    fn finish_trace_request(&mut self, mode: Option<TraceMode>) {
+        let (Some(source), Some(mode)) = (self.trace_request.take(), mode) else { return };
+        match source {
+            TraceSource::File => self.ask = Some(Ask::TraceImage(mode)),
+            TraceSource::Placed(id) => {
+                if self.selected_picture().is_some_and(|p| p.id == id) {
+                    self.trace_selected(mode);
+                }
+            }
+        }
+    }
+
     fn selected_picture(&self) -> Option<&Shape> {
         let [id] = self.doc.selected.as_slice() else { return None };
         self.doc.shapes.iter().find(|s| s.id == *id && matches!(s.kind, Kind::Picture(_)))
@@ -577,10 +634,10 @@ impl Studio {
 
     /// Trace the placed art in document coordinates. The new outline is an
     /// independent cut object with no ink, leaving the print sheet unchanged.
-    fn trace_selected(&mut self) {
+    fn trace_selected(&mut self, mode: TraceMode) {
         let Some(mut shape) = self.selected_picture().cloned() else { return };
         let Kind::Picture(p) = &shape.kind else { return };
-        let spec = trace::TraceSpec::new(p.name.clone(), trace::shrink(&p.picture.0));
+        let spec = trace::TraceSpec::new(p.name.clone(), &p.picture.0, mode);
         let contours = match trace::outline(&spec) {
             Ok(cs) => cs,
             Err(e) => {
@@ -588,27 +645,28 @@ impl Studio {
                 return;
             }
         };
+        let n = contours.len();
         shape.retrace(spec, contours);
         shape.id = self.doc.next_id();
         shape.output = doc::Output::Cut;
         shape.line = None;
         shape.fill = None;
         self.doc.add(shape);
-        self.note = "Added a cut outline. Select both objects and group them to move them together.".into();
+        let paths = if n == 1 { "1 cut path".into() } else { format!("{n} cut paths") };
+        self.note = format!("Added {paths}. Group the trace and picture to move them together.");
     }
 
     /// Traces a picture into a new shape, 100 mm on its longest side.
-    fn trace_image(&mut self, path: PathBuf) {
+    fn trace_image(&mut self, path: PathBuf, mode: TraceMode) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let picture = match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| trace::load(&b)) {
+        let spec = match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| trace::TraceSpec::load(name.clone(), &b, mode)) {
             Ok(r) => r,
             Err(e) => {
                 self.note = format!("Couldn't open {name}: {e:#}");
                 return;
             }
         };
-        let (pw, ph) = (picture.width as f64, picture.height as f64);
-        let spec = trace::TraceSpec::new(name.clone(), picture);
+        let (pw, ph) = (spec.picture.0.width as f64, spec.picture.0.height as f64);
         match trace::outline(&spec) {
             Ok(cs) => {
                 let id = self.doc.next_id();
@@ -761,17 +819,38 @@ fn num(ui: &mut Ui, label: &str, value: f64) -> Option<f64> {
 /// The settings of a traced picture.
 fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &mut Shape) {
     let mut t = spec.clone();
-    let mut threshold = t.threshold as f64;
-    SliderField::new("Threshold", Bind::bound(&mut threshold), 1.0..=254.0).step(1.0).show(ui);
-    t.threshold = threshold.round() as u8;
+    let modes = [Entry::new(TraceMode::Lines, "Image lines"), Entry::new(TraceMode::Silhouettes, "Silhouettes")];
+    Segmented::new("Trace mode", Bind::bound(&mut t.mode), &modes).show(ui);
+    let (label, target) = match t.mode {
+        TraceMode::Lines => ("Threshold", &mut t.threshold),
+        TraceMode::Silhouettes => ("Minimum contrast", &mut t.min_contrast),
+    };
+    let mut threshold = *target as f64;
     let mut noise = t.noise as f64;
-    SliderField::new("Ignore specks (px)", Bind::bound(&mut noise), 0.0..=500.0).step(5.0).show(ui);
+    FieldGroup::new("Trace settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (name, value, range, step) in [
+            (label, &mut threshold, 1.0..=254.0, 1.0),
+            ("Ignore specks (px)", &mut noise, 0.0..=500.0, 5.0),
+            ("Smoothness", &mut t.smooth, 0.0..=100.0, 5.0),
+        ] {
+            Field::new(name).show(ui, |ui, _| {
+                SliderField::new(name, Bind::bound(value), range.clone())
+                    .layout(SliderFieldLayout::Inline)
+                    .field_sizing(Sizing::Content)
+                    .step(step)
+                    .show(ui);
+            });
+        }
+    });
+    *target = threshold.round() as u8;
     t.noise = noise.round() as u32;
-    SliderField::new("Smoothness", Bind::bound(&mut t.smooth), 0.0..=100.0).step(5.0).show(ui);
-    Switch::new(Bind::bound(&mut t.invert)).label("Cut around the light parts").show(ui);
+    if t.mode == TraceMode::Lines {
+        Switch::new(Bind::bound(&mut t.invert)).label("Cut around the light parts").show(ui);
+    }
     if t != *spec {
         match trace::outline(&t) {
             Ok(cs) => {
+                s.note = format!("{} cut {}", cs.len(), if cs.len() == 1 { "path" } else { "paths" });
                 edited.retrace(t, cs);
             }
             Err(e) => s.note = format!("{e:#}"),
@@ -987,6 +1066,7 @@ impl ShellApp for Studio {
     /// Dispatch shortcuts, menu items and toolbar commands once, after Craft routes field edits.
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
+            if self.trace_request.is_some() { break; }
             if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
                 eprintln!("fired {:?}", fired.command);
             }
@@ -1047,10 +1127,11 @@ impl ShellApp for Studio {
                 }
             });
         }
+        self.trace_prompt(&ctx);
         if let Some(ask) = self.ask.take() {
             let dialog = match ask {
                 Ask::OpenSvg => FileDialog::open().title("Open SVG").filter("SVG", &["svg"]),
-                Ask::TraceImage => FileDialog::open()
+                Ask::TraceImage(_) => FileDialog::open()
                     .title("Trace an image")
                     .filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
                 Ask::PlacePicture => FileDialog::open()
@@ -1064,6 +1145,7 @@ impl ShellApp for Studio {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
+            if self.trace_request.is_some() { break; }
             if self.preview {
                 self.note = "Switch to Design to place artwork.".into();
                 break;
@@ -1110,7 +1192,7 @@ impl ShellApp for Studio {
                         if let Some(p) = paths.into_iter().next() {
                             match ask {
                                 Ask::OpenSvg => self.open_svg(p),
-                                Ask::TraceImage => self.trace_image(p),
+                                Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),
                                 Ask::SaveSheet => self.save_sheet(p),
                             }
@@ -1170,6 +1252,24 @@ mod tests {
     }
 
     #[test]
+    fn trace_mode_is_requested_each_time_and_cancelling_does_not_edit() {
+        let mut s = with_rectangle();
+        let previous = (s.doc.selected.clone(), s.doc.undo_depth(), s.doc.revision);
+        s.run(chrome::Action::Trace);
+        assert!(s.ask.is_none());
+        assert_eq!(s.trace_request, Some(TraceSource::File));
+        s.finish_trace_request(None);
+        assert!(s.trace_request.is_none() && s.ask.is_none());
+        assert_eq!((s.doc.selected.clone(), s.doc.undo_depth(), s.doc.revision), previous);
+        for mode in [TraceMode::Lines, TraceMode::Silhouettes] {
+            s.run(chrome::Action::Trace);
+            assert_eq!(s.trace_request, Some(TraceSource::File));
+            s.finish_trace_request(Some(mode));
+            assert_eq!(s.ask.take(), Some(Ask::TraceImage(mode)));
+        }
+    }
+
+    #[test]
     fn tracing_placed_art_follows_its_margins_flips_and_rotation_without_adding_ink() {
         let mut s = Studio::new();
         let image = craft::trace::Raster::from_fn(100, 100, |x, y| {
@@ -1185,7 +1285,14 @@ mod tests {
         assert!(s.doc.cut_contours().is_empty());
         let sheet = |s: &Studio| print_sheet::sheet_pdf(&s.doc, &s.marks, 210., 297., false);
         let before = sheet(&s);
+        let undo_steps = s.doc.undo_depth();
         s.run(chrome::Action::TraceSelected);
+        s.finish_trace_request(None);
+        assert_eq!(s.doc.undo_depth(), undo_steps);
+        assert_eq!(s.doc.shapes.len(), 1);
+        s.run(chrome::Action::TraceSelected);
+        assert!(s.doc.cut_contours().is_empty());
+        s.finish_trace_request(Some(TraceMode::Silhouettes));
         assert_eq!(s.doc.cut_contours().len(), 1);
         let traced = &s.doc.shapes[1];
         assert!(!traced.has_artwork());
