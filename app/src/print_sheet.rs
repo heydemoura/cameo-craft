@@ -385,6 +385,34 @@ mod tests {
         println!("wrote {}", path.display());
     }
 
+    /// Sample matching the UI: marks on + cut lines on + a picture and a
+    /// cut shape — what the Save command writes with both switches on.
+    #[test]
+    #[ignore]
+    fn sample_full() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        d.shapes.push(Shape::drawn(a, Kind::Rect, 40.0, 40.0, 80.0, 80.0));
+        let mut rgba = vec![];
+        for y in 0..4 {
+            for x in 0..4 {
+                let on = (x + y) % 2 == 0;
+                rgba.extend_from_slice(if on { &[30, 30, 30, 255] } else { &[240, 240, 240, 255] });
+            }
+        }
+        let px = craft::trace::Raster::new(4, 4, rgba).unwrap();
+        let outline = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 70.0), (0.0, 70.0), (0.0, 0.0)]];
+        let mut sh = Shape::new(d.next_id(), Kind::Picture(crate::picture::PictureSpec::new("checker".into(), px)), outline).unwrap();
+        sh.x = 30.0;
+        sh.y = 30.0;
+        sh.output = Output::Skip;
+        d.shapes.push(sh);
+        let m = RegMarks { enabled: true, ..RegMarks::default() };
+        let path = std::env::temp_dir().join("cameo-full.pdf");
+        write_pdf_opts(&d, &m, 210.0, 297.0, &path, true).unwrap();
+        println!("wrote {}", path.display());
+    }
+
     /// Sample with a picture + marks: /tmp/cameo-picture.pdf
     #[test]
     #[ignore]
