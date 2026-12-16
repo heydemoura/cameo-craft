@@ -272,6 +272,55 @@ mod tests {
     }
 
     #[test]
+    fn stipple_fills_a_square_with_dots_inside_it() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        d.shapes.push(Shape::drawn(a, Kind::Rect, 0.0, 0.0, 30.0, 30.0));
+        d.selected = vec![a];
+        stipple(&mut d, 5.0, 1.0).unwrap();
+        // many dots made; the original stays
+        assert!(d.shapes.len() > 10, "got {} shapes", d.shapes.len());
+        assert!(d.shapes.iter().any(|s| s.id == a), "original kept");
+        assert_eq!(d.selected.len(), d.shapes.len() - 1, "dots selected");
+        // every dot sits inside the square's bounds
+        for s in d.shapes.iter().filter(|s| s.id != a) {
+            let (lo, hi) = s.world_bounds();
+            assert!(lo.0 >= -0.1 && hi.0 <= 30.1 && lo.1 >= -0.1 && hi.1 <= 30.1);
+        }
+    }
+
+    #[test]
+    fn stipple_skips_the_hole_of_a_ring() {
+        // a ring: outer square with a hole in the middle — dots must not
+        // appear in the hole
+        let mut d = Doc::default();
+        let a = d.next_id();
+        let ring = vec![
+            vec![(0.0, 0.0), (30.0, 0.0), (30.0, 30.0), (0.0, 30.0), (0.0, 0.0)],
+            vec![(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0), (10.0, 10.0)],
+        ];
+        d.shapes.push(Shape::new(a, Kind::Path("ring".into()), ring).unwrap());
+        d.selected = vec![a];
+        stipple(&mut d, 3.0, 0.5).unwrap();
+        for s in d.shapes.iter().filter(|s| s.id != a) {
+            let (lo, hi) = s.world_bounds();
+            let cx = (lo.0 + hi.0) / 2.0;
+            let cy = (lo.1 + hi.1) / 2.0;
+            let in_hole = cx > 10.5 && cx < 19.5 && cy > 10.5 && cy < 19.5;
+            assert!(!in_hole, "dot centre ({cx},{cy}) in the hole");
+        }
+    }
+
+    #[test]
+    fn stipple_refuses_tiny_shapes() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        d.shapes.push(Shape::drawn(a, Kind::Rect, 0.0, 0.0, 1.0, 1.0));
+        d.selected = vec![a];
+        assert!(stipple(&mut d, 5.0, 1.0).is_err(), "too small for the spacing");
+    }
+
+    #[test]
     fn detach_lines_splits_multiline_shapes() {
         let mut d = Doc::default();
         let a = d.next_id();
@@ -476,6 +525,80 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
         doc.shapes.insert(at_i, s);
     }
     doc.selected = new_ids;
+    Ok(())
+}
+
+/// Studio's Stipple: fills the selected closed shape with a grid of dots
+/// (small circles) clipped to the shape. `spacing` is the distance between
+/// dot centres, `radius` the dot radius, both in mm. The dots are new
+/// shapes; the original stays.
+pub fn stipple(doc: &mut Doc, spacing: f64, radius: f64) -> Result<(), String> {
+    if spacing <= 0.0 || radius <= 0.0 {
+        return Err("Stipple spacing and radius must be positive.".into());
+    }
+    let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+    if sel.is_empty() {
+        return Err("Select a closed shape to stipple.".into());
+    }
+    let mut made = vec![];
+    for s in &sel {
+        let p = to_path(&closed_only(s.world()));
+        if p.subpaths.is_empty() {
+            continue;
+        }
+        let (a, b) = s.world_bounds();
+        let mut y = a.1 + radius;
+        while y < b.1 {
+            let mut x = a.0 + radius;
+            let even = ((y - a.1) / spacing).round() as i64 % 2 == 0;
+            while x < b.0 {
+                // staggered rows, like Studio's grid stipple
+                let cx = if even { x } else { x + spacing / 2.0 };
+                let centre = (cx, y);
+                // even-odd across all contours: inside the outer AND inside
+                // the inner means the hole, not the material
+                let crossings: usize = s.world().iter().filter(|c| c.len() > 2)
+                    .map(|c| {
+                        let mut odd = false;
+                        for w in c.windows(2) {
+                            let (a, b) = (w[0], w[1]);
+                            if (a.1 > centre.1) != (b.1 > centre.1)
+                                && centre.0 < a.0 + (centre.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
+                            {
+                                odd = !odd;
+                            }
+                        }
+                        odd as usize
+                    }).sum();
+                if crossings % 2 == 1 {
+                    let cs: Contour = (0..=24)
+                        .map(|i| {
+                            let t = i as f64 / 24.0 * std::f64::consts::TAU;
+                            let (sn, co) = t.sin_cos();
+                            (cx + radius * co, y + radius * sn)
+                        })
+                        .collect();
+                    let id = doc.next_id();
+                    if let Some(sh) = Shape::new(id, Kind::Path(format!("Dot of {}", s.name())), vec![cs]) {
+                        made.push(sh);
+                    }
+                }
+                x += spacing;
+            }
+            y += spacing;
+        }
+    }
+    if made.is_empty() {
+        return Err("Stipple produced no dots: the shape is too small for this spacing.".into());
+    }
+    doc.checkpoint();
+    let at = doc.shapes.iter().rposition(|s| doc.selected.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
+    let sel_ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    for (i, sh) in made.iter().enumerate() {
+        doc.shapes.insert((at + i).min(doc.shapes.len()), sh.clone());
+    }
+    doc.selected = made.iter().map(|s| s.id).collect();
+    let _ = sel_ids;
     Ok(())
 }
 
