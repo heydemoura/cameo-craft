@@ -1,9 +1,8 @@
-//! Printed corner marks and the non-printing guides on the mat, in millimetres.
-//! The four inward-facing corners, inset border and hatched regions follow
-//! the user's reference screenshot. These are sheet guides only. No device
-//! scan or alignment behaviour is inferred from the preview.
+//! Page geometry shared by the print sheet, preview and optical registration.
+//! Only the four inward-facing corners print. The border and hatch are guides.
 
 use crate::doc::Pt;
+use cameo5a::job::{Mat, Registration};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegMarks {
@@ -23,6 +22,9 @@ impl Default for RegMarks {
 
 impl RegMarks {
     pub fn validate(self, w: f64, h: f64) -> Result<(), String> {
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return Err("Choose a valid paper size in Page Setup.".into());
+        }
         if !self.length_mm.is_finite() || self.length_mm <= 0.0 {
             return Err("Mark length must be positive.".into());
         }
@@ -46,6 +48,21 @@ impl RegMarks {
 
     pub fn guides(self, sheet: Pt) -> Option<Guides> {
         self.enabled.then_some(Guides { sheet, marks: self })
+    }
+
+    /// Use the printed elbows, in page millimetres. An invalid mark layout
+    /// must never silently turn a print-and-cut job into a plain cut.
+    pub fn registration(self, sheet: Pt, mat: Mat) -> Result<Option<Registration>, String> {
+        let Some(guides) = self.guides(sheet) else { return Ok(None) };
+        self.validate(sheet.0, sheet.1)?;
+        let (tl, br) = guides.border();
+        let (w, h) = mat.area_mm();
+        let half = self.thickness_mm / 2.;
+        if br.0 + half > w || br.1 + half > h {
+            return Err("Registration marks extend beyond the mat. Check paper size and orientation.".into());
+        }
+        Registration::new(mat, tl, br, self.length_mm, self.thickness_mm)
+            .map(Some).map_err(|e| e.to_string())
     }
 }
 
@@ -153,6 +170,27 @@ mod tests {
 
     fn enabled() -> RegMarks {
         RegMarks { enabled: true, ..Default::default() }
+    }
+
+    #[test]
+    fn scanner_uses_the_same_elbows_as_the_printed_sheet() {
+        let m = RegMarks { length_mm: 14.5, thickness_mm: 0.6, ..enabled() };
+        for sheet in [(210.0, 297.0), (297.0, 210.0), (304.8, 304.8)] {
+            let [tl, _, br, _] = m.guides(sheet).unwrap().corners();
+            let scan = m.registration(sheet, Mat::M12x12).unwrap().unwrap();
+            assert_eq!(scan, Registration::new(Mat::M12x12, tl[1], br[1], 14.5, 0.6).unwrap());
+        }
+        assert!(m.registration((297., 420.), Mat::M12x12).is_err());
+        assert!(m.registration((297., 420.), Mat::M12x24).unwrap().is_some());
+    }
+
+    #[test]
+    fn disabled_marks_can_be_ignored_but_invalid_enabled_marks_cannot() {
+        let mut m = RegMarks { thickness_mm: 3., length_mm: 3., ..enabled() };
+        assert!(m.registration((210., 297.), Mat::M12x12).is_err());
+        m.enabled = false;
+        assert!(m.registration((210., 297.), Mat::M12x12).unwrap().is_none());
+        assert!(enabled().registration((f64::NAN, 297.), Mat::M12x12).is_err());
     }
 
     #[test]

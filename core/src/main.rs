@@ -124,6 +124,8 @@ async fn run_ble(cli: &Cli, job: Option<job::Job>) -> Result<()> {
                 });
                 c.run_job(&j, settings.mat, &mut |p| match p {
                     Progress::Batch { done, total } => eprintln!("batch {done}/{total} done"),
+                    Progress::ReadingMarks => eprintln!("reading registration marks"),
+                    Progress::MarksRead => eprintln!("registration marks found"),
                     Progress::Paused => eprintln!("machine paused — resume on the machine, or Ctrl-C to stop"),
                     Progress::Resumed => eprintln!("resumed"),
                 })

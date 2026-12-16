@@ -175,7 +175,7 @@ impl Studio {
 
     fn machine_state(&self) -> String {
         match &self.conn {
-            Conn::On { .. } => status_words(self.status).0,
+            Conn::On { .. } => status_words(self).0,
             Conn::Connecting => "Connecting…".into(),
             Conn::Off => "Not connected".into(),
         }

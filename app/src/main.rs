@@ -18,7 +18,7 @@ mod replicate;
 mod text;
 mod trace;
 
-use cameo5a::job::{Mat as JobMat, Settings};
+use cameo5a::job::{Mat as JobMat, Settings, supports_registration};
 use cameo5a::protocol::Status;
 use canvas::{Mat, Tool, View};
 use craft::behavior::IconId;
@@ -34,7 +34,7 @@ use craft::ui::choice::{Segmented, Switch};
 use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::contract::CommandSet as _;
 use craft::ui::contract::{Entry, LabelScheme};
-use craft::ui::contract::{Bind, BodyCx, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
+use craft::ui::contract::{Bind, BodyCx, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
 use craft::ui::display::{Progress, Text};
 use craft::ui::docking::{DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, PanelSpec, PanelSpecs};
 use craft::ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
@@ -223,6 +223,7 @@ struct Studio {
     paused: bool,
     progress: Option<(usize, usize)>,
     confirm: Option<Job>,
+    mark_read: Option<MarkRead>,
     note: String,
     dialogs: Option<Dialogs<Ask>>,
     /// `--connect`: connect to the cutter on the first frame
@@ -259,11 +260,20 @@ struct Studio {
     stipple_radius: Option<f64>,
 }
 
-/// A cut the user is about to confirm.
+/// An operation awaiting confirmation. Reading alone never includes a design.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
     Design,
     Test,
+    ReadMarks,
+}
+
+/// Feedback only. A successful check never bypasses the next job's own scan.
+enum MarkRead {
+    Preparing,
+    Reading,
+    Checked,
+    Failed(String),
 }
 
 impl Studio {
@@ -307,6 +317,7 @@ impl Studio {
             paused: false,
             progress: None,
             confirm: None,
+            mark_read: None,
             note: String::new(),
             dialogs: None,
             auto_connect: std::env::args().any(|a| a == "--connect"),
@@ -347,6 +358,7 @@ impl Studio {
         }
         self.preview = preview;
         self.confirm = None;
+        self.mark_read = None;
         self.note.clear();
         self.reveal = None;
         self.view.cancel_gesture();
@@ -420,6 +432,7 @@ impl Studio {
         let once = match job {
             Job::Design => self.doc.cut_contours(),
             Job::Test => test_cut(),
+            Job::ReadMarks => return vec![],
         };
         let n = if job == Job::Test { 1 } else { self.passes.round().max(1.0) as usize };
         (0..n).flat_map(|_| once.clone()).collect()
@@ -427,21 +440,47 @@ impl Studio {
 
     /// Why a cut can't start now, if it can't.
     fn blocked(&self, job: Job) -> Option<String> {
-        let Conn::On { holders, .. } = &self.conn else { return Some("Connect to the machine first.".into()) };
-        if holders.first() != Some(&2) {
-            return Some("Put the AutoBlade in holder 1.".into());
+        self.prepare(job).err()
+    }
+
+    /// Check again at confirmation and send exactly what was checked.
+    fn prepare(&self, job: Job) -> Result<Cmd, String> {
+        if self.cutting {
+            return Err("Wait for the current job to finish.".into());
+        }
+        let Conn::On { model, holders } = &self.conn else { return Err("Connect to the machine first.".into()) };
+        if self.marks.enabled && !supports_registration(model) {
+            return Err("Reading registration marks requires a CAMEO 5 Alpha.".into());
         }
         match self.status {
             Some(Status::Ready) => {}
-            Some(Status::NoMat) => return Some("Load the mat on the machine.".into()),
-            Some(s) => return Some(format!("The machine isn't ready ({s:?}).")),
-            None => return Some("Reading the machine's status…".into()),
+            Some(Status::NoMat) => return Err("Load the mat on the machine.".into()),
+            Some(s) => return Err(format!("The machine isn't ready ({s:?}).")),
+            None => return Err("Reading the machine's status…".into()),
+        }
+        let registration = self.marks.registration(self.paper.area(), self.mat)?;
+        if job == Job::ReadMarks {
+            return registration.map(Cmd::ReadMarks).ok_or_else(|| "Enable registration marks in Page Setup.".into());
+        }
+        if job == Job::Test && registration.is_some() {
+            return Err("Use Read marks to check a printed sheet.".into());
+        }
+        if holders.first() != Some(&2) {
+            return Err("Put the AutoBlade in holder 1.".into());
         }
         if job == Job::Design && self.doc.shapes.iter().any(|x| !matches!(x.kind, Kind::Picture(_)) && x.output == doc::Output::Sketch) {
-            return Some("Sketching with a pen isn't supported yet. Set sketch shapes to Cut or Skip.".into());
+            return Err("Sketching with a pen isn't supported yet. Set sketch shapes to Cut or Skip.".into());
         }
-        let cs = self.job_contours(job);
-        self.path_problem(&cs)
+        let contours = self.job_contours(job);
+        if let Some(reason) = self.path_problem(&contours) {
+            return Err(reason);
+        }
+        if let Some(guides) = self.marks.guides(self.paper.area())
+            && contours.iter().any(|path| !guides.allows(path))
+        {
+            return Err("Move cut paths inside the red border and clear of the hatched corners in Design.".into());
+        }
+        Ok(Cmd::Cut { contours, settings: self.settings(), registration })
     }
 
     fn path_problem(&self, cs: &[doc::Contour]) -> Option<String> {
@@ -458,56 +497,94 @@ impl Studio {
     }
 
     fn start(&mut self, job: Job) {
-        // The Send tab may have been hidden while the mat, design or connection changed.
-        if let Some(reason) = self.blocked(job) {
-            self.note = reason;
-            return;
-        }
+        let command = match self.prepare(job) {
+            Ok(cmd) => cmd,
+            Err(reason) => {
+                self.note = reason;
+                return;
+            }
+        };
         let Some(link) = &self.link else { return };
         self.cutting = true;
         self.paused = false;
         self.progress = None;
-        self.note = if job == Job::Test { "Test cut…".into() } else { "Cutting…".into() };
-        link.send(Cmd::Cut { contours: self.job_contours(job), settings: self.settings() });
+        self.mark_read = self.marks.enabled.then_some(MarkRead::Preparing);
+        self.note = match job {
+            Job::Test => "Test cut…",
+            _ if self.marks.enabled => "Preparing to read registration marks…",
+            _ => "Cutting…",
+        }.into();
+        link.send(command);
     }
 
     fn events(&mut self) {
         let Some(link) = &mut self.link else { return };
         for e in link.drain() {
-            match e {
-                Event::Connecting => {
-                    self.status = None;
-                    self.confirm = None;
-                    self.conn = Conn::Connecting;
-                    self.note = "Looking for the CAMEO…".into();
-                }
-                Event::Connected { model, holders, .. } => {
-                    self.note = format!("Connected to {model}");
-                    self.conn = Conn::On { model, holders };
-                }
-                Event::Disconnected(why) => {
-                    self.conn = Conn::Off;
-                    self.confirm = None;
-                    self.status = None;
-                    self.cutting = false;
-                    self.note = why.unwrap_or_else(|| "Disconnected".into());
-                }
-                Event::Status(s) => self.status = Some(s),
-                Event::Progress { done, total } => self.progress = Some((done, total)),
-                Event::Paused(p) => {
-                    self.paused = p;
-                    self.note = if p { "Paused on the machine — resume there, or Stop".into() } else { "Cutting…".into() };
-                }
-                Event::JobDone(r) => {
-                    self.cutting = false;
-                    self.paused = false;
-                    self.note = match r {
-                        Ok(()) => "Cut finished".into(),
-                        Err(e) => e,
-                    };
-                }
-                Event::Note(n) => self.note = n,
+            self.machine_event(e);
+        }
+    }
+
+    fn machine_event(&mut self, e: Event) {
+        let check_only = matches!(e, Event::ScanDone(_));
+        match e {
+            Event::Connecting => {
+                self.status = None;
+                self.confirm = None;
+                self.mark_read = None;
+                self.conn = Conn::Connecting;
+                self.note = "Looking for the CAMEO…".into();
             }
+            Event::Connected { model, holders, .. } => {
+                self.note = format!("Connected to {model}");
+                self.conn = Conn::On { model, holders };
+            }
+            Event::Disconnected(why) => {
+                self.conn = Conn::Off;
+                self.confirm = None;
+                self.mark_read = None;
+                self.status = None;
+                self.cutting = false;
+                self.note = why.unwrap_or_else(|| "Disconnected".into());
+            }
+            Event::Status(s) => {
+                if s != Status::Ready && matches!(self.mark_read, Some(MarkRead::Checked)) {
+                    self.mark_read = None;
+                }
+                self.status = Some(s);
+            }
+            Event::Progress { done, total } => self.progress = Some((done, total)),
+            Event::ReadingMarks => {
+                self.mark_read = Some(MarkRead::Reading);
+                self.note = "Reading registration marks…".into();
+            }
+            Event::MarksRead => {
+                self.mark_read = None;
+                self.note = "All four marks read. Cutting…".into();
+            }
+            Event::Paused(p) => {
+                self.paused = p;
+                self.note = if p { "Paused on the machine — resume there, or Stop".into() } else { "Cutting…".into() };
+            }
+            Event::ScanDone(r) | Event::JobDone(r) => {
+                self.cutting = false;
+                self.paused = false;
+                self.progress = None;
+                // The worker requests fresh status immediately after every operation.
+                self.status = None;
+                self.note = match r {
+                    Ok(()) if check_only => {
+                        self.mark_read = Some(MarkRead::Checked);
+                        "All four marks read. No cut made.".into()
+                    }
+                    Err(e) if check_only || self.mark_read.is_some() => {
+                        self.mark_read = Some(MarkRead::Failed(e.clone()));
+                        e
+                    }
+                    Ok(()) => "Cut finished".into(),
+                    Err(e) => e,
+                };
+            }
+            Event::Note(n) => self.note = n,
         }
     }
 
@@ -815,7 +892,7 @@ fn machine_panel(ui: &mut Ui, s: &mut Studio) {
         Conn::On { model, holders } => {
             Text::new(model).show(ui);
             Text::new(format!("Holder 1: {}", machine::holder_name(&holders))).show(ui);
-            let (txt, tone) = status_words(s.status);
+            let (txt, tone) = status_words(s);
             Notice::new(tone, txt).show(ui);
             ui.add_enabled_ui(!s.cutting, |ui| {
                 if Button::new("Disconnect").show(ui).clicked()
@@ -828,8 +905,18 @@ fn machine_panel(ui: &mut Ui, s: &mut Studio) {
     }
 }
 
-fn status_words(st: Option<Status>) -> (String, Tone) {
-    match st {
+fn status_words(s: &Studio) -> (String, Tone) {
+    // The worker suspends idle polls while a job owns the reply stream.
+    // Do not show the previous Ready response as live during a scan.
+    if s.cutting {
+        return match s.mark_read {
+            Some(MarkRead::Preparing) => ("Preparing scan…".into(), Tone::Info),
+            Some(MarkRead::Reading) => ("Reading marks…".into(), Tone::Info),
+            _ if s.paused => ("Paused".into(), Tone::Warn),
+            _ => ("Cutting…".into(), Tone::Info),
+        };
+    }
+    match s.status {
         Some(Status::Ready) => ("Ready".into(), Tone::Good),
         Some(Status::Busy) => ("Busy".into(), Tone::Info),
         Some(Status::NoMat) => ("No mat loaded".into(), Tone::Warn),
@@ -983,20 +1070,41 @@ fn cut_settings(ui: &mut Ui, s: &mut Studio) {
 
 fn cut_controls(ui: &mut Ui, s: &mut Studio) {
     if s.cutting {
-        let (done, total) = s.progress.unwrap_or((0, 1));
-        Progress::new(done as f32 / total.max(1) as f32).show(ui);
+        if let Some(MarkRead::Preparing | MarkRead::Reading) = s.mark_read {
+            let message = if matches!(s.mark_read, Some(MarkRead::Preparing)) {
+                "Preparing to read marks…"
+            } else {
+                "Reading the four registration marks…"
+            };
+            Notice::new(Tone::Info, message).announce(Politeness::Polite).show(ui);
+            Progress::indeterminate().label("Registration scan").show(ui);
+        } else {
+            let (done, total) = s.progress.unwrap_or((0, 1));
+            Progress::new(done as f32 / total.max(1) as f32).label("Cut progress").show(ui);
+        }
         if s.paused {
             Notice::new(Tone::Warn, "Paused on the machine. Resume there, or press Stop.").show(ui);
         }
     } else if let Some(job) = s.confirm {
-        let what = if job == Job::Test {
-            "a test cut (10 mm square)".to_string()
-        } else {
-            format!("{} shapes", s.doc.shapes.iter().filter(|x| x.is_cut()).count())
+        let question = match job {
+            Job::ReadMarks => "Read all four marks? The mat will move. Nothing will be cut.".to_owned(),
+            Job::Test => "Cut a 10 mm test square? Check that the mat with your material is loaded.".to_owned(),
+            Job::Design => {
+                let count = s.doc.shapes.iter().filter(|x| x.is_cut()).count();
+                let what = if count == 1 { "1 shape".into() } else { format!("{count} shapes") };
+                if s.marks.enabled {
+                    format!("Read all four marks, then cut {what}? If any mark is unreadable, the job stops before cutting.")
+                } else {
+                    format!("Cut {what}? Check that the mat with your material is loaded.")
+                }
+            }
         };
-        Notice::new(Tone::Info, format!("Cut {what}? Check that the mat with your material is loaded.")).show(ui);
+        let why = s.blocked(job);
+        let enabled = why.is_none();
+        Notice::new(if enabled { Tone::Info } else { Tone::Warn }, why.unwrap_or(question)).announce(Politeness::Polite).show(ui);
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Cut now").variant(Variant::PRIMARY).show(ui).clicked() {
+            let action = if job == Job::ReadMarks { "Read now" } else { "Cut now" };
+            if Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked() {
                 s.confirm = None;
                 s.start(job);
             }
@@ -1005,6 +1113,15 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             }
         });
     } else {
+        match &s.mark_read {
+            Some(MarkRead::Checked) => {
+                Notice::new(Tone::Good, "All four marks read. Send will check again before cutting.").announce(Politeness::Polite).show(ui);
+            }
+            Some(MarkRead::Failed(reason)) => {
+                Notice::new(Tone::Bad, reason.clone()).title("No cut made").announce(Politeness::Assertive).show(ui);
+            }
+            _ => {}
+        }
         let why = s.blocked(Job::Design);
         if let Some(w) = &why {
             Text::new(w.clone()).show(ui);
@@ -1013,8 +1130,9 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             if Button::new("Send to machine").variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
                 s.confirm = Some(Job::Design);
             }
-            if Button::new("Test cut").enabled(s.blocked(Job::Test).is_none()).show(ui).clicked() {
-                s.confirm = Some(Job::Test);
+            let (check, title) = if s.marks.enabled { (Job::ReadMarks, "Read marks") } else { (Job::Test, "Test cut") };
+            if Button::new(title).enabled(s.blocked(check).is_none()).show(ui).clicked() {
+                s.confirm = Some(check);
             }
         });
     }
@@ -1039,6 +1157,8 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     });
     if s.mat != before {
         s.view.refit();
+        s.confirm = None;
+        s.mark_read = None;
     }
     let (w, h) = s.mat_area();
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
@@ -1060,7 +1180,7 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     Text::new(format!("{n} cut {} in red", if n == 1 { "path" } else { "paths" })).show(ui);
     Switch::new(Bind::bound(&mut s.show_artwork)).label("Show artwork").show(ui);
     Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show mat grid").show(ui);
-    if let Some(reason) = s.path_problem(&paths) {
+    if !s.marks.enabled && let Some(reason) = s.path_problem(&paths) {
         Notice::new(if n == 0 { Tone::Info } else { Tone::Warn }, reason).show(ui);
     }
     let (pw, ph) = s.paper.area();
@@ -1068,7 +1188,10 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
         Text::new("The page extends beyond the cut area. Paths stay at actual size.").show(ui);
     }
     if s.marks.enabled {
-        Text::new("Registration marks print only. Automatic alignment is unavailable.").show(ui);
+        match s.marks.registration((pw, ph), s.mat) {
+            Err(reason) => { Notice::new(Tone::Warn, reason).show(ui); }
+            Ok(_) => { Text::new("Place the printed sheet at the top left of the mat. Send reads all four marks before cutting.").show(ui); }
+        }
     }
 }
 
@@ -1284,6 +1407,91 @@ mod tests {
         let id = s.doc.next_id();
         s.doc.add(Shape::drawn(id, Kind::Rect, 40.0, 40.0, 20.0, 20.0));
         s
+    }
+
+    fn ready_sheet() -> Studio {
+        let mut s = with_rectangle();
+        s.conn = Conn::On { model: "CAMEO 5 ALPHA V1.02".into(), holders: vec![2, 0] };
+        s.status = Some(Status::Ready);
+        s.marks.enabled = true;
+        s
+    }
+
+    #[test]
+    fn read_marks_alone_needs_a_ready_alpha_but_no_design_or_blade() {
+        let mut s = ready_sheet();
+        s.doc.shapes.clear();
+        s.conn = Conn::On { model: "CAMEO 5 ALPHA".into(), holders: vec![0, 0] };
+        assert!(matches!(s.prepare(Job::ReadMarks), Ok(Cmd::ReadMarks(_))));
+        assert!(s.prepare(Job::Design).is_err());
+        for status in [None, Some(Status::NoMat), Some(Status::Busy), Some(Status::Paused)] {
+            s.status = status;
+            assert!(s.prepare(Job::ReadMarks).is_err());
+        }
+        s.status = Some(Status::Ready);
+        s.conn = Conn::Off;
+        assert!(s.prepare(Job::ReadMarks).is_err());
+    }
+
+    #[test]
+    fn every_marked_design_job_carries_one_scan_even_after_a_successful_check() {
+        let mut s = ready_sheet();
+        s.passes = 2.;
+        let Cmd::ReadMarks(checked) = s.prepare(Job::ReadMarks).unwrap() else { panic!() };
+        s.machine_event(Event::ScanDone(Ok(())));
+        assert!(matches!(s.mark_read, Some(MarkRead::Checked)));
+        assert!(s.prepare(Job::Design).is_err(), "await fresh machine status");
+        s.machine_event(Event::Status(Status::Ready));
+        let Cmd::Cut { contours, registration, .. } = s.prepare(Job::Design).unwrap() else { panic!() };
+        assert_eq!(registration, Some(checked));
+        let first = s.doc.cut_contours();
+        assert_eq!(contours, [first.clone(), first].concat());
+        assert!(s.prepare(Job::Test).is_err());
+        s.set_preview(true);
+        assert!(s.mark_read.is_none());
+        s.marks.enabled = false;
+        assert!(s.prepare(Job::ReadMarks).is_err());
+        for job in [Job::Test, Job::Design] {
+            assert!(matches!(s.prepare(job), Ok(Cmd::Cut { registration: None, .. })));
+        }
+    }
+
+    #[test]
+    fn a_marked_job_never_falls_back_to_a_plain_cut() {
+        let mut s = ready_sheet();
+        s.marks.thickness_mm = s.marks.length_mm;
+        assert!(s.prepare(Job::ReadMarks).is_err());
+        assert!(s.prepare(Job::Design).is_err());
+        s.marks.thickness_mm = 0.5;
+        s.conn = Conn::On { model: "CAMEO 5".into(), holders: vec![2] };
+        assert!(s.prepare(Job::ReadMarks).is_err());
+        assert!(s.prepare(Job::Design).is_err());
+        s.marks.enabled = false;
+        assert!(s.prepare(Job::Design).is_ok());
+        let mut s = ready_sheet();
+        s.doc.shapes[0].x = 20.;
+        s.doc.shapes[0].y = 20.;
+        assert!(s.blocked(Job::Design).unwrap().contains("corners"));
+        assert!(s.prepare(Job::ReadMarks).is_ok());
+    }
+
+    #[test]
+    fn scan_failure_and_post_registration_cut_failure_are_distinct() {
+        let mut s = ready_sheet();
+        for done in [Event::ScanDone(Err("Unreadable".into())), Event::JobDone(Err("Unreadable".into()))] {
+            s.cutting = true;
+            s.machine_event(Event::ReadingMarks);
+            assert_eq!(status_words(&s).0, "Reading marks…");
+            assert!(s.prepare(Job::Design).is_err());
+            s.machine_event(done);
+            assert!(!s.cutting);
+            assert!(matches!(&s.mark_read, Some(MarkRead::Failed(reason)) if reason == "Unreadable"));
+        }
+        s.machine_event(Event::ReadingMarks);
+        s.machine_event(Event::MarksRead);
+        s.machine_event(Event::JobDone(Err("Stopped".into())));
+        assert!(s.mark_read.is_none());
+        assert_eq!(s.note, "Stopped");
     }
 
     #[test]

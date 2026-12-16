@@ -1010,6 +1010,6 @@ pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
             Text::new(format!("Inside border  {size}")).show(ui);
             Text::new("Keep artwork inside the red border and out of the hatched areas.").shade(Shade::Muted).show(ui);
         }
-        Text::new("Print only. Automatic cut alignment is unavailable.").shade(Shade::Muted).show(ui);
+        Text::new("Print at actual size. The cutter reads all four marks before cutting.").shade(Shade::Muted).show(ui);
     }
 }

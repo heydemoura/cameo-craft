@@ -1,6 +1,6 @@
 //! BLE transport (btleplug: macOS CoreBluetooth, Linux BlueZ, Windows WinRT).
 
-use crate::job::{Job, Mat};
+use crate::job::{self, Job, Mat, Registration};
 use crate::protocol::{self, hex, Esc, Status, ETX};
 use anyhow::{anyhow, bail, Context, Result};
 use btleplug::api::{Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType};
@@ -32,15 +32,22 @@ pub type Cancel = Arc<AtomicBool>;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Progress {
+    ReadingMarks,
+    MarksRead,
     Batch { done: usize, total: usize },
     Paused,
     Resumed,
 }
 
+enum Transport {
+    Bluetooth { dev: Peripheral, write_char: Characteristic },
+    #[cfg(test)]
+    Simulated(mpsc::UnboundedSender<Vec<u8>>),
+}
+
 pub struct Cutter {
-    dev: Peripheral,
+    transport: Transport,
     pub cancel: Cancel,
-    write_char: Characteristic,
     replies: mpsc::UnboundedReceiver<Vec<u8>>,
     pub status: watch::Receiver<Option<Status>>,
     pub verbose: bool,
@@ -55,7 +62,11 @@ impl Cutter {
     /// An opaque, host-local identifier suitable for the next connection.
     #[cfg(target_os = "macos")]
     pub fn identifier(&self) -> String {
-        self.dev.id().to_string()
+        match &self.transport {
+            Transport::Bluetooth { dev, .. } => dev.id().to_string(),
+            #[cfg(test)]
+            Transport::Simulated(_) => String::new(),
+        }
     }
 
     /// On macOS, try the last known peripheral as well as connected cutters.
@@ -265,16 +276,23 @@ impl Cutter {
             }
         });
         sleep(Duration::from_millis(500)).await;
-        Ok(Cutter { dev: dev.clone(), cancel: Cancel::default(), write_char, replies, status, verbose })
+        let transport = Transport::Bluetooth { dev: dev.clone(), write_char };
+        Ok(Cutter { transport, cancel: Cancel::default(), replies, status, verbose })
     }
 
     async fn write(&self, data: &[u8]) -> Result<()> {
         if self.verbose {
             eprintln!("-> {}", hex(data));
         }
-        bounded(Duration::from_secs(10), "writing", self.dev.write(&self.write_char, data, WriteType::WithResponse))
-            .await?
-            .context("BLE write")
+        match &self.transport {
+            Transport::Bluetooth { dev, write_char } => {
+                bounded(Duration::from_secs(10), "writing", dev.write(write_char, data, WriteType::WithResponse))
+                    .await?
+                    .context("BLE write")
+            }
+            #[cfg(test)]
+            Transport::Simulated(tx) => tx.send(data.to_vec()).map_err(|_| anyhow!("test device disconnected")),
+        }
     }
 
     fn drain(&mut self) {
@@ -327,7 +345,7 @@ impl Cutter {
         self.wait_ready_with(max, &mut |p| match p {
             Progress::Paused => eprintln!("machine paused — resume on the machine, or Ctrl-C to stop"),
             Progress::Resumed => eprintln!("resumed"),
-            Progress::Batch { .. } => {}
+            Progress::Batch { .. } | Progress::ReadingMarks | Progress::MarksRead => {}
         })
         .await
     }
@@ -383,31 +401,93 @@ impl Cutter {
         Ok(())
     }
 
-    /// The full cut sequence: status → tool → status → header → U check →
-    /// job body. On cancel (or any error after the header) the machine is
-    /// sent stop.
-    pub async fn run_job(&mut self, j: &Job, mat: Mat, on: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
-        self.cancel.store(false, Ordering::SeqCst);
-        self.wait_ready(Duration::from_secs(5)).await?;
-        let tools = protocol::parse_numbers(&self.esc_query(Esc::Tool).await?);
-        let t1 = tools.first().copied().unwrap_or(0);
-        if t1 != 2 {
-            bail!("expected the AutoBlade in holder 1, found {}", protocol::tool_name(t1));
+    async fn verify_alpha(&mut self) -> Result<()> {
+        let id = self.query("FG").await?;
+        if !job::supports_registration(std::str::from_utf8(&id)?.trim_end_matches(ETX as char).trim()) {
+            bail!("four-point registration requires a CAMEO 5 ALPHA");
         }
-        self.wait_ready(Duration::from_secs(5)).await?;
-        self.send(&j.header, on).await?;
+        Ok(())
+    }
+
+    async fn prepare_mat(&mut self, mat: Mat, header: &[String]) -> Result<()> {
+        self.send(header, &mut |_| {}).await?;
         let u = protocol::parse_numbers(&self.query("U").await?);
         match mat.expected_u() {
             Some((a, b)) if u != [a, b] => bail!("unit check: got {u:?}, expected [{a}, {b}] — is the right mat loaded?"),
             Some(_) => {}
             None => eprintln!("unit check: {u:?} (not verified for this mat)"),
         }
-        let r = self.send(&j.body, on).await;
-        if r.is_err() {
+        Ok(())
+    }
+
+    /// TB124 answers on the command channel. The separate motion/status
+    /// characteristic can report idle even when optical registration failed.
+    /// Never poll ESC 05 before collecting the dedicated registration reply.
+    async fn scan(&mut self, reg: Registration) -> Result<()> {
+        self.check_cancel()?;
+        let commands = reg.scan_commands();
+        let frames = protocol::pack(&commands)?;
+        self.drain();
+        for packet in frames.iter().flatten() {
+            self.check_cancel()?;
+            self.write(packet).await?;
+        }
+        registration_reply(&mut self.replies, &self.cancel, Duration::from_secs(40)).await?;
+        self.check_cancel()?;
+        self.wait_ready(Duration::from_secs(5)).await?;
+        self.check_cancel()
+    }
+
+    /// A stand-alone optical check never configures a tool or emits a path.
+    /// Each actual cut must acquire a new registration for the loaded sheet.
+    pub async fn read_marks(&mut self, reg: Registration) -> Result<()> {
+        self.wait_ready(Duration::from_secs(5)).await?;
+        self.verify_alpha().await?;
+        let mat = reg.mat();
+        let result = async {
+            self.prepare_mat(mat, &job::header(mat)).await?;
+            let (feed, carriage) = mat.area_su();
+            self.send(&["\\30,30".into(), format!("Z{feed},{carriage}")], &mut |_| {}).await?;
+            self.scan(reg).await?;
+            self.send(&["FN0".into(), "TB50,0".into()], &mut |_| {}).await
+        }.await;
+        self.finish_operation(result).await
+    }
+
+    /// Read the sheet once, after setup and before the first path of any pass.
+    pub async fn run_job(&mut self, j: &Job, mat: Mat, on: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
+        self.wait_ready(Duration::from_secs(5)).await?;
+        if let Some((reg, _)) = &j.registration {
+            if reg.mat() != mat {
+                bail!("the mat changed after preparing registration");
+            }
+            self.verify_alpha().await?;
+        }
+        let tools = protocol::parse_numbers(&self.esc_query(Esc::Tool).await?);
+        let t1 = tools.first().copied().unwrap_or(0);
+        if t1 != 2 {
+            bail!("expected the AutoBlade in holder 1, found {}", protocol::tool_name(t1));
+        }
+        self.wait_ready(Duration::from_secs(5)).await?;
+        let result = async {
+            self.prepare_mat(mat, &j.header).await?;
+            if let Some((reg, setup)) = &j.registration {
+                self.send(setup, &mut |_| {}).await?;
+                on(Progress::ReadingMarks);
+                self.scan(*reg).await?;
+                on(Progress::MarksRead);
+            }
+            self.send(&j.body, on).await
+        }.await;
+        self.finish_operation(result).await
+    }
+
+    async fn finish_operation(&mut self, result: Result<()>) -> Result<()> {
+        if result.is_err() {
             self.cancel.store(false, Ordering::SeqCst);
             let _ = self.stop().await;
         }
-        r
+        result
     }
 
     pub async fn stop(&mut self) -> Result<()> {
@@ -417,7 +497,44 @@ impl Cutter {
     }
 
     pub async fn disconnect(self) -> Result<()> {
-        bounded(Duration::from_secs(3), "disconnecting", self.dev.disconnect()).await?.map_err(Into::into)
+        match self.transport {
+            Transport::Bluetooth { dev, .. } => {
+                bounded(Duration::from_secs(3), "disconnecting", dev.disconnect()).await?.map_err(Into::into)
+            }
+            #[cfg(test)]
+            Transport::Simulated(_) => Ok(()),
+        }
+    }
+}
+
+// Four-point search and mark-relative coordinates follow the public
+// inkscape-silhouette driver, Graphtec.py (075ee76), plot().
+// A bare status digit, stale packet, truncated result or error is never a pass.
+async fn registration_reply(
+    replies: &mut mpsc::UnboundedReceiver<Vec<u8>>, cancel: &AtomicBool, limit: Duration,
+) -> Result<()> {
+    const SUCCESS: &[u8] = b"    0\x03";
+    let mut received = 0;
+    let deadline = Instant::now() + limit;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            bail!(Cancelled);
+        }
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(deadline) => bail!("Registration timed out. Check all four marks and reload the mat."),
+            chunk = replies.recv() => {
+                let chunk = chunk.ok_or_else(|| anyhow!("Lost the connection while reading registration marks."))?;
+                if !SUCCESS[received..].starts_with(&chunk) {
+                    bail!("Registration failed. Check that all four marks are clear and the sheet matches Page Setup.");
+                }
+                received += chunk.len();
+                if received == SUCCESS.len() {
+                    return Ok(());
+                }
+            }
+            _ = sleep(Duration::from_millis(75)) => {}
+        }
     }
 }
 
@@ -460,3 +577,6 @@ mod tests {
         assert_eq!(bounded(Duration::from_secs(1), "retry", async { 42 }).await.unwrap(), 42);
     }
 }
+
+#[cfg(test)]
+mod registration_tests;

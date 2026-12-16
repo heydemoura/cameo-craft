@@ -19,6 +19,9 @@ pub enum Event {
     Status(Status),
     Progress { done: usize, total: usize },
     Paused(bool),
+    ReadingMarks,
+    MarksRead,
+    ScanDone(Result<(), String>),
     JobDone(Result<(), String>),
     Note(String),
 }
@@ -28,7 +31,8 @@ pub enum Cmd {
     Connect,
     Disconnect,
     Stop,
-    Cut { contours: Vec<Contour>, settings: Settings },
+    ReadMarks(job::Registration),
+    Cut { contours: Vec<Contour>, settings: Settings, registration: Option<job::Registration> },
 }
 
 /// The UI's side of the worker.
@@ -73,6 +77,10 @@ impl Link {
     }
 }
 
+fn machine_error(e: anyhow::Error) -> String {
+    if e.is::<Cancelled>() { "Stopped".to_string() } else { format!("{e:#}") }
+}
+
 fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: Context) {
     let send = move |e: Event| {
         let _ = tx.send(e);
@@ -111,19 +119,36 @@ fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: C
                                 Err(e) => send(Event::Note(format!("Stop failed: {e:#}"))),
                             }
                         },
-                        Cmd::Cut { contours, settings } => {
+                        Cmd::ReadMarks(reg) => {
+                            let Some(c) = cutter.as_mut() else {
+                                send(Event::ScanDone(Err("Not connected".into())));
+                                continue;
+                            };
+                            send(Event::ReadingMarks);
+                            let result = c.read_marks(reg).await.map_err(machine_error);
+                            c.cancel.store(false, Ordering::SeqCst);
+                            send(Event::ScanDone(result));
+                            tick.reset_immediately();
+                        }
+                        Cmd::Cut { contours, settings, registration } => {
                             let Some(c) = cutter.as_mut() else {
                                 send(Event::JobDone(Err("Not connected".into())));
                                 continue;
                             };
-                            let r = match job::build(&settings, &contours) {
+                            let plan = match registration {
+                                Some(reg) => job::build_registered(&settings, &contours, reg),
+                                None => job::build(&settings, &contours),
+                            };
+                            let r = match plan {
                                 Ok(j) => {
                                     let s2 = send.clone();
                                     c.run_job(&j, settings.mat, &mut move |p| s2(match p {
                                         Progress::Batch { done, total } => Event::Progress { done, total },
+                                        Progress::ReadingMarks => Event::ReadingMarks,
+                                        Progress::MarksRead => Event::MarksRead,
                                         Progress::Paused => Event::Paused(true),
                                         Progress::Resumed => Event::Paused(false),
-                                    })).await.map_err(|e| if e.is::<Cancelled>() { "Stopped".to_string() } else { format!("{e:#}") })
+                                    })).await.map_err(machine_error)
                                 }
                                 Err(e) => Err(format!("{e:#}")),
                             };

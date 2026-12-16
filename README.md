@@ -54,8 +54,27 @@ Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
 stay out of the cut. **Design** returns to your page.
 
 Cut guides are excluded from prints unless you enable **Print the cut lines
-too**. Registration marks can be printed. Automatic mark alignment is
-currently unavailable.
+too**.
+
+## Print and cut on a CAMEO 5 Alpha
+
+1. In **Design → Page Setup**, choose the paper size and orientation and
+   enable **Print registration marks**. Keep all four corners clear.
+2. Print at actual size. Put the sheet at the top left of the mat in the
+   orientation shown in Cut Preview. Keep the mark settings and paper size
+   the same as when you printed.
+3. In **Cut Preview**, connect the machine and load the mat. **Read marks**
+   replaces the test square on marked sheets. Confirm **Read now** to check
+   the four corners without cutting. The mat and carriage will move.
+4. **Send to machine → Cut now** reads the marks afresh before cutting.
+   If registration fails, check that all four marks are visible, check
+   the page settings, reload the mat and try **Read marks** again.
+   No cut paths are sent when the scan fails.
+
+The four-point scan uses the printed mark spacing. The machine sets the
+upper-left mark as the origin for all passes. Unmarked jobs still use the
+mat origin. The [open-source driver’s four-point search](https://github.com/fablabnbg/inkscape-silhouette/blob/075ee760b5857189128c1e5ab25670167a6509ed/silhouette/Graphtec.py#L1547-L1591)
+documents the registration sequence.
 
 ## Build
 

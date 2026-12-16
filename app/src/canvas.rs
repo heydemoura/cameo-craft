@@ -328,11 +328,10 @@ impl View {
                     draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
                     draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
                 }
-                return;
             }
             // Padded cuts are guides only. Draw above the ink so the margin
             // is visible as it changes without adding a printable stroke.
-            for shape in doc.shapes.iter().filter(|s| s.padded()) {
+            for shape in doc.shapes.iter().filter(|s| !preview && s.padded()) {
                 match shape.cut_paths() {
                     Ok(paths) => for path in paths {
                         draw.stroke_path(path.into_iter().map(to_s).collect(), StrokeWidth::Thin, style.color(colors.data.red));
@@ -342,8 +341,7 @@ impl View {
                     },
                 }
             }
-            let accent = style.color(colors.overlay.line);
-            if let Some(guides) = mat.guides {
+            if !preview && let Some(guides) = mat.guides {
                 // Keep the hatch phase anchored to the page. Clip each band first,
                 // so even at high zoom we only generate the visible diagonals.
                 let origin = to_s((0.0, 0.0));
@@ -367,8 +365,11 @@ impl View {
                         }
                     });
                 }
-                // Align thin marks with device pixels at fit zoom. Draw the red
-                // guide only between the black tips to avoid colouring the ink.
+            }
+            // The printed corners stay visible with artwork hidden. In Cut
+            // Preview, reserve red for actual cut paths, never the page border.
+            if let Some(guides) = mat.guides {
+                // Align thin marks with device pixels at fit zoom.
                 let pixel = draw.width(StrokeWidth::Hairline);
                 let width = (guides.thickness() * view.zoom) as f32;
                 let screen = |p| {
@@ -377,9 +378,11 @@ impl View {
                     if width < 1.5 * pixel { Pos2::new(snap(pos.x), snap(pos.y)) } else { pos }
                 };
                 let corners = guides.corners().map(|c| c.map(screen));
-                let [tl, tr, br, bl] = corners;
-                for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
-                    draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, style.color(colors.data.red));
+                if !preview {
+                    let [tl, tr, br, bl] = corners;
+                    for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
+                        draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, style.color(colors.data.red));
+                    }
                 }
                 let stroke = DataWidth::points(width.max(pixel));
                 let ink = DataColor::new(rgba_color(Srgba::BLACK.to_rgba()));
@@ -387,6 +390,10 @@ impl View {
                     draw.stroke_path(corner.to_vec(), stroke, ink);
                 }
             }
+            if preview {
+                return;
+            }
+            let accent = style.color(colors.overlay.line);
             for contour in &self.ghosts {
                 draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
             }
