@@ -1,6 +1,8 @@
 # Offline studio design handoff
 
 For Porygon, with a copy for Brock. This branch contains design files only. No merge is needed to use them.
+Start with [the build brief](Build-brief.md) for panel placement, numeric steps and shortcut bindings.
+
 
 1. Read [the interaction spec and acceptance checks](Porygon-UX.md). Sections 2–5 cover the first implementation priorities. Section 11 maps the UI to the pinned Craft components.
 2. Download [Cameo-Craft.html](Cameo-Craft.html) and open it locally. Change the row count, preview Fill page, then cancel or add copies and undo. **Object → Group** opens the stacking exercise. **Design** switches between independent examples of Transform, Align, Modify and Style. **Notes** contains the entire spec.
