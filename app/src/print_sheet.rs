@@ -44,7 +44,7 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
             rgb.extend_from_slice(&px[..3]);
         }
         // transparency: any pixel below half alpha makes an SMask
-        let has_alpha = raster.rgba.chunks_exact(4).any(|px| px[3] < 128);
+        let has_alpha = raster.rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 128);
         let alpha: Vec<u8> = if has_alpha {
             raster.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect()
         } else {
@@ -121,16 +121,20 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
             continue;
         }
         let world = s.world();
-        let closed = world.len() > 1;
-        // fill: even-odd across all contours so holes stay open
+        // fill: even-odd across all contours so holes stay open. A single
+        // closed contour fills with plain f (f* on one subpath also works,
+        // but f is the honest operator for it).
         if let Some(fill) = s.fill {
             content.push_str(&format!("{} {} {} rg\n", fill[0] as f64 / 255.0, fill[1] as f64 / 255.0, fill[2] as f64 / 255.0));
+            let mut any_closed = false;
             for c in &world {
+                let is_closed = c.len() > 2 && c.first() == c.last();
+                any_closed |= is_closed;
                 let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, true));
+                content.push_str(&fmt_path(&pts, is_closed));
             }
-            if closed {
-                content.push_str("f*\n");
+            if any_closed {
+                content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
             }
         }
         // line
@@ -161,6 +165,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     }
 
     if marks.enabled {
+        content.push_str("0 G 0 g\n"); // marks are always black
         for (square, parts) in regmarks::all_marks(marks, w_mm, h_mm) {
             match marks.style {
                 crate::regmarks::RegStyle::Type1 => {
@@ -323,6 +328,9 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
 
 /// Artwork (any shape's frame) overlapping the marks or the sheet edge.
 pub fn artwork_overlaps_marks(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<String> {
+    if !marks.enabled {
+        return vec![];
+    }
     let ((ax0, ay0), (ax1, ay1)) = marks.cut_area(w_mm, h_mm);
     let mut names = vec![];
     for s in &doc.shapes {
@@ -336,7 +344,9 @@ pub fn artwork_overlaps_marks(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64)
 
 /// [`write_pdf`] with the cut lines drawn too.
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
-    marks.validate(w_mm, h_mm)?;
+    if marks.enabled {
+        marks.validate(w_mm, h_mm)?;
+    }
     let overlaps = artwork_overlaps_marks(doc, marks, w_mm, h_mm);
     if !overlaps.is_empty() {
         return Err(format!(
@@ -449,6 +459,30 @@ mod tests {
     }
 
     #[test]
+    fn mixed_images_keep_valid_mask_references() {
+        let mut d = Doc::default();
+        let op = craft::trace::Raster::new(2, 2, vec![255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]).unwrap();
+        let outline = vec![vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0), (0.0, 20.0), (0.0, 0.0)]];
+        let mut s1 = Shape::new(d.next_id(), Kind::Picture(crate::picture::PictureSpec::new("opaque".into(), op)), outline.clone()).unwrap();
+        s1.x = 30.0; s1.y = 30.0; s1.output = Output::Skip;
+        d.shapes.push(s1);
+        let mut rgba2 = vec![];
+        for i in 0..16 {
+            rgba2.extend_from_slice(&[0, 0, 255, if i % 2 == 0 { 255 } else { 0 }]);
+        }
+        let tr = craft::trace::Raster::new(4, 4, rgba2).unwrap();
+        let mut s2 = Shape::new(d.next_id(), Kind::Picture(crate::picture::PictureSpec::new("trans".into(), tr)), outline).unwrap();
+        s2.x = 60.0; s2.y = 30.0; s2.output = Output::Skip;
+        d.shapes.push(s2);
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Im0 5 0 R"), "image 0 ref");
+        assert!(text.contains("/Im1 6 0 R"), "image 1 ref");
+        assert!(text.contains("/SMask 8 0 R"), "smask ref on image 2");
+    }
+
+    #[test]
     fn pictures_are_embedded_as_image_xobjects() {
         let mut d = Doc::default();
         let a = d.next_id();
@@ -518,6 +552,27 @@ mod tests {
         let path = std::env::temp_dir().join("cameo-full.pdf");
         write_pdf_opts(&d, &m, 210.0, 297.0, &path, true).unwrap();
         println!("wrote {}", path.display());
+    }
+
+    #[test]
+    fn single_contour_fill_and_marks() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        let mut sh = Shape::drawn(a, Kind::Rect, 30.0, 30.0, 30.0, 30.0);
+        sh.fill = Some([200, 30, 30]);
+        sh.line = Some([0, 0, 0]);
+        d.shapes.push(sh);
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
+        let text = String::from_utf8_lossy(&pdf);
+        // the fill colour appears exactly once
+        assert_eq!(text.matches(" rg\n").count(), 1, "one fill; content: {}", {
+            let i = text.find(" rg\n").map(|i| &text[i-80..i+160]).unwrap_or("none");
+            i.to_string()
+        });
+        // the marks are black: 4 squares filled with 0 g
+        assert!(text.matches("0 g\n").count() >= 4, "black marks");
+        assert!(text.contains("f\n") || text.contains("f*\n"), "the square fills");
     }
 
     /// Sample with a picture + marks: /tmp/cameo-picture.pdf
