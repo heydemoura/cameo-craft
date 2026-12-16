@@ -218,6 +218,8 @@ struct Studio {
     stipple_spacing: Option<f64>,
     /// Registration marks for print and cut (printed with the sheet).
     marks: regmarks::RegMarks,
+    /// Print the cut lines on the sheet too (off: artwork and marks only).
+    print_cut_lines: bool,
     /// Style page: the colour channel, the hex field's last valid value, and
     /// colours typed this session (offered to the next selection)
     channel: doc::Channel,
@@ -291,6 +293,7 @@ impl Studio {
             stipple_spacing: Some(3.0),
             stipple_radius: Some(0.5),
             marks: regmarks::RegMarks::default(),
+            print_cut_lines: false,
             channel: doc::Channel::Fill,
             hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
             custom_colors: vec![],
@@ -451,7 +454,7 @@ impl Studio {
 
     fn save_sheet(&mut self, path: PathBuf) {
         let (w, h) = self.mat_area();
-        self.note = match print_sheet::write_pdf(&self.doc, &self.marks, w, h, &path) {
+        self.note = match print_sheet::write_pdf_opts(&self.doc, &self.marks, w, h, &path, self.print_cut_lines) {
             Ok(()) => format!("Saved the print sheet to {}", path.display()),
             Err(e) => format!("Couldn't save the print sheet: {e}"),
         };

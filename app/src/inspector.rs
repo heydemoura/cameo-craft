@@ -935,5 +935,6 @@ pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
         Text::new(format!("Keep the design inside {:.0} × {:.0} mm, clear of the marks.", x1 - x0, y1 - y0)).shade(Shade::Muted).show(ui);
         Text::new("Lining a cut up with printed marks isn't supported yet; this prints the sheet only.").shade(Shade::Muted).show(ui);
     }
+    Switch::new(Bind::bound(&mut s.print_cut_lines)).label("Print the cut lines too").show(ui);
     Button::command(Action::SaveSheet).show(ui);
 }
