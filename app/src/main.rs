@@ -901,15 +901,20 @@ impl ShellApp for Studio {
             d.show_pending(None::<&winit::window::Window>);
             let answers = d.take_answers();
             for (ask, answer) in answers {
-                if let Answer::Paths(paths) = answer
-                    && let Some(p) = paths.into_iter().next()
-                {
-                    match ask {
-                        Ask::OpenSvg => self.open_svg(p),
-                        Ask::TraceImage => self.trace_image(p),
-                        Ask::PlacePicture => self.place_picture(p),
-                        Ask::SaveSheet => self.save_sheet(p),
+                match (ask, answer) {
+                    (Ask::SaveSheet, Answer::Saved { path, .. }) => self.save_sheet(path),
+                    (ask, Answer::Paths(paths)) => {
+                        if let Some(p) = paths.into_iter().next() {
+                            match ask {
+                                Ask::OpenSvg => self.open_svg(p),
+                                Ask::TraceImage => self.trace_image(p),
+                                Ask::PlacePicture => self.place_picture(p),
+                                Ask::SaveSheet => self.save_sheet(p),
+                            }
+                        }
                     }
+                    (_, Answer::Unavailable(why)) => self.note = format!("File dialog unavailable: {why}"),
+                    _ => {}
                 }
             }
         }

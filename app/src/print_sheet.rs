@@ -92,8 +92,9 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
                     content.push_str(&fmt_path(&pts, true));
                     content.push_str("f\n");
                     content.push_str("1 g\n"); // white fill
-                    content.push_str("q W n "); // clip to the square path
+                    content.push_str("q ");
                     content.push_str(&fmt_path(&pts, true));
+                    content.push_str("W n ");
                     for cross_part in &parts {
                         let pts: Vec<(f64, f64)> = cross_part.iter().map(|&p| to_pt(p)).collect();
                         content.push_str(&fmt_path(&pts, true));
@@ -158,7 +159,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         format!(" /XObject << {} >>", list.join(" "))
     };
     objects.push(format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Contents 4 0 R /Resources << >>{xobjects} >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Contents 4 0 R /Resources <<{xobjects} >> >>",
         w = w,
         h = h
     ).into_bytes());

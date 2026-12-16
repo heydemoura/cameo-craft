@@ -147,4 +147,38 @@ mod tests {
         d.shapes.push(s);
         assert!(d.cut_contours().is_empty());
     }
+
+    #[test]
+    fn print_marks_keep_their_crosshair_and_do_not_erase_artwork() {
+        use crate::doc::Doc;
+        use crate::print_sheet::{SheetImage, sheet_pdf_with};
+        use crate::regmarks::RegMarks;
+        let marks = RegMarks {
+            enabled: true,
+            ..RegMarks::default()
+        };
+        // Intentionally overlap the first mark, so clipping against white paper can't hide a failure.
+        let red = SheetImage {
+            rgb: vec![255, 0, 0],
+            width: 1,
+            height: 1,
+            x: 0.0,
+            y: 0.0,
+            w: 25.0,
+            h: 25.0,
+        };
+        let bytes = sheet_pdf_with(&Doc::default(), &marks, 60.0, 60.0, &[red], false);
+        let pages = pdf_pages(bytes).unwrap();
+        let r = &pages[0].0;
+        let px = |mm: f64| (mm * PDF_DPI / MM_PER_INCH) as u32;
+        let sample = |x, y| r.pixel(px(x), px(y));
+        for (x, y) in marks.centres(60.0, 60.0) {
+            assert_eq!(sample(x - 2.0, y - 2.0), [0, 0, 0, 255], "black square");
+            assert_eq!(sample(x, y - 2.0), [255; 4], "vertical cross");
+            assert_eq!(sample(x - 2.0, y), [255; 4], "horizontal cross");
+        }
+        for point in [(3.0, 10.0), (17.0, 10.0), (10.0, 3.0), (10.0, 17.0)] {
+            assert_eq!(sample(point.0, point.1), [255, 0, 0, 255], "artwork immediately outside square");
+        }
+    }
 }
