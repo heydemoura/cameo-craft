@@ -323,4 +323,31 @@ mod tests {
         write_pdf(&d, &m, 210.0, 297.0, &path).unwrap();
         println!("wrote {}", path.display());
     }
+
+    /// Sample with a picture + marks: /tmp/cameo-picture.pdf
+    #[test]
+    #[ignore]
+    fn sample_picture() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        // a 4×4 checker, placed at 30,30 at 100×70 mm
+        let mut rgba = vec![];
+        for y in 0..4 {
+            for x in 0..4 {
+                let on = (x + y) % 2 == 0;
+                rgba.extend_from_slice(if on { &[30, 30, 30, 255] } else { &[240, 240, 240, 255] });
+            }
+        }
+        let px = craft::trace::Raster::new(4, 4, rgba).unwrap();
+        let outline = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 70.0), (0.0, 70.0), (0.0, 0.0)]];
+        let mut sh = Shape::new(a, Kind::Picture(crate::picture::PictureSpec::new("checker".into(), px)), outline).unwrap();
+        sh.x = 30.0;
+        sh.y = 30.0;
+        sh.output = Output::Skip;
+        d.shapes.push(sh);
+        let m = RegMarks { enabled: true, ..RegMarks::default() };
+        let path = std::env::temp_dir().join("cameo-picture.pdf");
+        write_pdf(&d, &m, 210.0, 297.0, &path).unwrap();
+        println!("wrote {}", path.display());
+    }
 }
