@@ -128,10 +128,8 @@ fn push_flat(out: &mut Vec<Contour>, path: craft::geom::BezPath) {
         }
         PathEl::LineTo(q) => cur.push((q.x, q.y)),
         PathEl::ClosePath => {
-            if let Some(&f) = cur.first() {
-                if cur.last() != Some(&f) {
-                    cur.push(f);
-                }
+            if let Some(&f) = cur.first().filter(|f| cur.last() != Some(f)) {
+                cur.push(f);
             }
             if cur.len() >= 3 {
                 out.push(std::mem::take(&mut cur));

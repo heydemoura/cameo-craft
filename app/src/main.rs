@@ -3,6 +3,7 @@
 
 mod canvas;
 mod chrome;
+mod clipboard;
 mod doc;
 mod machine;
 mod arrange;

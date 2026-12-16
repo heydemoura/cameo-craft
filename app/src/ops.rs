@@ -323,15 +323,13 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
     let mut pieces: Vec<PathData> = vec![];
     for (i, pi) in paths.iter().enumerate() {
         // piece i = pi minus the union of everything above it
-        let mut others = to_path(&[]);
         let mut acc_union: Option<PathData> = None;
         for (j, pj) in paths.iter().enumerate() {
             if i == j { continue; }
-            others = match &acc_union {
+            acc_union = Some(match &acc_union {
                 Some(u) => pathops::boolean(u, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Union),
                 None => pj.clone(),
-            };
-            acc_union = Some(others);
+            });
         }
         let piece = match acc_union {
             Some(u) => pathops::boolean(pi, FillRule::NonZero, &u, FillRule::NonZero, BoolOp::Difference),
