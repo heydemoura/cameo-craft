@@ -38,13 +38,12 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
     for s in &doc.shapes {
         let Kind::Picture(p) = &s.kind else { continue };
         let raster = &p.picture.0;
-        // RGBA → RGB, dropping alpha (pictures print on the sheet, opaque)
+        // Store RGB and the optional grayscale mask as separate PDF streams.
         let mut rgb = Vec::with_capacity((raster.width * raster.height * 3) as usize);
         for px in raster.rgba.as_chunks::<4>().0 {
             rgb.extend_from_slice(&px[..3]);
         }
-        // transparency: any pixel below half alpha makes an SMask
-        let has_alpha = raster.rgba.as_chunks::<4>().0.iter().any(|px| px[3] < 128);
+        let has_alpha = raster.rgba.as_chunks::<4>().0.iter().any(|px| px[3] != 255);
         let alpha: Vec<u8> = if has_alpha {
             raster.rgba.as_chunks::<4>().0.iter().map(|px| px[3]).collect()
         } else {
@@ -215,8 +214,9 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
             img.width, img.height, img.rgb.len()
         ).into_bytes());
     }
-    // SMask objects (alpha, grayscale)
-    for img in images.iter().filter(|i| i.has_alpha) {
+    // Keep the mask dictionaries and their stream bytes in the same order.
+    let masks: Vec<_> = images.iter().filter(|img| img.has_alpha).collect();
+    for img in &masks {
         objects.push(format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
             img.width, img.height, img.alpha.len()
@@ -244,9 +244,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
             } else {
                 // SMask objects follow the images
                 let smask_at = image_at - images.len();
-                if let Some(img) = images.get(smask_at) {
-                    out.extend_from_slice(&img.alpha);
-                }
+                out.extend_from_slice(&masks[smask_at].alpha);
             }
             out.extend_from_slice(b"\nendstream\n");
         }
@@ -510,6 +508,22 @@ mod tests {
         assert!(text.contains("/Im0 5 0 R"), "image 0 ref");
         assert!(text.contains("/Im1 6 0 R"), "image 1 ref");
         assert!(text.contains("/SMask 7 0 R"), "smask ref on image 2 → object 7");
+        let mask = [255u8, 0].repeat(8);
+        let stream = [b"\nstream\n".as_slice(), &mask, b"\nendstream\n"].concat();
+        assert!(pdf.windows(stream.len()).any(|s| s == stream), "missing striped alpha data");
+    }
+
+    #[test]
+    fn pictures_retain_partial_opacity_above_half() {
+        let rgba = [128, 192, 254, 255].into_iter().flat_map(|a| [255, 0, 0, a]).collect();
+        let raster = craft::trace::Raster::new(4, 1, rgba).unwrap();
+        let pic = crate::picture::PictureSpec::new("alpha".into(), raster);
+        let outline = pic.outline();
+        let mut d = Doc::default();
+        let id = d.next_id();
+        d.shapes.push(Shape::new(id, Kind::Picture(pic), outline).unwrap());
+        let images = images_of(&d).unwrap();
+        assert_eq!(images[0].alpha, [128, 192, 254, 255]);
     }
 
     #[test]
