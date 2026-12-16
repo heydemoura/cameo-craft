@@ -298,8 +298,15 @@ impl View {
                 let sq: Vec<Pos2> = square.iter().copied().map(to_s).collect();
                 draw.data_fill(&PaintShape::Polygon(sq.clone()), DataColor::new(Color32::BLACK));
                 draw.stroke(&PaintShape::Polygon(sq), StrokeWidth::Thin, edge);
+                // the cross shows only inside the square (as printed)
+                let Some((lo, hi)) = crate::doc::bounds(std::slice::from_ref(square)) else { continue };
                 for arm in arms {
-                    draw.data_fill(&PaintShape::Polygon(arm.iter().copied().map(to_s).collect()), DataColor::new(Color32::WHITE));
+                    let Some((a0, a1)) = crate::doc::bounds(std::slice::from_ref(arm)) else { continue };
+                    let (x0, y0, x1, y1) = (a0.0.max(lo.0), a0.1.max(lo.1), a1.0.min(hi.0), a1.1.min(hi.1));
+                    if x1 > x0 && y1 > y0 {
+                        let r = Rect::from_min_max(to_s((x0, y0)), to_s((x1, y1)));
+                        draw.data_fill(&PaintShape::Rect(r, CornerRadius::ZERO), DataColor::new(Color32::WHITE));
+                    }
                 }
             }
             for contour in &self.ghosts {
