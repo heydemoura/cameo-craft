@@ -109,10 +109,15 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     }
     // black strokes and fills for the marks
     content.push_str("0 G 0 g\n");
-    // the artwork: fills with holes (even-odd) then line strokes. Skip
-    // Pictures (drawn above as images) and Skip-output shapes.
+    // the artwork: fills with holes (even-odd) then line strokes. Style
+    // decides what prints (any shape with a colour), Output only decides
+    // what the blade does — a Skip shape with a colour still prints. Skip
+    // Pictures (drawn above as images).
     for s in doc.shapes.iter() {
-        if matches!(s.kind, crate::doc::Kind::Picture(_)) || !matches!(s.output, crate::doc::Output::Cut | crate::doc::Output::Sketch) {
+        if matches!(s.kind, crate::doc::Kind::Picture(_)) {
+            continue;
+        }
+        if s.fill.is_none() && s.line.is_none() {
             continue;
         }
         let world = s.world();
