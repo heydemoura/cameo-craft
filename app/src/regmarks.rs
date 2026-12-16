@@ -95,7 +95,7 @@ mod tests {
     #[test]
     fn cut_area_excludes_the_marks() {
         let r = RegMarks::default();
-        let ((x0, y0), (x1, y1)) = r.cut_area(210.0, 297.0);
+        let ((x0, y0), (x1, _)) = r.cut_area(210.0, 297.0);
         assert!(x0 > 5.0 + 10.0, "left cut starts past the marks");
         assert!(x1 < 210.0 - 15.0);
         // symmetric
