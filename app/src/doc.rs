@@ -269,6 +269,33 @@ impl Shape {
         self.output == Output::Cut && !matches!(self.kind, Kind::Picture(_))
     }
 
+    pub fn padded(&self) -> bool {
+        self.is_cut() && matches!(&self.kind, Kind::Trace(t) if t.padding.mm > 0.)
+    }
+
+    /// Only the blade path is padded. Keep the ink, selection bounds and
+    /// original pixel outlines unchanged, including after repeated edits.
+    pub fn cut_paths(&self) -> Result<Vec<Contour>, String> {
+        let Kind::Trace(t) = &self.kind else { return Ok(self.world()) };
+        if !self.padded() {
+            return Ok(self.world());
+        }
+        let ((x0, y0), (x1, y1)) = self.bounds;
+        let sx = self.w / (x1 - x0);
+        let sy = self.h / (y1 - y0);
+        let local = self.base.iter().map(|c| {
+            c.iter().map(|&(x, y)| ((x - x0) * sx, (y - y0) * sy)).collect()
+        }).collect();
+        let mut paths = t.padding.paths(local, t.mode)
+            .ok_or_else(|| format!("Could not pad {}. Reduce Cut padding or set it to 0 mm.", self.name()))?;
+        for p in paths.iter_mut().flatten() {
+            let x = if self.flip_x { self.w - p.0 } else { p.0 };
+            let y = if self.flip_y { self.h - p.1 } else { p.1 };
+            *p = self.turn((self.x + x, self.y + y));
+        }
+        Ok(paths)
+    }
+
     /// A drawn kind fitted to a box.
     pub fn drawn(id: u64, kind: Kind, x: f64, y: f64, w: f64, h: f64) -> Shape {
         let mut s = Shape::new(id, kind.clone(), kind.outline()).expect("drawn kinds have outlines");
@@ -341,14 +368,10 @@ impl Shape {
     /// Whether `p` lies on the outline (within `tol` mm) or inside a closed contour.
     pub fn hit(&self, p: Pt, tol: f64) -> bool {
         let world = self.world();
-        for c in &world {
-            for s in c.windows(2) {
-                if seg_dist(p, s[0], s[1]) <= tol {
-                    return true;
-                }
-            }
-        }
-        world.iter().filter(|c| c.len() > 2 && c.first() == c.last()).any(|c| inside(p, c))
+        let on_edge = |c: &Contour| c.windows(2).any(|s| seg_dist(p, s[0], s[1]) <= tol);
+        world.iter().any(on_edge)
+            || world.iter().filter(|c| c.len() > 2 && c.first() == c.last()).any(|c| inside(p, c))
+            || (self.padded() && self.cut_paths().is_ok_and(|cs| cs.iter().any(on_edge)))
     }
 }
 
@@ -586,11 +609,16 @@ impl Doc {
 
     /// The outlines the blade follows, top to bottom of the drawing order.
     pub fn cut_contours(&self) -> Vec<Contour> {
-        self.shapes
-            .iter()
-            .filter(|s| s.is_cut())
-            .flat_map(|s| s.world())
-            .collect()
+        // Never preview or send a partial job when any offset failed.
+        self.try_cut_contours().unwrap_or_default()
+    }
+
+    pub fn try_cut_contours(&self) -> Result<Vec<Contour>, String> {
+        let mut paths = vec![];
+        for shape in self.shapes.iter().filter(|s| s.is_cut()) {
+            paths.extend(shape.cut_paths()?);
+        }
+        Ok(paths)
     }
 }
 

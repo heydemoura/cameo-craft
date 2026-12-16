@@ -101,15 +101,10 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     // print-and-cut default prints the artwork; the cutter does the lines)
     if print_cut_lines {
         content.push_str("0 G 0 g\n");
-        for s in doc.shapes.iter() {
-            if !s.is_cut() {
-                continue;
-            }
-            for c in s.world() {
-                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-                content.push_str("S\n");
-            }
+        for c in doc.cut_contours() {
+            let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
+            content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+            content.push_str("S\n");
         }
     }
 
@@ -244,13 +239,20 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
 }
 
 /// Share the page's border and corner exclusions with both output paths.
-pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64) -> Result<(), String> {
-    let Some(guides) = marks.guides((w, h)) else { return Ok(()) };
-    marks.validate(w, h)?;
-    let names: Vec<_> = doc.shapes.iter()
-        .filter(|s| s.world().iter().any(|c| !guides.allows(c)))
-        .map(|s| s.name())
-        .collect();
+pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_lines: bool) -> Result<(), String> {
+    let guides = marks.guides((w, h));
+    if guides.is_some() {
+        marks.validate(w, h)?;
+    }
+    let mut names = vec![];
+    for s in &doc.shapes {
+        let cuts = if s.padded() && (guides.is_some() || print_cut_lines) { s.cut_paths()? } else { vec![] };
+        if let Some(guides) = &guides
+            && s.world().iter().chain(&cuts).any(|c| !guides.allows(c))
+        {
+            names.push(s.name());
+        }
+    }
     if !names.is_empty() {
         return Err(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")));
     }
@@ -259,7 +261,7 @@ pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64) -> Result<(), 
 
 /// [`write_pdf`] with the cut lines drawn too.
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
-    check_artwork(doc, marks, w_mm, h_mm)?;
+    check_artwork(doc, marks, w_mm, h_mm, print_cut_lines)?;
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
@@ -392,14 +394,14 @@ mod tests {
         let mut marks = RegMarks { enabled: true, ..RegMarks::default() };
         d.shapes[0].x = 20.0;
         d.shapes[0].y = 20.0;
-        assert!(check_artwork(&d, &marks, 210.0, 297.0).unwrap_err().contains("Rectangle"));
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).unwrap_err().contains("Rectangle"));
         d.shapes[0].x = 50.0;
-        assert!(check_artwork(&d, &marks, 210.0, 297.0).is_ok());
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_ok());
         marks.length_mm = marks.thickness_mm;
-        assert!(check_artwork(&d, &marks, 210.0, 297.0).is_err());
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_err());
         marks.enabled = false;
         d.shapes[0].x = 0.0;
-        assert!(check_artwork(&d, &marks, 210.0, 297.0).is_ok());
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_ok());
     }
 
     #[test]

@@ -309,7 +309,7 @@ impl View {
                     if let Some([r, g, b]) = shape.line {
                         let width = DataWidth::points((view.zoom as f32 * 25.4 / 96.0).max(draw.width(StrokeWidth::Thin)));
                         draw.stroke_path(pts(), width, DataColor::new(Color32::from_rgb(r, g, b)));
-                    } else if !preview && (shape.fill.is_none() || !closed(&contour)) {
+                    } else if !preview && !shape.padded() && (shape.fill.is_none() || !closed(&contour)) {
                         draw.stroke_path(pts(), StrokeWidth::Hairline, style.color(colors.overlay.grid));
                     }
                 }
@@ -329,6 +329,18 @@ impl View {
                     draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
                 }
                 return;
+            }
+            // Padded cuts are guides only. Draw above the ink so the margin
+            // is visible as it changes without adding a printable stroke.
+            for shape in doc.shapes.iter().filter(|s| s.padded()) {
+                match shape.cut_paths() {
+                    Ok(paths) => for path in paths {
+                        draw.stroke_path(path.into_iter().map(to_s).collect(), StrokeWidth::Thin, style.color(colors.data.red));
+                    },
+                    Err(_) => for path in shape.world() {
+                        draw.stroke_path(path.into_iter().map(to_s).collect(), StrokeWidth::Hairline, style.color(colors.overlay.grid));
+                    },
+                }
             }
             let accent = style.color(colors.overlay.line);
             if let Some(guides) = mat.guides {

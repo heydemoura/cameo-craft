@@ -51,6 +51,25 @@ pub(crate) fn flatten_path(p: &PathData, tol: f64) -> Vec<Contour> {
     out
 }
 
+/// Offset all the contours of one trace together. Even-odd winding keeps
+/// holes open until the margin fills them, and overlapping margins unite.
+pub fn pad_trace(cs: &[Contour], mm: f64, silhouettes: bool) -> Option<Vec<Contour>> {
+    let region = pathops::try_normalize(&to_path(cs), FillRule::EvenOdd).ok()?;
+    let grown = pathops::try_offset_path(&region, mm, Join::Round, 4.0).ok()?;
+    let mut paths = from_path(&grown);
+    if paths.is_empty() || paths.iter().any(|c| c.len() < 4 || c.first() != c.last()) {
+        return None;
+    }
+    if silhouettes && paths.len() > 1 {
+        // A margin can seal the mouth of a C, creating a new hole. Craft
+        // orients holes opposite to exteriors. The largest ring is exterior.
+        let area = |c: &Contour| c.windows(2).map(|p| p[0].0 * p[1].1 - p[1].0 * p[0].1).sum::<f64>();
+        let outer = paths.iter().map(area).max_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+        paths.retain(|c| area(c).signum() == outer.signum());
+    }
+    Some(paths)
+}
+
 /// Only closed outlines take part in fills; open lines can't be welded.
 fn closed_only(cs: Vec<Contour>) -> Vec<Contour> {
     cs.into_iter().filter(|c| c.len() > 3 && c.first() == c.last()).collect()

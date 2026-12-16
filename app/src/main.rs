@@ -199,6 +199,7 @@ struct Studio {
     command: String,
     ask: Option<Ask>,
     trace_request: Option<TraceSource>,
+    padding_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
     doc: Doc,
     view: View,
@@ -282,6 +283,7 @@ impl Studio {
             command: String::new(),
             ask: None,
             trace_request: None,
+            padding_gesture: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
             doc: Doc::default(),
             view: View::default(),
@@ -365,7 +367,7 @@ impl Studio {
             return;
         }
         let (w, h) = self.paper.area();
-        if let Err(why) = print_sheet::check_artwork(&self.doc, &self.marks, w, h) {
+        if let Err(why) = print_sheet::check_artwork(&self.doc, &self.marks, w, h, self.print_cut_lines) {
             self.note = why;
             return;
         }
@@ -375,11 +377,9 @@ impl Studio {
             return;
         }
         if !save && !self.marks.enabled && !self.doc.shapes.iter().any(|s| {
-            if !(s.has_artwork() || (self.print_cut_lines && s.is_cut())) {
-                return false;
-            }
-            let ((x, y), (r, b)) = s.world_bounds();
-            x <= w && y <= h && r >= 0. && b >= 0.
+            let visible = |((x, y), (r, b)): (doc::Pt, doc::Pt)| x <= w && y <= h && r >= 0. && b >= 0.;
+            (s.has_artwork() && visible(s.world_bounds()))
+                || (self.print_cut_lines && s.is_cut() && s.cut_paths().ok().and_then(|cs| doc::bounds(&cs)).is_some_and(visible))
         }) {
             self.note = "Add artwork on the page or choose a fill or line colour before printing.".into();
             return;
@@ -439,6 +439,9 @@ impl Studio {
 
     fn path_problem(&self, cs: &[doc::Contour]) -> Option<String> {
         if cs.is_empty() {
+            if let Err(why) = self.doc.try_cut_contours() {
+                return Some(why);
+            }
             return Some("No cut paths. Draw a shape or trace an image in Design.".into());
         }
         let (w, h) = self.mat_area();
@@ -652,6 +655,8 @@ impl Studio {
         shape.line = None;
         shape.fill = None;
         self.doc.add(shape);
+        self.reveal = Some(Panel::Design);
+        self.page = inspector::Page::Transform;
         let paths = if n == 1 { "1 cut path".into() } else { format!("{n} cut paths") };
         self.note = format!("Added {paths}. Group the trace and picture to move them together.");
     }
@@ -676,6 +681,8 @@ impl Studio {
                     (s.w, s.h) = (s.w * k, s.h * k);
                     (s.x, s.y) = self.placement_area((s.w, s.h)).0;
                     self.doc.add(s);
+                    self.reveal = Some(Panel::Design);
+                    self.page = inspector::Page::Transform;
                     self.note = format!("Traced {name}. Adjust it in Properties.");
                 }
             }
@@ -821,6 +828,9 @@ fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &m
     let mut t = spec.clone();
     let modes = [Entry::new(TraceMode::Lines, "Image lines"), Entry::new(TraceMode::Silhouettes, "Silhouettes")];
     Segmented::new("Trace mode", Bind::bound(&mut t.mode), &modes).show(ui);
+    if edited.is_cut() {
+        inspector::padding_field(ui, s, edited.id, spec.padding.mm);
+    }
     let (label, target) = match t.mode {
         TraceMode::Lines => ("Threshold", &mut t.threshold),
         TraceMode::Silhouettes => ("Minimum contrast", &mut t.min_contrast),
@@ -850,8 +860,11 @@ fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &m
     if t != *spec {
         match trace::outline(&t) {
             Ok(cs) => {
-                s.note = format!("{} cut {}", cs.len(), if cs.len() == 1 { "path" } else { "paths" });
                 edited.retrace(t, cs);
+                s.note = match edited.cut_paths() {
+                    Ok(paths) => format!("{} cut {}", paths.len(), if paths.len() == 1 { "path" } else { "paths" }),
+                    Err(why) => why,
+                };
             }
             Err(e) => s.note = format!("{e:#}"),
         }
@@ -1002,6 +1015,19 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     }
     let (w, h) = s.mat_area();
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
+    // A lone trace is unambiguous even when grouped with its picture.
+    // With several traces, only offer the selected one and name it.
+    let traces: Vec<_> = s.doc.shapes.iter().filter_map(|shape| match &shape.kind {
+        Kind::Trace(t) if shape.is_cut() => Some((shape.id, t.padding.mm, &t.name)),
+        _ => None,
+    }).collect();
+    let mut targets = traces.iter().filter(|(id, _, _)| traces.len() == 1 || s.doc.selected.contains(id));
+    if let (Some(&(id, mm, name)), None) = (targets.next(), targets.next()) {
+        if traces.len() > 1 {
+            Text::new(format!("Trace · {name}")).show(ui);
+        }
+        inspector::padding_field(ui, s, id, mm);
+    }
     let paths = s.doc.cut_contours();
     let n = paths.len();
     Text::new(format!("{n} cut {} in red", if n == 1 { "path" } else { "paths" })).show(ui);
@@ -1033,11 +1059,9 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Print").show(ui, |ui, _| {
         let (w, h) = s.paper.area();
         if !s.marks.enabled && s.doc.shapes.iter().any(|shape| {
-            if !(shape.has_artwork() || (s.print_cut_lines && shape.is_cut())) {
-                return false;
-            }
             let outside = |(x, y): doc::Pt| x < -1e-6 || y < -1e-6 || x > w + 1e-6 || y > h + 1e-6;
-            shape.corners().into_iter().any(outside) && shape.world().into_iter().flatten().any(outside)
+            (shape.has_artwork() && shape.corners().into_iter().any(outside) && shape.world().into_iter().flatten().any(outside))
+                || (s.print_cut_lines && shape.is_cut() && shape.cut_paths().is_ok_and(|cs| cs.into_iter().flatten().any(outside)))
         }) {
             Notice::new(Tone::Warn, "Artwork beyond the paper edges will be cropped when printed.").show(ui);
         }
@@ -1082,8 +1106,14 @@ impl ShellApp for Studio {
             }
             if self.preview { continue; }
             match EditCommands::from_ref(&fired.command) {
-                Some(EditCommands::Undo) => self.doc.undo(),
-                Some(EditCommands::Redo) => self.doc.redo(),
+                Some(EditCommands::Undo) => {
+                    self.doc.undo();
+                    self.note.clear();
+                }
+                Some(EditCommands::Redo) => {
+                    self.doc.redo();
+                    self.note.clear();
+                }
                 Some(EditCommands::SelectAll) => self.doc.select_all(),
                 Some(EditCommands::Delete) => self.doc.delete_selected(),
                 Some(c @ (EditCommands::Cut | EditCommands::Copy | EditCommands::Paste)) => self.clip(c),
@@ -1267,6 +1297,49 @@ mod tests {
             s.finish_trace_request(Some(mode));
             assert_eq!(s.ask.take(), Some(Ask::TraceImage(mode)));
         }
+    }
+
+    #[test]
+    fn padding_is_shared_by_preview_send_and_optional_print_lines_only() {
+        let mut s = with_rectangle();
+        let image = craft::trace::Raster::from_fn(20, 20, |_, _| [0, 0, 0, 255]);
+        let mut spec = trace::TraceSpec::new("sticker".into(), &image, TraceMode::Silhouettes);
+        s.doc.shapes[0].kind = Kind::Trace(spec.clone());
+        let sheet = |s: &Studio, lines| print_sheet::sheet_pdf(&s.doc, &s.marks, 210., 297., lines);
+        let ink = sheet(&s, false);
+        let original = sheet(&s, true);
+        let unpadded = s.doc.cut_contours();
+        s.doc.checkpoint();
+        spec.padding.mm = 2.;
+        s.doc.shapes[0].kind = Kind::Trace(spec);
+        let paths = s.doc.cut_contours();
+        assert_eq!(doc::bounds(&paths), Some(((38., 38.), (62., 62.))));
+        assert_eq!(s.job_contours(Job::Design), paths);
+        assert_eq!(sheet(&s, false), ink);
+        assert_ne!(sheet(&s, true), original);
+        s.doc.shapes[0].output = doc::Output::Skip;
+        assert!(s.job_contours(Job::Design).is_empty());
+        s.doc.undo();
+        assert_eq!(s.doc.cut_contours(), unpadded);
+        s.doc.redo();
+        s.doc.shapes[0].output = doc::Output::Cut;
+        assert_eq!(s.doc.cut_contours(), paths);
+    }
+
+    #[test]
+    fn padding_is_included_in_mat_and_registration_limits() {
+        let mut s = with_rectangle();
+        let image = craft::trace::Raster::from_fn(20, 20, |_, _| [0, 0, 0, 255]);
+        let mut spec = trace::TraceSpec::new("edge".into(), &image, TraceMode::Lines);
+        spec.padding.mm = 2.;
+        s.doc.shapes[0].kind = Kind::Trace(spec);
+        s.doc.shapes[0].x = 1.;
+        assert!(s.path_problem(&s.job_contours(Job::Design)).unwrap().contains("outside"));
+        s.marks.enabled = true;
+        s.doc.shapes[0].x = s.marks.inset_mm + 1.;
+        assert!(print_sheet::check_artwork(&s.doc, &s.marks, 210., 297., false).unwrap_err().contains("edge"));
+        s.doc.shapes[0].x += 2.;
+        assert!(print_sheet::check_artwork(&s.doc, &s.marks, 210., 297., false).is_ok());
     }
 
     #[test]

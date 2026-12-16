@@ -86,6 +86,46 @@ impl Studio {
     }
 }
 
+/// The same physical clearance control in Properties and Cut Preview.
+/// Padding is downstream of tracing, so changing it never reprocesses pixels.
+pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
+    let mut value = mm;
+    let mut gesture = None;
+    FieldGroup::new("Trace clearance").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Cut padding").show(ui, |ui, _| {
+            let out = SliderField::new("Cut padding", Bind::bound(&mut value), 0.0..=10.0)
+                .layout(SliderFieldLayout::Inline)
+                .field_sizing(Sizing::Content)
+                .unit("mm")
+                .step(0.1)
+                .typed_decimals(2)
+                .field_decimals(FieldDecimals::AtMost(2))
+                .enabled(!s.cutting)
+                .show(ui);
+            gesture = out.edit.events.iter().find_map(EditEvent::id);
+        });
+    });
+    if value != mm && value.is_finite() {
+        // Begin can precede the first changed value. Only coalesce updates
+        // of the same gesture, never the preceding Trace command.
+        let new_step = gesture.is_none() || gesture != s.padding_gesture;
+        s.padding_gesture = gesture;
+        s.edit_step(new_step, |doc| {
+            doc.checkpoint();
+            if let Some(Shape { kind: Kind::Trace(t), .. }) = doc.shapes.iter_mut().find(|sh| sh.id == id) {
+                t.padding.mm = value;
+            }
+        });
+        s.confirm = None;
+        if let Some(sh) = s.doc.shapes.iter().find(|sh| sh.id == id) {
+            s.note = match sh.cut_paths() {
+                Ok(cs) => format!("{} cut {} · {value} mm padding", cs.len(), if cs.len() == 1 { "path" } else { "paths" }),
+                Err(why) => why,
+            };
+        }
+    }
+}
+
 // ---------------------------------------------------------------- Objects
 
 /// One row of the Objects tree: a whole unit (a shape, or an outer group).

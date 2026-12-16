@@ -38,6 +38,13 @@ To change the mode, select the trace in Objects and open **Properties → Transf
 In Silhouettes, lower **Minimum contrast** to include fainter colours or increase it
 to exclude background noise. Group the trace with the picture to move them together.
 
+Use **Cut padding** in either trace mode to leave a margin around the artwork.
+Drag the slider or type a distance from 0 to 10 mm. The red guide follows the
+cut and the printed artwork keeps its size. Set it to 0 for the original outline.
+Nearby outlines in the same trace can join when their margins overlap. In
+**Image lines**, padding also shrinks holes. You can adjust the margin again
+in **Cut Preview**. For multiple traces, select the one you want in Design first.
+
 Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
 **Show artwork** to inspect just the paths. Pictures and objects set to Skip
 stay out of the cut. **Design** returns to your page.

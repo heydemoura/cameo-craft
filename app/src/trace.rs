@@ -1,6 +1,6 @@
 //! Trace image details or the outer silhouettes of separate objects with craft-trace.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use craft::trace::{self as ct, Mode, Raster, TraceParams};
@@ -27,12 +27,51 @@ pub enum TraceMode {
     Silhouettes,
 }
 
+/// Physical clearance from the ink. Only the distance belongs to the
+/// document. Share one derived outline across repaints and undo snapshots.
+#[derive(Clone, Default, Debug)]
+pub struct Padding {
+    pub mm: f64,
+    cache: Arc<Mutex<Option<Offset>>>,
+}
+
+#[derive(Debug)]
+struct Offset {
+    mode: TraceMode,
+    mm: f64,
+    source: Vec<Contour>,
+    paths: Option<Vec<Contour>>,
+}
+
+impl PartialEq for Padding {
+    fn eq(&self, other: &Self) -> bool {
+        self.mm == other.mm
+    }
+}
+
+impl Padding {
+    /// Coordinates are scaled to mm but still local. Moving, rotating and
+    /// flipping the trace can reuse the same (expensive) planar offset.
+    pub fn paths(&self, source: Vec<Contour>, mode: TraceMode) -> Option<Vec<Contour>> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.as_ref()
+            && hit.mm == self.mm && hit.mode == mode && hit.source == source
+        {
+            return hit.paths.clone();
+        }
+        let paths = crate::ops::pad_trace(&source, self.mm, mode == TraceMode::Silhouettes);
+        *cache = Some(Offset { mm: self.mm, mode, source, paths: paths.clone() });
+        paths
+    }
+}
+
 /// What a traced shape was made from and how.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TraceSpec {
     pub name: String,
     pub picture: Picture,
     pub mode: TraceMode,
+    pub padding: Padding,
     /// Per-pixel distance from the background, shared across edits and undo.
     contrast: Arc<[u8]>,
     pub min_contrast: u8,
@@ -54,6 +93,7 @@ impl TraceSpec {
             name,
             picture: Picture(Arc::new(flat)),
             mode,
+            padding: Padding::default(),
             contrast: contrast.into(),
             min_contrast,
             threshold: 128,
@@ -244,6 +284,63 @@ mod tests {
         assert!(outline(&inv).is_ok());
     }
 
+    fn rectangle(x: f64, y: f64, w: f64, h: f64) -> Contour {
+        vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]
+    }
+
+    #[test]
+    fn padding_rounds_corners_shrinks_holes_and_unites_overlaps() {
+        let rect = rectangle(0., 0., 20., 10.);
+        let pad = |cs: &[Contour]| crate::ops::pad_trace(cs, 2., false).unwrap();
+        let padded = pad(std::slice::from_ref(&rect));
+        assert_eq!(padded.len(), 1);
+        let area = padded[0].windows(2).map(|p| p[0].0 * p[1].1 - p[1].0 * p[0].1).sum::<f64>().abs() / 2.;
+        assert!((area - (320. + 4. * std::f64::consts::PI)).abs() < 0.3, "{area}");
+        let ring = pad(&[rect.clone(), rectangle(5., 2., 10., 6.)]);
+        assert_eq!(ring.len(), 2);
+        assert!(ring.iter().any(|c| crate::doc::bounds(std::slice::from_ref(c)) == Some(((7., 4.), (13., 6.)))));
+        assert_eq!(pad(&[rect.clone(), rectangle(23., 0., 10., 8.)]).len(), 1);
+        assert_eq!(pad(&[rect, rectangle(25., 0., 10., 8.)]).len(), 2);
+    }
+
+    #[test]
+    fn padding_a_silhouette_never_adds_an_interior_cut_when_a_notch_closes() {
+        let c = vec![(0., 0.), (20., 0.), (20., 9.), (15., 9.), (15., 5.), (5., 5.), (5., 15.),
+                     (15., 15.), (15., 11.), (20., 11.), (20., 20.), (0., 20.), (0., 0.)];
+        let pad = Padding { mm: 2., ..Padding::default() };
+        assert_eq!(pad.paths(vec![c.clone()], TraceMode::Lines).unwrap().len(), 2);
+        assert_eq!(pad.paths(vec![c], TraceMode::Silhouettes).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn padding_stays_in_mm_through_transforms_and_retracing() {
+        use crate::doc::{Kind, Shape, bounds};
+        let img = Raster::from_fn(30, 30, |_, _| [255; 4]);
+        let mut spec = TraceSpec::new("label".into(), &img, TraceMode::Lines);
+        let mut sh = Shape::new(1, Kind::Trace(spec.clone()), vec![rectangle(5., 5., 20., 10.)]).unwrap();
+        assert_eq!(sh.cut_paths().unwrap(), sh.world());
+        spec.padding.mm = 2.;
+        sh.kind = Kind::Trace(spec.clone());
+        assert_eq!(bounds(&sh.cut_paths().unwrap()), Some(((3., 3.), (27., 17.))));
+        assert!(sh.hit((3., 10.), 0.1), "visible padding is selectable");
+        sh.w *= 2.;
+        sh.h *= 3.;
+        sh.flip_x = true;
+        sh.rot = 90.;
+        sh.x = 50.;
+        sh.y = 50.;
+        let check = |sh: &Shape| {
+            let ((x, y), (r, b)) = sh.world_bounds();
+            let ((a, d), (e, f)) = bounds(&sh.cut_paths().unwrap()).unwrap();
+            for margin in [x - a, y - d, e - r, f - b] {
+                assert!((margin - 2.).abs() < 0.001, "{margin}");
+            }
+        };
+        check(&sh);
+        sh.retrace(spec, vec![rectangle(7., 4., 10., 12.)]);
+        check(&sh);
+    }
+
     fn silhouettes_of(image: &Raster) -> Vec<Contour> {
         let spec = TraceSpec::new("objects".into(), image, TraceMode::Silhouettes);
         let paths = outline(&spec).expect("find the objects");
@@ -264,6 +361,7 @@ mod tests {
         spec.mode = TraceMode::Silhouettes;
         let paths = outline(&spec).unwrap();
         assert_eq!(paths.len(), 6);
+        assert_eq!(crate::ops::pad_trace(&paths, 2., true).unwrap().len(), 6);
         for c in paths {
             let ((x, y), (r, b)) = crate::doc::bounds(&[c]).unwrap();
             assert!((80.0..88.0).contains(&(r - x)) && (70.0..84.0).contains(&(b - y)));
