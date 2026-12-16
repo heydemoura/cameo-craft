@@ -43,6 +43,8 @@ pub(super) enum Action {
     Redo,
     #[command(label = "Paste in front", default = "Cmd+Shift+V")]
     PasteInFront,
+    #[command(label = "Select by colour…", icon = "palette")]
+    SelectByColor,
     #[command(label = "Bring to front", default = "Cmd+Shift+]")]
     Front,
     #[command(label = "Bring forward", default = "Cmd+]")]
@@ -87,6 +89,10 @@ impl Studio {
                 if let Err(e) = self.clipboard.paste_in_front(&mut self.doc, None) {
                     self.note = e;
                 }
+            }
+            Action::SelectByColor => {
+                self.page = super::inspector::Page::Style;
+                self.note = "Choose Fill or Line, then a colour under Select by colour.".into();
             }
             Action::Front => self.doc.bring_to_front(),
             Action::Forward => self.doc.step(true),
@@ -163,6 +169,7 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                         MenuItem::command(Action::PasteInFront).enabled(s.clipboard.can_paste()).show(ui);
                         Divider::horizontal().show(ui);
                         MenuItem::command(EditCommands::SelectAll).show(ui);
+                        MenuItem::command(Action::SelectByColor).show(ui);
                         MenuItem::command(Action::Duplicate).enabled(selected).show(ui);
                         MenuItem::command(EditCommands::Delete).enabled(selected).show(ui);
                         MenuItem::command(Action::FlipX).enabled(selected).show(ui);

@@ -7,13 +7,13 @@ use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
     ZoomScheme,
 };
-use craft::egui::{CornerRadius, Pos2, Rect, Ui, Vec2};
+use craft::egui::{Color32, CornerRadius, Pos2, Rect, Ui, Vec2};
 use craft::ui::canvas::{
     Canvas, NavigationOptions, PageFrame, Pasteboard, PasteboardColor, RulerText, Rulers, ViewTarget, WheelScheme, pan,
 };
 use craft::ui::canvas_controls::CanvasGrid;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft::ui::primitives::{HandleShape, PaintShape, StrokeWidth};
+use craft::ui::primitives::{HandleShape, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::{Env, UnitKind, with_env};
 use craft::ui::runtime::{cursor, keys, measure, pointer};
 use craft::ui::style::{DataColor, StateSet, rgba_color};
@@ -228,12 +228,31 @@ impl View {
         let handles = tokens.size.handle;
         space.paint_overlay(ui, |draw, style| {
             for shape in &doc.shapes {
-                let ink = style.color(match shape.output {
-                    Output::Cut => colors.status.bad.fg,
-                    Output::Sketch => colors.status.info.fg,
-                    Output::Skip => colors.text.muted,
-                });
-                for contour in shape.world() {
+                let world = shape.world();
+                if let Some([r, g, b]) = shape.fill {
+                    // even-odd: a contour inside an odd number of others is a hole
+                    let lane = DataColor::new(rgba_color(colors.surface.lane));
+                    let fill = DataColor::new(Color32::from_rgb(r, g, b));
+                    let mut order: Vec<(usize, &Contour)> = world.iter().map(|c| (nesting(c, &world), c)).collect();
+                    order.sort_by_key(|(depth, _)| *depth);
+                    for (depth, c) in order {
+                        let pts: Vec<Pos2> = c.iter().copied().map(to_s).collect();
+                        if pts.len() >= 3 {
+                            draw.data_fill(&PaintShape::Polygon(pts), if depth % 2 == 0 { fill } else { lane });
+                        }
+                    }
+                }
+                let ink: StrokeColor = match shape.line {
+                    Some([r, g, b]) => DataColor::new(Color32::from_rgb(r, g, b)).into(),
+                    None => style
+                        .color(match shape.output {
+                            Output::Cut => colors.status.bad.fg,
+                            Output::Sketch => colors.status.info.fg,
+                            Output::Skip => colors.text.muted,
+                        })
+                        .into(),
+                };
+                for contour in world {
                     draw.stroke_path(contour.into_iter().map(to_s).collect(), StrokeWidth::Medium, ink);
                 }
             }
@@ -495,6 +514,24 @@ impl View {
         }
         changed
     }
+}
+
+/// How many other contours of `all` contain `c` (by its first point).
+fn nesting(c: &Contour, all: &[Contour]) -> usize {
+    let Some(&p) = c.first() else { return 0 };
+    all.iter().filter(|o| !std::ptr::eq(*o, c) && inside(p, o)).count()
+}
+
+fn inside(p: Pt, poly: &Contour) -> bool {
+    let mut odd = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
+            odd = !odd;
+        }
+    }
+    odd
 }
 
 fn snap_to(step: f64, p: Pt) -> Pt {

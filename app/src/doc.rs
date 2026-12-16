@@ -87,8 +87,86 @@ pub struct Shape {
     pub flip_y: bool,
     /// What the machine does with this shape.
     pub output: Output,
+    /// Appearance only: the fill and line colours (None: no fill / the
+    /// output's colour). Colour never changes what is sent.
+    pub fill: Option<Rgb>,
+    pub line: Option<Rgb>,
     /// The groups it belongs to, outermost first (empty: not grouped).
     pub group: Vec<u64>,
+}
+
+/// An sRGB colour, 8 bits a channel.
+pub type Rgb = [u8; 3];
+
+/// Which colour of a shape: its fill or its line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Channel {
+    #[default]
+    Fill,
+    Line,
+}
+
+impl Shape {
+    pub fn color(&self, c: Channel) -> Option<Rgb> {
+        match c {
+            Channel::Fill => self.fill,
+            Channel::Line => self.line,
+        }
+    }
+    pub fn set_color(&mut self, c: Channel, v: Option<Rgb>) {
+        match c {
+            Channel::Fill => self.fill = v,
+            Channel::Line => self.line = v,
+        }
+    }
+}
+
+impl Doc {
+    /// The distinct colours the document uses on `c`, in stack order.
+    pub fn colors(&self, c: Channel) -> Vec<Rgb> {
+        let mut out: Vec<Rgb> = vec![];
+        for s in &self.shapes {
+            if let Some(v) = s.color(c)
+                && !out.contains(&v)
+            {
+                out.push(v);
+            }
+        }
+        out
+    }
+
+    /// Selects the shapes whose `c` colour is `v` (with their outer groups);
+    /// `add` keeps the current selection. Returns how many leaves matched;
+    /// none leaves the selection alone.
+    pub fn select_by_color(&mut self, c: Channel, v: Option<Rgb>, add: bool) -> usize {
+        let hits: Vec<u64> = self.shapes.iter().filter(|s| s.color(c) == v).map(|s| s.id).collect();
+        if hits.is_empty() {
+            return 0;
+        }
+        if !add {
+            self.selected.clear();
+        }
+        for id in &hits {
+            if !self.selected.contains(id) {
+                self.selected.push(*id);
+            }
+        }
+        self.complete_groups();
+        self.touched();
+        hits.len()
+    }
+
+    /// Sets the selection's `c` colour, one undo step.
+    pub fn set_selection_color(&mut self, c: Channel, v: Option<Rgb>) {
+        if self.selection().all(|s| s.color(c) == v) {
+            return;
+        }
+        self.checkpoint();
+        for s in self.selection_mut() {
+            s.set_color(c, v);
+        }
+        self.touched();
+    }
 }
 
 /// What the machine does with a shape: cut it with the blade in holder 1,
@@ -141,6 +219,8 @@ impl Shape {
             flip_x: false,
             flip_y: false,
             output: Output::Cut,
+            fill: None,
+            line: None,
             group: vec![],
         })
     }
@@ -471,7 +551,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_cut_shapes_reach_the_blade() {
+    fn colours_select_and_never_change_output() {
+        let mut d = Doc::default();
+        for x in [0.0, 20.0, 40.0] {
+            let id = d.next_id();
+            d.shapes.push(Shape::drawn(id, Kind::Rect, x, 0.0, 10.0, 10.0));
+        }
+        let red = [200, 30, 30];
+        d.selected = vec![d.shapes[0].id, d.shapes[2].id];
+        d.set_selection_color(Channel::Fill, Some(red));
+        assert_eq!(d.colors(Channel::Fill), vec![red]);
+        assert_eq!(d.cut_contours().len(), 3, "colour never changes output");
+        d.selected.clear();
+        assert_eq!(d.select_by_color(Channel::Fill, Some(red), false), 2);
+        assert_eq!(d.selected.len(), 2);
+        assert_eq!(d.select_by_color(Channel::Line, Some(red), false), 0);
+        assert_eq!(d.selected.len(), 2, "no match leaves the selection");
+        d.undo();
+        assert!(d.shapes.iter().all(|s| s.fill.is_none()));
+    }
+
+    #[test]
+        fn only_cut_shapes_reach_the_blade() {
         let mut d = Doc::default();
         for (x, o) in [(0.0, Output::Cut), (20.0, Output::Sketch), (40.0, Output::Skip)] {
             let id = d.next_id();

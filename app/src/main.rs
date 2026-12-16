@@ -211,6 +211,11 @@ struct Studio {
     /// the Replicate tab showed this frame (its preview goes when it hides)
     rep_seen: bool,
     stipple_spacing: Option<f64>,
+    /// Style page: the colour channel, the hex field's last valid value, and
+    /// colours typed this session (offered to the next selection)
+    channel: doc::Channel,
+    hex_last: craft::theme::Rgba,
+    custom_colors: Vec<doc::Rgb>,
     stipple_radius: Option<f64>,
 }
 
@@ -277,7 +282,10 @@ impl Studio {
             rep_ghosts: vec![],
             rep_seen: false,
             stipple_spacing: Some(3.0),
-            stipple_radius: Some(1.0),
+            stipple_radius: Some(0.5),
+            channel: doc::Channel::Fill,
+            hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
+            custom_colors: vec![],
         }
     }
 

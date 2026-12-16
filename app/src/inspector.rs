@@ -27,7 +27,11 @@ use craft::ui::text::{NumberField, StepArrows};
 use super::chrome::Action;
 use super::{Studio, icon};
 use crate::arrange::Align;
-use crate::doc::{Doc, Kind, Output, Pt, Shape};
+use crate::doc::{Channel, Doc, Kind, Output, Pt, Rgb, Shape};
+use craft::behavior::Mixed;
+use craft::theme::{Rgba, Srgba};
+use craft::ui::choice::Swatch;
+use craft::ui::text::HexField;
 use crate::replicate::Side;
 use crate::ops;
 
@@ -473,7 +477,8 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
     }
     let closed = |x: &Shape| x.world().iter().any(|c| c.len() > 3 && c.first() == c.last());
     let two_plus = shapes.len() >= 2;
-    let exactly_two_closed = shapes.len() == 2 && shapes.iter().all(closed);
+    // Crop: the backmost is the base, the frontmost the mask; others between stay
+    let crop_ok = shapes.len() >= 2 && closed(&shapes[0]) && closed(&shapes[shapes.len() - 1]);
     let multi_contour = shapes.iter().any(|x| x.base.len() > 1);
     let run = |s: &mut Studio, label: &str, r: Result<(), String>| {
         s.note = match r {
@@ -491,7 +496,7 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
             }
         });
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Crop").enabled(exactly_two_closed).tooltip("Keep the part of the lower shape inside the upper one").show(ui).clicked() {
+            if Button::new("Crop").enabled(crop_ok).tooltip("Keep the part of the lower shape inside the upper one").show(ui).clicked() {
                 let r = ops::crop(&mut s.doc);
                 run(s, "Crop", r);
             }
@@ -512,13 +517,16 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
     });
     Section::fixed("Stipple").show(ui, |ui, _| {
         FieldGroup::new("Dots").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            setting(ui, "Spacing", &mut s.stipple_spacing, "mm", 0.5..=50.0, 0.5);
-            setting(ui, "Dot size", &mut s.stipple_radius, "mm", 0.1..=10.0, 0.1);
+            setting(ui, "Spacing", &mut s.stipple_spacing, "mm", 0.5..=50.0, 0.1);
+            setting(ui, "Dot radius", &mut s.stipple_radius, "mm", 0.05..=10.0, 0.05);
         });
         let one_closed = shapes.len() == 1 && shapes.iter().all(closed);
+        if one_closed && shapes[0].output == Output::Skip {
+            Text::new("Original stays Skip · New dots use Cut · 1").shade(Shade::Muted).show(ui);
+        }
         if Button::new("Fill with dots").enabled(one_closed).tooltip("Fill the shape with a grid of small circles").show(ui).clicked() {
-            let (sp, d) = (s.stipple_spacing.unwrap_or(3.0), s.stipple_radius.unwrap_or(1.0));
-            let r = ops::stipple(&mut s.doc, sp, d / 2.0);
+            let (sp, rad) = (s.stipple_spacing.unwrap_or(3.0), s.stipple_radius.unwrap_or(0.5));
+            let r = ops::stipple(&mut s.doc, sp, rad);
             run(s, "Stipple", r);
         }
     });
@@ -532,10 +540,140 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
     });
 }
 
-fn style_page(ui: &mut Ui, _s: &mut Studio) {
-    Text::new("Fill and line colours, document swatches and Select by colour come next. Colour never changes what is cut.")
-        .shade(Shade::Muted)
-        .show(ui);
+/// Colours offered before the document has its own.
+const PALETTE: [(Rgb, &str); 8] = [
+    ([0x1F, 0x1F, 0x1F], "Black"),
+    ([0xFF, 0xFF, 0xFF], "White"),
+    ([0xD9, 0x3B, 0x3B], "Red"),
+    ([0xF2, 0x99, 0x2E], "Orange"),
+    ([0xF2, 0xD0, 0x2E], "Yellow"),
+    ([0x3B, 0xA5, 0x5C], "Green"),
+    ([0x2F, 0x6B, 0xDF], "Blue"),
+    ([0x8E, 0x4F, 0xC9], "Purple"),
+];
+
+fn srgba(c: Rgb) -> Srgba {
+    Rgba([c[0], c[1], c[2], 255]).into()
+}
+
+fn hex(c: Rgb) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
+}
+
+fn style_page(ui: &mut Ui, s: &mut Studio) {
+    let channels = [Entry::new(Channel::Fill, "Fill"), Entry::new(Channel::Line, "Line")];
+    Segmented::new("Colour of", Bind::bound(&mut s.channel), &channels).show(ui);
+    let ch = s.channel;
+    let any = !s.doc.selected.is_empty();
+    if any {
+        let vals: Vec<Option<Rgb>> = s.doc.selection().map(|x| x.color(ch)).collect();
+        let now = if vals.iter().all(|v| *v == vals[0]) { Mixed::Same(vals[0]) } else { Mixed::Mixed };
+        let what = match now {
+            Mixed::Same(Some(c)) => hex(c),
+            Mixed::Same(None) => "None".into(),
+            Mixed::Mixed => "Mixed".into(),
+        };
+        Row::new().show(ui, |ui, _| {
+            let shown: Mixed<Option<Srgba>> = match now {
+                Mixed::Same(v) => Mixed::Same(v.map(srgba)),
+                Mixed::Mixed => Mixed::Mixed,
+            };
+            Swatch::optional(if ch == Channel::Fill { "Fill colour" } else { "Line colour" }, shown).show(ui);
+            Text::new(what.clone()).role(TypeRole::Mono).show(ui);
+        });
+        // the hex field keeps the last valid value; a bad draft never applies
+        let mut v = match now {
+            Mixed::Same(Some(c)) => Rgba([c[0], c[1], c[2], 255]),
+            _ => s.hex_last,
+        };
+        let before = v;
+        Field::new("Hex").show(ui, |ui, _| {
+            HexField::hex("Hex", Bind::bound(&mut v)).show(ui);
+        });
+        if v != before {
+            let c = [v.0[0], v.0[1], v.0[2]];
+            s.hex_last = v;
+            s.doc.set_selection_color(ch, Some(c));
+            if !s.custom_colors.contains(&c) && !PALETTE.iter().any(|p| p.0 == c) {
+                s.custom_colors.push(c);
+            }
+        }
+    } else {
+        Text::new("Select shapes to colour them. Colour only changes how a shape looks, never what the machine does.")
+            .shade(Shade::Muted)
+            .show(ui);
+    }
+    // swatches: none, the document's colours, then the palette and custom colours
+    let doc_colors = s.doc.colors(ch);
+    let mut offered: Vec<(Rgb, String)> = doc_colors.iter().map(|c| (*c, format!("In use {}", hex(*c)))).collect();
+    for (c, name) in PALETTE {
+        if !offered.iter().any(|o| o.0 == c) {
+            offered.push((c, name.to_string()));
+        }
+    }
+    for c in &s.custom_colors {
+        if !offered.iter().any(|o| o.0 == *c) {
+            offered.push((*c, format!("Custom {}", hex(*c))));
+        }
+    }
+    let mut set: Option<Option<Rgb>> = None;
+    Section::fixed("Swatches").show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if Swatch::optional("None", None::<Srgba>).enabled(any).show(ui).clicked {
+                set = Some(None);
+            }
+            for (c, name) in &offered {
+                if Swatch::new(name.clone(), srgba(*c)).enabled(any).show(ui).clicked {
+                    set = Some(Some(*c));
+                }
+            }
+        });
+    });
+    if let Some(v) = set {
+        s.doc.set_selection_color(ch, v);
+        if let Some(c) = v {
+            s.hex_last = Rgba([c[0], c[1], c[2], 255]);
+        }
+    }
+
+    // Select by colour: works with or without a selection
+    Section::fixed("Select by colour").show(ui, |ui, _| {
+        let mut pick: Option<Option<Rgb>> = None;
+        Row::new().wrap(true).show(ui, |ui, _| {
+            let none_count = s.doc.shapes.iter().filter(|x| x.color(ch).is_none()).count();
+            if none_count > 0 && Swatch::optional(format!("Select shapes with no {} ({none_count})", ch_word(ch)), None::<Srgba>).show(ui).clicked {
+                pick = Some(None);
+            }
+            for c in &doc_colors {
+                let n = s.doc.shapes.iter().filter(|x| x.color(ch) == Some(*c)).count();
+                if Swatch::new(format!("Select {} {} ({n})", ch_word(ch), hex(*c)), srgba(*c)).show(ui).clicked {
+                    pick = Some(Some(*c));
+                }
+            }
+        });
+        if doc_colors.is_empty() {
+            Text::new(format!("No shape has a {} colour yet.", ch_word(ch))).shade(Shade::Muted).show(ui);
+        } else {
+            Text::new("Click a colour to select its shapes. Shift adds to the selection.").shade(Shade::Muted).show(ui);
+        }
+        if let Some(v) = pick {
+            let add = ui.input(|i| i.modifiers.shift);
+            let n = s.doc.select_by_color(ch, v, add);
+            let groups = s.doc.units().iter().filter(|u| u.len() > 1).count();
+            s.note = match (n, groups) {
+                (0, _) => "No shape has that colour.".into(),
+                (n, 0) => format!("Selected {n} shapes"),
+                (n, g) => format!("Selected {n} shapes in {g} groups and their groups' other members"),
+            };
+        }
+    });
+}
+
+fn ch_word(c: Channel) -> &'static str {
+    match c {
+        Channel::Fill => "fill",
+        Channel::Line => "line",
+    }
 }
 
 // ---------------------------------------------------------------- Replicate
