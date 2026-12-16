@@ -4,7 +4,9 @@ use super::{Ask, Conn, JobMat, Studio, Tool, icon, status_words};
 use craft::egui::{self, Ui};
 use craft::theme::{Mode, ModeChoice, Size, ThemeId, Variant};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::choice::Segmented;
+use craft::ui::contract::Entry;
 use craft::ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::menu::{MenuBar, MenuItem, MenuTitle};
@@ -21,8 +23,18 @@ pub(super) enum Action {
     Open,
     #[command(label = "Trace image…", icon = "image")]
     Trace,
+    #[command(label = "Trace for cutting")]
+    TraceSelected,
     #[command(label = "Place picture or PDF for printing…", icon = "image")]
     Place,
+    #[command(label = "Page Setup")]
+    Setup,
+    #[command(label = "Design")]
+    Design,
+    #[command(label = "Cut Preview")]
+    Preview,
+    #[command(label = "Print…", default = "Cmd+P")]
+    Print,
     #[command(label = "Save print sheet as PDF…")]
     SaveSheet,
     #[command(label = "Duplicate", icon = "copy", default = "Cmd+D")]
@@ -35,7 +47,7 @@ pub(super) enum Action {
     ZoomIn,
     #[command(label = "Zoom out", icon = "zoom_out")]
     ZoomOut,
-    #[command(label = "Fit mat", icon = "maximize_2")]
+    #[command(label = "Fit to window", icon = "maximize_2")]
     Fit,
     #[command(label = "Show grid", kind = "toggle")]
     Grid,
@@ -73,17 +85,25 @@ pub(super) fn appearance(mode: Mode) -> RootEnv {
 
 impl Studio {
     pub(super) fn run(&mut self, action: Action) {
+        if self.preview && !matches!(action, Action::Design | Action::Preview | Action::Setup | Action::ZoomIn | Action::ZoomOut
+            | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet) {
+            return;
+        }
         match action {
             Action::Open => self.ask = Some(Ask::OpenSvg),
+            Action::TraceSelected => self.trace_selected(),
             Action::Trace => self.ask = Some(Ask::TraceImage),
             Action::Place => self.ask = Some(Ask::PlacePicture),
-            Action::SaveSheet => {
-                let (w, h) = self.mat_area();
-                match crate::print_sheet::check_artwork(&self.doc, &self.marks, w, h) {
-                    Ok(()) => self.ask = Some(Ask::SaveSheet),
-                    Err(reason) => self.note = reason,
+            Action::Setup => {
+                self.set_preview(false);
+                if !self.preview {
+                    self.reveal = Some(super::Panel::PageSetup);
                 }
             }
+            Action::Design => self.set_preview(false),
+            Action::Preview => self.set_preview(true),
+            Action::Print => self.output_sheet(false),
+            Action::SaveSheet => self.output_sheet(true),
             Action::Duplicate => self.doc.duplicate_selected(),
             Action::FlipX => self.doc.mirror_selected(true),
             Action::FlipY => self.doc.mirror_selected(false),
@@ -103,6 +123,7 @@ impl Studio {
                 }
             }
             Action::SelectByColor => {
+                self.reveal = Some(super::Panel::Design);
                 self.page = super::inspector::Page::Style;
                 self.note = "Choose Fill or Line, then a colour under Select by colour.".into();
             }
@@ -159,21 +180,25 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     let selected = !s.doc.selected.is_empty();
     let dark = s.env.mode == ModeChoice::Dark;
     let mut toggle = false;
-    let title = Title::new(format!("Cameo Craft    ·    {} mat", s.mat_name()));
+    let context = if s.preview { format!("{} mat", s.mat_name()) } else { s.paper.label() };
+    let title = Title::new(format!("Cameo Craft    ·    {context}"));
     let bar = TitleBar::new().title_when_native().show_titled(
         ui,
         title,
         |ui, _| {
-            MenuBar::new(
-                "Menu",
-                vec![
-                    MenuTitle::new("&File", |ui| {
-                        MenuItem::command(Action::Open).show(ui);
-                        MenuItem::command(Action::Trace).show(ui);
-                        MenuItem::command(Action::Place).show(ui);
-                        Divider::horizontal().show(ui);
-                        MenuItem::command(Action::SaveSheet).show(ui);
-                    }),
+            let mut menus = vec![MenuTitle::new("&File", |ui| {
+                if !s.preview {
+                    MenuItem::command(Action::Open).show(ui);
+                    MenuItem::command(Action::Trace).show(ui);
+                    MenuItem::command(Action::Place).show(ui);
+                    Divider::horizontal().show(ui);
+                }
+                MenuItem::command(Action::Setup).enabled(!s.cutting).show(ui);
+                MenuItem::command(Action::Print).enabled(s.print_job.is_none()).show(ui);
+                MenuItem::command(Action::SaveSheet).enabled(s.print_job.is_none()).show(ui);
+            })];
+            if !s.preview {
+                menus.extend([
                     MenuTitle::new("&Edit", |ui| {
                         MenuItem::command(EditCommands::Undo).enabled(s.doc.can_undo()).show(ui);
                         MenuItem::command(EditCommands::Redo).enabled(s.doc.can_redo()).show(ui);
@@ -203,19 +228,22 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                         MenuItem::command(Action::Group).enabled(s.doc.units().len() >= 2).show(ui);
                         MenuItem::command(Action::Ungroup).enabled(s.doc.selection().any(|x| !x.group.is_empty())).show(ui);
                     }),
-                    MenuTitle::new("&View", |ui| {
-                        for action in [Action::ZoomIn, Action::ZoomOut, Action::Fit] {
-                            MenuItem::command(action).show(ui);
-                        }
-                        Divider::horizontal().show(ui);
-                        MenuItem::command(Action::Grid).check(s.view.show_grid).show(ui);
-                        MenuItem::command(Action::Snap).check(s.view.snap > 0.0).show(ui);
-                        Divider::horizontal().show(ui);
-                        MenuItem::command(Action::Reset).show(ui);
-                    }),
-                ],
-            )
-            .show(ui);
+                ]);
+            }
+            menus.push(MenuTitle::new("&View", |ui| {
+                MenuItem::command(Action::Design).enabled(!s.cutting).check(!s.preview).show(ui);
+                MenuItem::command(Action::Preview).check(s.preview).show(ui);
+                Divider::horizontal().show(ui);
+                for action in [Action::ZoomIn, Action::ZoomOut, Action::Fit] {
+                    MenuItem::command(action).show(ui);
+                }
+                Divider::horizontal().show(ui);
+                MenuItem::command(Action::Grid).check(s.view.show_grid).show(ui);
+                if !s.preview { MenuItem::command(Action::Snap).check(s.view.snap > 0.0).show(ui); }
+                Divider::horizontal().show(ui);
+                MenuItem::command(Action::Reset).show(ui);
+            }));
+            MenuBar::new("Menu", menus).show(ui);
         },
         |ui, _| {
             let (glyph, label) = if dark { ("sun", "Use light theme") } else { ("moon", "Use dark theme") };
@@ -234,31 +262,49 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
 pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
     let selected = !s.doc.selected.is_empty();
     let (undo, redo) = (s.doc.can_undo(), s.doc.can_redo());
-    Bar::new("Design tools", BarKind::Tool)
+    let mut preview = s.preview;
+    let can_switch = !s.cutting;
+    Bar::new(if s.preview { "Preview tools" } else { "Design tools" }, BarKind::Tool)
         .trailing(|ui, _| {
-            Text::new("CAMEO 5 Alpha").role(TypeRole::BodyStrong).show(ui);
-            Divider::vertical().show(ui);
-            Text::new(s.machine_state()).shade(Shade::Muted).show(ui);
-            if matches!(s.conn, Conn::On { .. }) {
-                super::stop_button(ui, s);
-            }
+            let modes = [Entry::new(false, "Design"), Entry::new(true, "Cut Preview")];
+            Segmented::new("Workspace", Bind::bound(&mut preview), &modes).enabled(can_switch).show(ui);
         })
         .show(ui, |ui, _| {
-            IconButton::command(icon("folder_open"), Action::Open).show(ui);
-            IconButton::command(icon("image"), Action::Trace).show(ui);
-            Divider::vertical().show(ui);
-            IconButton::command(icon("undo"), EditCommands::Undo).enabled(undo).show(ui);
-            IconButton::command(icon("redo"), EditCommands::Redo).enabled(redo).show(ui);
-            Divider::vertical().show(ui);
-            IconButton::command(icon("copy"), Action::Duplicate).enabled(selected).show(ui);
-            IconButton::command(icon("trash"), EditCommands::Delete).enabled(selected).show(ui);
-            IconButton::command(icon("flip_horizontal"), Action::FlipX).enabled(selected).show(ui);
-            IconButton::command(icon("flip_vertical"), Action::FlipY).enabled(selected).show(ui);
+            if s.preview {
+                Text::new("CAMEO 5 Alpha").role(TypeRole::BodyStrong).show(ui);
+                Divider::vertical().show(ui);
+                Text::new(s.machine_state()).shade(Shade::Muted).show(ui);
+                if matches!(s.conn, Conn::On { .. }) {
+                    super::stop_button(ui, s);
+                }
+            } else {
+                IconButton::command(icon("folder_open"), Action::Open).show(ui);
+                IconButton::command(icon("image"), Action::Place).show(ui);
+                let trace = if s.selected_picture().is_some() { Action::TraceSelected } else { Action::Trace };
+                Button::command(trace).variant(Variant::GHOST).show(ui);
+                Divider::vertical().show(ui);
+                IconButton::command(icon("undo"), EditCommands::Undo).enabled(undo).show(ui);
+                IconButton::command(icon("redo"), EditCommands::Redo).enabled(redo).show(ui);
+                Divider::vertical().show(ui);
+                IconButton::command(icon("copy"), Action::Duplicate).enabled(selected).show(ui);
+                IconButton::command(icon("trash"), EditCommands::Delete).enabled(selected).show(ui);
+                IconButton::command(icon("flip_horizontal"), Action::FlipX).enabled(selected).show(ui);
+                IconButton::command(icon("flip_vertical"), Action::FlipY).enabled(selected).show(ui);
+            }
             Divider::vertical().show(ui);
             IconButton::command(icon("zoom_out"), Action::ZoomOut).show(ui);
             IconButton::command(icon("zoom_in"), Action::ZoomIn).show(ui);
             IconButton::command(icon("maximize_2"), Action::Fit).show(ui);
+            if !s.preview {
+                Divider::vertical().show(ui);
+                Button::command(Action::Setup).variant(Variant::GHOST).show(ui);
+                Button::command(Action::Print).enabled(s.print_job.is_none()).show(ui);
+            }
         });
+    if preview != s.preview {
+        s.set_preview(preview);
+        ui.ctx().request_repaint();
+    }
 }
 
 // This prompt is limited to the editor. Sending a cut stays in the Send panel.
@@ -277,6 +323,10 @@ fn parse(input: &str) -> Option<Command> {
     }
     Some(match name.to_ascii_lowercase().as_str() {
         "rect" => Command::Tool(Tool::Rect),
+        "design" => Command::View(Action::Design),
+        "cut preview" | "preview" => Command::View(Action::Preview),
+        "page setup" => Command::View(Action::Setup),
+        "print" => Command::View(Action::Print),
         "fit" => Command::View(Action::Fit),
         "zoom in" | "+" => Command::View(Action::ZoomIn),
         "zoom out" | "-" => Command::View(Action::ZoomOut),
@@ -295,6 +345,14 @@ fn parse(input: &str) -> Option<Command> {
 }
 
 pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
+    if s.preview {
+        Bar::new("Cut preview legend", BarKind::Options).show(ui, |ui, _| {
+            Text::new("Cut Preview").role(TypeRole::BodyStrong).show(ui);
+            Divider::vertical().show(ui);
+            Text::new("Red lines show cut paths. Drag to pan or scroll to zoom.").elide(Elide::End).show(ui);
+        });
+        return;
+    }
     let mut submit = false;
     Bar::new("Command line", BarKind::Options).show(ui, |ui, _| {
         let entry = TextField::new("Command", Bind::bound(&mut s.command))
@@ -314,13 +372,15 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
         let hint = match s.tool {
             Tool::Select => "Click a shape or drag to select. Shift adds to the selection.",
             Tool::Pan => "Drag to pan. Scroll to zoom.",
-            Tool::Text => "Click on the mat to place text.",
-            _ => "Drag on the mat to draw. Hold Shift for equal sides.",
+            Tool::Text => "Click on the page to place text.",
+            _ => "Drag on the page to draw. Hold Shift for equal sides.",
         };
         Text::new(hint).elide(Elide::End).shade(Shade::Muted).show(ui);
     });
     if submit && !s.command.trim().is_empty() {
-        match parse(&s.command) {
+        let entered = std::mem::take(&mut s.command);
+        s.note.clear();
+        match parse(&entered) {
             Some(Command::Tool(tool)) => s.tool = tool,
             Some(Command::View(action)) => s.run(action),
             Some(Command::Undo) => s.doc.undo(),
@@ -330,8 +390,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
                 return;
             }
         }
-        s.note = format!("Command · {}", s.command.trim());
-        s.command.clear();
+
     }
 }
 
@@ -340,15 +399,26 @@ pub(super) fn status_bar(ui: &mut Ui, s: &mut Studio) {
     let zoom = s.view.zoom() as f64 / crate::canvas::POINTS_PER_MM * 100.0;
     let (w, h) = s.mat_area();
     let mut snap = s.view.snap > 0.0;
-    let info = if s.note == s.machine_state() { format!("{w:.1} × {h:.1} mm cut area") } else { s.note.clone() };
+    let info = if !s.note.is_empty() && s.note != s.machine_state() {
+        s.note.clone()
+    } else if s.preview {
+        format!("{w:.1} × {h:.1} mm cut area")
+    } else {
+        format!("{}    {}", s.paper.label(), s.paper.summary())
+    };
     Bar::new("Status", BarKind::Status)
         .trailing(|ui, _| {
             if let Some((x, y)) = s.view.pointer {
-                Text::new(format!("X {x:.1}   Y {y:.1} mm")).role(TypeRole::Mono).show(ui);
+                let cursor = if !s.preview && s.paper.inches() {
+                    format!("X {:.3}   Y {:.3} in", x / 25.4, y / 25.4)
+                } else {
+                    format!("X {x:.1}   Y {y:.1} mm")
+                };
+                Text::new(cursor).role(TypeRole::Mono).show(ui);
                 Divider::vertical().show(ui);
             }
             ToggleButton::new("Grid", Bind::bound(&mut s.view.show_grid)).variant(Variant::GHOST).show(ui);
-            ToggleButton::new("Snap 1 mm", Bind::bound(&mut snap)).variant(Variant::GHOST).show(ui);
+            if !s.preview { ToggleButton::new("Snap 1 mm", Bind::bound(&mut snap)).variant(Variant::GHOST).show(ui); }
             Divider::vertical().show(ui);
             Text::new(format!("{zoom:.0}%")).role(TypeRole::Mono).show(ui);
         })

@@ -46,12 +46,12 @@ impl TraceSpec {
 /// Decodes a PNG, JPEG, GIF, WebP… and scales it down to [`MAX_SIDE`].
 pub fn load(bytes: &[u8]) -> Result<Raster> {
     let r = Raster::decode_to_fit(bytes).map_err(|e| anyhow!("{e}"))?;
-    Ok(shrink(r))
+    Ok(shrink(&r))
 }
 
 /// Box-filtered downscale so the longest side is at most [`MAX_SIDE`];
 /// transparent pixels count as white (paper).
-fn shrink(r: Raster) -> Raster {
+pub fn shrink(r: &Raster) -> Raster {
     let side = r.width.max(r.height);
     let k = side.div_ceil(MAX_SIDE).max(1);
     let flat = |x: u32, y: u32| -> [f64; 3] {
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn big_pictures_shrink() {
         let img = Raster::from_fn(2000, 1000, |_, _| [255, 255, 255, 255]);
-        let s = shrink(img);
+        let s = shrink(&img);
         assert!(s.width <= MAX_SIDE && s.height <= MAX_SIDE / 2 + 1, "{}x{}", s.width, s.height);
     }
 

@@ -3,13 +3,38 @@
 A desktop design-and-cut app for the CAMEO 5 Alpha cutter over Bluetooth LE,
 built on the Craft UI kit (craft-libs).
 
-- `app/` — the desktop app: mat canvas, shapes, text (installed fonts),
-  image tracing, weld/subtract/intersect, offsets, and sending cuts.
+- `app/` contains the desktop app for drawing, printing, tracing and cutting.
 - `core/` — the `cameo5a` crate: BLE link, command allowlist, job building
   (overlap, mat bounds) and a CLI (`info`, `status`, `stop`, `cut`).
 
 Every cut goes through one path: `Doc::cut_contours` → `job::build` →
 `protocol::pack` (each command checked against the allowlist).
+
+## Design and print
+
+Design opens on a blank A4 page. In **Page Setup**, choose a paper size,
+orientation and units or enter a custom width and height. Resizing the paper
+preserves the size and position of your artwork. Anything outside the page
+will be cropped at print time.
+
+Draw on the page or drop an image, PDF or SVG onto it. Images and PDF pages
+are placed for printing. SVGs open as paths. Set vector fills and lines in
+**Properties → Style**. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)
+or **Save print sheet as PDF**. On macOS, choose the printer in the system
+print dialog. On other desktops, print from the PDF viewer. Use matching
+paper and actual size to preserve dimensions.
+
+## Check the cut
+
+Select a placed picture and choose **Trace for cutting** to add an aligned
+outline. Group the trace with the picture if you want to move them together.
+Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
+**Show artwork** to inspect just the paths. Pictures and objects set to Skip
+stay out of the cut. **Design** returns to your page.
+
+Cut guides are excluded from prints unless you enable **Print the cut lines
+too**. Registration marks can be printed. Automatic mark alignment is
+currently unavailable.
 
 ## Build
 
@@ -19,5 +44,5 @@ Every cut goes through one path: `Doc::cut_contours` → `job::build` →
 On Linux the Bluetooth layer needs `libdbus-1-dev`. `nas-build.sh` and
 `shot.sh` are dev helpers for building and screenshotting in a container.
 
-Run `cameo-craft --connect [files…]` to connect on start and open SVGs or
-trace images given on the command line.
+Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
+to the cutter on startup. Use **File → Trace image** for a standalone trace.

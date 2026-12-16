@@ -178,7 +178,7 @@ impl ItemSource<u64> for Rows {}
 
 pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     if s.doc.shapes.is_empty() {
-        Text::new("No shapes yet. Draw one with the tools, or open an SVG.").shade(Shade::Muted).show(ui);
+        Text::new("Draw a shape or drop an image, PDF or SVG onto the page.").shade(Shade::Muted).show(ui);
         return;
     }
     let units = units_front_first(s);
@@ -389,7 +389,11 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
 /// What the machine does with the selection; a mixed selection shows "Mixed"
 /// until one is picked.
 fn output_select(ui: &mut Ui, s: &mut Studio) {
-    let outs: Vec<Output> = s.doc.selection().map(|x| x.output).collect();
+    let outs: Vec<Output> = s.doc.selection().filter(|x| !matches!(x.kind, Kind::Picture(_))).map(|x| x.output).collect();
+    if outs.is_empty() {
+        Text::new("Pictures print only. Select one picture and use Trace for cutting.").shade(Shade::Muted).show(ui);
+        return;
+    }
     let first = outs.first().copied();
     let now = if outs.iter().all(|o| Some(*o) == first) { first } else { None };
     let mut pick = now;
@@ -408,7 +412,7 @@ fn output_select(ui: &mut Ui, s: &mut Studio) {
         && pick != now
     {
         s.doc.checkpoint();
-        for x in s.doc.selection_mut() {
+        for x in s.doc.selection_mut().filter(|x| !matches!(x.kind, Kind::Picture(_))) {
             x.output = o;
         }
         s.doc.touched();
@@ -426,7 +430,7 @@ fn align_page(ui: &mut Ui, s: &mut Studio) {
     }
     let refs = [Entry::new(false, "Selection"), Entry::new(true, "Page")];
     Segmented::new("Align to", Bind::bound(&mut s.align_to_page), &refs).show(ui);
-    let (w, h) = s.mat_area();
+    let (w, h) = s.paper.area();
     let page = ((0.0, 0.0), (w, h));
     let to = s.align_to_page.then_some(page);
     let can = to.is_some() || units >= 2;
@@ -544,7 +548,7 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
 
 /// Colours offered before the document has its own.
 const PALETTE: [(Rgb, &str); 8] = [
-    ([0x1F, 0x1F, 0x1F], "Black"),
+    (crate::doc::INK, "Black"),
     ([0xFF, 0xFF, 0xFF], "White"),
     ([0xD9, 0x3B, 0x3B], "Red"),
     ([0xF2, 0x99, 0x2E], "Orange"),
@@ -705,7 +709,7 @@ pub(super) struct Replicate {
     same_gaps: bool,
     fill: bool,
     /// a preview is showing
-    armed: bool,
+    pub(super) armed: bool,
 }
 
 impl Default for Replicate {
@@ -814,7 +818,7 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
             });
         }
         RepMode::Grid => {
-            Switch::new(Bind::bound(&mut r.fill)).label("Fill the mat").show(ui);
+            Switch::new(Bind::bound(&mut r.fill)).label("Fill the page").show(ui);
             FieldGroup::new("Grid").labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 if !r.fill {
                     setting(ui, "Rows", &mut r.rows, "", 1.0..=50.0, 1.0);
@@ -834,7 +838,7 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
     if changed {
         s.rep.armed = true;
     }
-    let (w, h) = s.mat_area();
+    let (w, h) = s.paper.area();
     let page = ((0.0, 0.0), (w, h));
     // the preview: the same operation on a scratch copy (counted always,
     // drawn once a setting is touched)
@@ -873,9 +877,9 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
         }
     });
     if s.rep.armed && n == 0 {
-        Text::new("Nothing fits with these settings.").shade(Shade::Muted).show(ui);
+        Text::new("No copies fit or the grid is too large. Try fewer copies or adjust the spacing.").shade(Shade::Muted).show(ui);
     } else if !s.rep.armed {
-        Text::new("Change a setting to preview the copies on the mat. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
+        Text::new("Change a setting to preview the copies on the page. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
     }
     s.view.ghosts = if s.rep.armed { s.rep_ghosts.clone() } else { vec![] };
     if changed {
@@ -911,7 +915,7 @@ mod tests {
     }
 }
 
-// ---------------------------------------------------------------- Mat
+// ---------------------------------------------------------------- Page Setup
 
 /// Keep the document in mm when switching display units. Reading a rounded
 /// inch value back into the document on every frame would move the marks.
@@ -935,7 +939,7 @@ fn mark_field(ui: &mut Ui, label: &'static str, mm: &mut f64, min: f64, max: f64
 }
 
 pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
-    let sheet = s.mat_area();
+    let sheet = s.paper.area();
     let m = &mut s.marks;
     Switch::new(Bind::bound(&mut m.enabled)).label("Print registration marks").show(ui);
     if m.enabled {
@@ -966,6 +970,4 @@ pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
         }
         Text::new("Print only. Automatic cut alignment is unavailable.").shade(Shade::Muted).show(ui);
     }
-    Switch::new(Bind::bound(&mut s.print_cut_lines)).label("Print the cut lines too").show(ui);
-    Button::command(Action::SaveSheet).show(ui);
 }

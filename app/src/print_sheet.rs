@@ -24,9 +24,7 @@ pub struct SheetImage {
     pub alpha: Vec<u8>,
 }
 
-/// Collects the print images of a document's Picture shapes. Pictures print
-/// at their mat position and size; rotation is ignored for now (the canvas
-/// places pictures upright).
+/// Embed placed pictures in document order with their page transforms.
 pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
     let mut out = vec![];
     for s in &doc.shapes {
@@ -104,7 +102,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     if print_cut_lines {
         content.push_str("0 G 0 g\n");
         for s in doc.shapes.iter() {
-            if !matches!(s.output, crate::doc::Output::Cut) || matches!(s.kind, crate::doc::Kind::Picture(_)) {
+            if !s.is_cut() {
                 continue;
             }
             for c in s.world() {
@@ -245,7 +243,7 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
     write_pdf_opts(doc, marks, w_mm, h_mm, path, false)
 }
 
-/// Share the mat's border and corner exclusions with both output paths.
+/// Share the page's border and corner exclusions with both output paths.
 pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64) -> Result<(), String> {
     let Some(guides) = marks.guides((w, h)) else { return Ok(()) };
     marks.validate(w, h)?;
@@ -265,45 +263,6 @@ pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
-
-/// Prints the sheet through the system's printing path. `title` names the
-/// job. On macOS the print dialog itself is the sheet of the default
-/// printer: the PDF is handed to `lp`, which routes to CUPS. Without any
-/// printer configured the error says so, and the caller can fall back to
-/// [`write_pdf`] (print-to-PDF).
-pub fn print(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str) -> Result<(), String> {
-    print_opts(doc, marks, w_mm, h_mm, title, false)
-}
-
-/// [`print`] with the cut lines drawn too.
-pub fn print_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str, print_cut_lines: bool) -> Result<(), String> {
-    check_artwork(doc, marks, w_mm, h_mm)?;
-    // any configured queue? `lpstat -e` lists them
-    let printers = std::process::Command::new("lpstat")
-        .arg("-e")
-        .output()
-        .map_err(|e| format!("running lpstat: {e}"))?;
-    if !printers.status.success() || printers.stdout.is_empty() {
-        return Err("No printer configured — save the print sheet as a PDF instead.".into());
-    }
-    let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
-    let tmp = std::env::temp_dir().join(format!("cameo-craft-print-{title}.pdf"));
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
-    let status = std::process::Command::new("lp")
-        .arg("-t")
-        .arg(title)
-        .arg(&tmp)
-        .status()
-        .map_err(|e| format!("running lp: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("lp exited with {status}"))
-    }
-}
-
-#[allow(unused)]
-fn kind_note(k: &Kind) {}
 
 /// Mat height in PDF points (for the y-flip closure).
 fn to_pt_f(p: (f64, f64), h_pt: f64) -> (f64, f64) {
@@ -444,16 +403,18 @@ mod tests {
     }
 
     #[test]
-    fn skip_shapes_are_not_printed() {
+    fn fresh_artwork_prints_and_skip_controls_only_the_cutter() {
         let mut d = doc_with_square();
+        let marks = RegMarks::default();
+        let drawn = sheet_pdf(&d, &marks, 210.0, 297.0, false);
+        assert!(String::from_utf8_lossy(&drawn).contains(" RG\n"));
         d.shapes[0].output = Output::Skip;
-        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0, false);
-        let text = String::from_utf8_lossy(&pdf);
-        // the square at 10..30mm → 28.35..85.04pt; with marks off only shape strokes appear
-        let with_skip = text.matches(" l\n").count();
-        let marks = RegMarks { enabled: false, ..RegMarks::default() };
-        let empty = sheet_pdf(&Doc::default(), &marks, 210.0, 297.0, false);
-        assert_eq!(with_skip, String::from_utf8_lossy(&empty).matches(" l\n").count(), "Skip shape contributes nothing");
+        let overlay = sheet_pdf(&d, &marks, 210.0, 297.0, true);
+        assert_eq!(String::from_utf8_lossy(&overlay).matches("\nS\n").count(), 1);
+        assert_eq!(drawn, sheet_pdf(&d, &marks, 210.0, 297.0, false));
+        assert!(d.cut_contours().is_empty());
+        d.shapes[0].line = None;
+        assert_eq!(sheet_pdf(&d, &marks, 210.0, 297.0, false), sheet_pdf(&Doc::default(), &marks, 210.0, 297.0, false));
     }
 
     #[test]

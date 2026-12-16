@@ -90,8 +90,7 @@ pub struct Shape {
     pub flip_y: bool,
     /// What the machine does with this shape.
     pub output: Output,
-    /// Appearance only: the fill and line colours (None: no fill / the
-    /// output's colour). Colour never changes what is sent.
+    /// Print colours. None omits that channel independently of the machine output.
     pub fill: Option<Rgb>,
     pub line: Option<Rgb>,
     /// The groups it belongs to, outermost first (empty: not grouped).
@@ -100,6 +99,8 @@ pub struct Shape {
 
 /// An sRGB colour, 8 bits a channel.
 pub type Rgb = [u8; 3];
+/// Printable black from the Style palette.
+pub const INK: Rgb = [0x1F; 3];
 
 /// Which colour of a shape: its fill or its line.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -209,6 +210,11 @@ impl Shape {
     /// A shape whose outline `base` is placed at its own size and position.
     pub fn new(id: u64, kind: Kind, base: Vec<Contour>) -> Option<Shape> {
         let b = bounds(&base)?;
+        let (fill, line, output) = match &kind {
+            Kind::Text(_) => (Some(INK), None, Output::Cut),
+            Kind::Picture(_) => (None, None, Output::Skip),
+            _ => (None, Some(INK), Output::Cut),
+        };
         Some(Shape {
             id,
             kind,
@@ -221,11 +227,45 @@ impl Shape {
             rot: 0.0,
             flip_x: false,
             flip_y: false,
-            output: Output::Cut,
-            fill: None,
-            line: None,
+            output,
+            fill,
+            line,
             group: vec![],
         })
+    }
+
+    pub fn has_artwork(&self) -> bool {
+        matches!(self.kind, Kind::Picture(_))
+            || self.line.is_some()
+            || (self.fill.is_some() && self.base.iter().any(|c| c.len() > 2 && c.first() == c.last()))
+    }
+
+    /// Map pixel outlines through the original image transform. Trimming white
+    /// margins changes the bounding box, but must not move the traced artwork.
+    pub fn retrace(&mut self, spec: crate::trace::TraceSpec, base: Vec<Contour>) {
+        let Some((lo, hi)) = bounds(&base) else { return };
+        let (a, b) = if matches!(self.kind, Kind::Picture(_)) {
+            ((0., 0.), (spec.picture.0.width as f64, spec.picture.0.height as f64))
+        } else {
+            self.bounds
+        };
+        let sx = self.w / (b.0 - a.0).max(f64::EPSILON);
+        let sy = self.h / (b.1 - a.1).max(f64::EPSILON);
+        let dx = (lo.0 + hi.0 - a.0 - b.0) * sx / 2.;
+        let dy = (lo.1 + hi.1 - a.1 - b.1) * sy / 2.;
+        let (x, y) = self.center();
+        let center = self.turn((if self.flip_x { x - dx } else { x + dx }, if self.flip_y { y - dy } else { y + dy }));
+        self.w = (hi.0 - lo.0) * sx;
+        self.h = (hi.1 - lo.1) * sy;
+        self.x = center.0 - self.w / 2.;
+        self.y = center.1 - self.h / 2.;
+        self.kind = Kind::Trace(spec);
+        self.bounds = (lo, hi);
+        self.base = base;
+    }
+
+    pub fn is_cut(&self) -> bool {
+        self.output == Output::Cut && !matches!(self.kind, Kind::Picture(_))
     }
 
     /// A drawn kind fitted to a box.
@@ -547,7 +587,7 @@ impl Doc {
     pub fn cut_contours(&self) -> Vec<Contour> {
         self.shapes
             .iter()
-            .filter(|s| s.output == Output::Cut && !matches!(s.kind, Kind::Picture(_)))
+            .filter(|s| s.is_cut())
             .flat_map(|s| s.world())
             .collect()
     }

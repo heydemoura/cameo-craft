@@ -1,7 +1,7 @@
-//! The mat is a Craft Canvas. Its view, rulers, grid and gestures share one
+//! The design page and the cutting mat each have their own Craft Canvas. Its view, rulers, grid and gestures share one
 //! transform from document millimetres to screen points.
 
-use crate::doc::{Contour, Doc, Kind, Output, Pt, Shape, rotate};
+use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
@@ -14,7 +14,7 @@ use craft::ui::canvas::{
 };
 use craft::ui::canvas_controls::CanvasGrid;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft::ui::primitives::{DataWidth, HandleShape, PaintShape, StrokeColor, StrokeWidth};
+use craft::ui::primitives::{DataWidth, HandleShape, PaintShape, StrokeWidth};
 use craft::ui::runtime::env::{Env, UnitKind, with_env};
 use craft::ui::runtime::{cursor, keys, measure, pointer};
 use craft::ui::style::{DataColor, StateSet, rgba_color};
@@ -22,7 +22,7 @@ use craft::ui::style::{DataColor, StateSet, rgba_color};
 const MM_PER_INCH: f64 = 25.4;
 /// Logical screen points per mm at the studio's 100% zoom.
 pub const POINTS_PER_MM: f64 = 96.0 / MM_PER_INCH;
-const MIN_ZOOM: f64 = 0.2;
+const MIN_ZOOM: f64 = 0.02;
 const MAX_ZOOM: f64 = 80.0;
 
 /// Craft measures its zoom limits in device pixels. Keep the same logical
@@ -130,7 +130,7 @@ impl Default for View {
             fitted: true,
             drag: Drag::None,
             pointer: None,
-            show_grid: true,
+            show_grid: false,
             snap: 0.0,
             sides: 5,
             rubber: None,
@@ -143,12 +143,26 @@ impl Default for View {
 }
 
 pub struct Mat {
-    /// Cut area (width, height) in mm.
-    pub area: (f64, f64),
+    /// Artwork keeps the same physical coordinates in both modes.
+    pub page: Pt,
+    pub cut_area: Option<Pt>,
+    pub inches: bool,
+    pub show_artwork: bool,
     pub guides: Option<crate::regmarks::Guides>,
 }
 
 impl View {
+    pub fn for_cutting() -> Self {
+        Self { show_grid: true, ..Self::default() }
+    }
+
+    pub fn cancel_gesture(&mut self) {
+        self.drag = Drag::None;
+        self.rubber = None;
+        self.ghosts.clear();
+        self.pointer = None;
+    }
+
     /// Screen points per mm.
     pub fn zoom(&self) -> f32 {
         self.camera.zoom as f32
@@ -171,9 +185,16 @@ impl View {
     /// Shows the view; returns true when the document changed.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, doc: &mut Doc, mat: &Mat, tool: &mut Tool) -> bool {
         let scheme = mat_zoom(ui.pixels_per_point());
-        let target = ViewTarget::new(Size::new(mat.area.0, mat.area.1)).fit_ceiling(scheme.max_device());
-        let axis = RulerText::new(RulerUnits::new(1.0, Ticks::decimal(false)).with_labels(TickLabels::Signed), UnitKind::Millimetres);
-        let rulers = Rulers::new("Mat rulers (mm)", Bind::given(Point::ZERO)).interactive(false);
+        let preview = mat.cut_area.is_some();
+        let (w, h) = mat.cut_area.unwrap_or(mat.page);
+        let target = ViewTarget::new(Size::new(w, h)).fit_ceiling(scheme.max_device());
+        let (scale, unit, ruler_label) = if mat.inches {
+            (1.0 / MM_PER_INCH, UnitKind::Inches, "Page rulers (in)")
+        } else {
+            (1.0, UnitKind::Millimetres, if preview { "Mat rulers (mm)" } else { "Page rulers (mm)" })
+        };
+        let axis = RulerText::new(RulerUnits::new(scale, Ticks::decimal(false)).with_labels(TickLabels::Signed), unit);
+        let rulers = Rulers::new(ruler_label, Bind::given(Point::ZERO)).interactive(false);
         let mut navigation = NavigationOptions::default();
         navigation.wheel = WheelScheme::Zoom;
         navigation.zoom_at_pointer_off_document = true;
@@ -182,20 +203,22 @@ impl View {
         let tokens = &env.tokens;
         let colors = &tokens.color;
         // Paper and ink here are document colours, independent of the shell theme.
-        let paper = DataColor::new(rgba_color(if mat.guides.is_some() { Srgba::WHITE.to_rgba() } else { colors.surface.lane }));
-        let grid = if mat.guides.is_some() {
-            rgba_color(colors.overlay.grid).linear_multiply(0.18)
-        } else {
-            rgba_color(colors.line.control_edge)
-        };
-        let sheet = PageFrame::new(target.bounds()).active(true).fill(paper);
+        let paper = DataColor::new(rgba_color(Srgba::WHITE.to_rgba()));
+        let grid = rgba_color(colors.overlay.grid).linear_multiply(if preview { 0.48 } else { 0.22 });
+        let mut frames = Vec::with_capacity(2);
+        if preview {
+            frames.push(PageFrame::new(target.bounds()).active(true).fill(DataColor::new(rgba_color(colors.surface.lane))));
+        }
+        let sheet = craft::behavior::kurbo::Rect::new(0.0, 0.0, mat.page.0.min(w), mat.page.1.min(h));
+        frames.push(PageFrame::new(sheet).fill(paper));
+        let label = if preview { "Cutting mat" } else { "Design page" };
         let shown = with_env(
             ui,
             |scope| {
                 scope.values.set(scheme);
             },
             |ui| {
-                Canvas::new("Cutting mat")
+                Canvas::new(label)
                     .document(target)
                     .pasteboard(PasteboardColor::Custom(DataColor::new(rgba_color(colors.surface.control))))
                     .view(Bind::bound(&mut self.camera))
@@ -205,12 +228,13 @@ impl View {
                     .with_rulers(Some(rulers))
                     .rulers(axis, axis)
                     .show_at(ui, rect, |ui, body| {
-                        let _ = Pasteboard::new("Mat", std::slice::from_ref(&sheet)).show_at(ui, body.rect);
+                        let _ = Pasteboard::new(label, &frames).show_at(ui, body.rect);
                         if self.show_grid {
-                            // Inch markings on the physical mat, subdivided into quarters.
-                            let _ = CanvasGrid::new("Mat grid")
-                                .spacing((MM_PER_INCH, MM_PER_INCH).into())
-                                .subdivisions(4)
+                            let inch_grid = preview || mat.inches;
+                            let step = if inch_grid { MM_PER_INCH } else { 10.0 };
+                            let _ = CanvasGrid::new(if preview { "Mat grid" } else { "Page grid" })
+                                .spacing((step, step).into())
+                                .subdivisions(if inch_grid { 4 } else { 5 })
                                 .bounds(target.bounds())
                                 .color(DataColor::new(grid))
                                 .picture()
@@ -253,7 +277,7 @@ impl View {
         let mut rot_handle = None;
         let handles = tokens.size.handle;
         space.paint_overlay(ui, |draw, style| {
-            for shape in &doc.shapes {
+            for shape in doc.shapes.iter().filter(|_| mat.show_artwork) {
                 if let Kind::Picture(p) = &shape.kind
                     && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
                 {
@@ -269,40 +293,43 @@ impl View {
                 }
                 let world = shape.world();
                 if let Some([r, g, b]) = shape.fill {
-                    // even-odd: a contour inside an odd number of others is a hole
                     let fill = DataColor::new(Color32::from_rgb(r, g, b));
-                    let mut order: Vec<(usize, &Contour)> = world.iter().map(|c| (nesting(c, &world), c)).collect();
-                    order.sort_by_key(|(depth, _)| *depth);
-                    for (depth, c) in order {
-                        let pts: Vec<Pos2> = c.iter().copied().map(to_s).collect();
-                        if pts.len() >= 3 {
-                            draw.data_fill(&PaintShape::Polygon(pts), if depth % 2 == 0 { fill } else { paper });
+                    let mut rings = world.iter().filter(|c| closed(c));
+                    if let Some(first) = rings.next() {
+                        if rings.next().is_none() {
+                            draw.data_fill(&PaintShape::Polygon(first.iter().copied().map(to_s).collect()), fill);
+                        } else {
+                            draw.data_fill_tiled(&fill_tiles(&world, to_s), fill);
                         }
                     }
                 }
-                let ink: StrokeColor = match shape.line {
-                    Some([r, g, b]) => DataColor::new(Color32::from_rgb(r, g, b)).into(),
-                    // Unstyled outlines need contrast against the white print sheet even in dark mode.
-                    None if mat.guides.is_some() => style
-                        .color(match shape.output {
-                            Output::Cut => colors.data.red,
-                            Output::Sketch => colors.data.blue,
-                            Output::Skip => colors.overlay.grid,
-                        })
-                        .into(),
-                    None => style
-                        .color(match shape.output {
-                            Output::Cut => colors.status.bad.fg,
-                            Output::Sketch => colors.status.info.fg,
-                            Output::Skip => colors.text.muted,
-                        })
-                        .into(),
-                };
+                // A colourless outline is still editable but sends no ink to the printer.
                 for contour in world {
-                    draw.stroke_path(contour.into_iter().map(to_s).collect(), StrokeWidth::Medium, ink);
+                    let pts = || contour.iter().copied().map(to_s).collect();
+                    if let Some([r, g, b]) = shape.line {
+                        let width = DataWidth::points((view.zoom as f32 * 25.4 / 96.0).max(draw.width(StrokeWidth::Thin)));
+                        draw.stroke_path(pts(), width, DataColor::new(Color32::from_rgb(r, g, b)));
+                    } else if !preview && (shape.fill.is_none() || !closed(&contour)) {
+                        draw.stroke_path(pts(), StrokeWidth::Hairline, style.color(colors.overlay.grid));
+                    }
                 }
             }
 
+            if preview {
+                // Use the very same transformed contours as Send. The light keyline
+                // separates the path from artwork, even when its own stroke is red.
+                if mat.show_artwork {
+                    let wash = DataColor::new(rgba_color(Srgba::WHITE.to_rgba()).linear_multiply(0.52));
+                    let bounds = Rect::from_min_max(to_s((0.0, 0.0)), to_s((sheet.x1, sheet.y1)));
+                    draw.data_fill(&PaintShape::Rect(bounds, CornerRadius::ZERO), wash);
+                }
+                for path in doc.cut_contours() {
+                    let pts: Vec<_> = path.into_iter().map(to_s).collect();
+                    draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
+                    draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
+                }
+                return;
+            }
             let accent = style.color(colors.overlay.line);
             if let Some(guides) = mat.guides {
                 // Keep the hatch phase anchored to the page. Clip each band first,
@@ -382,6 +409,34 @@ impl View {
         let press = shown.press;
         let hover = pointer::hover_point_in(ui.ctx(), view.rect).filter(|_| press.captured || pointer::hovers(ui.ctx(), shown.response.id));
         self.pointer = hover.map(to_m);
+        if preview {
+            if hover.is_some() {
+                cursor::request(ui.ctx(), CursorIcon::Grab.into(), CursorPriority::Tool);
+            }
+            match press.phase {
+                PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
+                    pan(&mut self.camera, pos - start.origin);
+                    self.fitted = false;
+                    self.drag = Drag::Pan { last: pos };
+                }
+                PressPhase::Drag { pos, .. } => {
+                    if let Drag::Pan { last } = &mut self.drag {
+                        pan(&mut self.camera, pos - *last);
+                        *last = pos;
+                    }
+                }
+                PressPhase::Release { .. } | PressPhase::Cancel { .. } => self.drag = Drag::None,
+                _ => {}
+            }
+            if press.double_pressed() || matches!(space.keys().page, Some((NavMove::Start, _))) {
+                self.refit();
+                ui.ctx().request_repaint();
+            }
+            if matches!(self.drag, Drag::Pan { .. }) {
+                ui.ctx().request_repaint();
+            }
+            return false;
+        }
         let tol = view.doc_len(tokens.size.hit.target / 2.0);
         let near = |a: Pos2, b: Pos2| a.distance(b) <= handles.md / 2.0 + tokens.size.hit.slop;
         if let Some(h) = hover {
@@ -606,22 +661,65 @@ impl View {
     }
 }
 
-/// How many other contours of `all` contain `c` (by its first point).
-fn nesting(c: &Contour, all: &[Contour]) -> usize {
-    let Some(&p) = c.first() else { return 0 };
-    all.iter().filter(|o| !std::ptr::eq(*o, c) && inside(p, o)).count()
+fn closed(c: &Contour) -> bool {
+    c.len() > 2 && c.first() == c.last()
 }
 
-fn inside(p: Pt, poly: &Contour) -> bool {
-    let mut odd = false;
-    let n = poly.len();
-    for i in 0..n {
-        let (a, b) = (poly[i], poly[(i + n - 1) % n]);
-        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 {
-            odd = !odd;
+/// Sweep left to right, painting only the odd spans between active edges.
+/// The holes of a letter or compound path leave underlying artwork untouched.
+/// Vertical edges sit on strip boundaries and contribute no area.
+fn fill_tiles(world: &[Contour], screen: impl Fn(Pt) -> Pos2) -> Vec<Vec<Pos2>> {
+    type Edge = (Pt, Pt);
+    fn y(((x0, y0), (x1, y1)): Edge, x: f64) -> f64 {
+        y0 + (y1 - y0) * ((x - x0) / (x1 - x0))
+    }
+    let mut edges = Vec::new();
+    let mut xs = Vec::new();
+    for c in world.iter().filter(|c| closed(c)) {
+        for pair in c.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.0 != b.0 {
+                edges.push(if a.0 < b.0 { (a, b) } else { (b, a) });
+                xs.extend([a.0, b.0]);
+            }
         }
     }
-    odd
+    edges.sort_unstable_by(|(a, _), (b, _)| a.0.total_cmp(&b.0));
+    xs.sort_unstable_by(f64::total_cmp);
+    xs.dedup();
+    let mut pending = edges.into_iter().peekable();
+    let mut active: Vec<Edge> = Vec::new();
+    let mut tiles = Vec::new();
+    for strip in xs.windows(2) {
+        let (mut x, end) = (strip[0], strip[1]);
+        active.retain(|(_, b)| b.0 > x);
+        while let Some(edge) = pending.next_if(|(a, _)| a.0 <= x) {
+            active.push(edge);
+        }
+        // Split again wherever edges exchange order inside a strip.
+        while x < end {
+            active.sort_unstable_by(|&a, &b| y(a, x).total_cmp(&y(b, x)).then_with(|| y(a, end).total_cmp(&y(b, end))));
+            let mut right = end;
+            for pair in active.windows(2) {
+                let gap = y(pair[1], x) - y(pair[0], x);
+                let overlap = y(pair[0], end) - y(pair[1], end);
+                if gap > 0.0 && overlap > 0.0 {
+                    let crossing = x + (end - x) * gap / (gap + overlap);
+                    if crossing > x + 1e-10 {
+                        right = right.min(crossing);
+                    }
+                }
+            }
+            let mid = (x + right) / 2.0;
+            active.sort_unstable_by(|&a, &b| y(a, mid).total_cmp(&y(b, mid)));
+            for pair in active.chunks_exact(2) {
+                let (a, b) = (pair[0], pair[1]);
+                tiles.push(vec![screen((x, y(a, x))), screen((right, y(a, right))), screen((right, y(b, right))), screen((x, y(b, x)))]);
+            }
+            x = right;
+        }
+    }
+    tiles
 }
 
 fn snap_to(step: f64, p: Pt) -> Pt {
@@ -672,6 +770,29 @@ fn resize(orig: &Shape, h: Handle, m: Pt, keep_aspect: bool) -> Shape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compound_fill_leaves_the_counter_open_to_artwork_below() {
+        let ring = |lo, hi| vec![(lo, lo), (hi, lo), (hi, hi), (lo, hi), (lo, lo)];
+        let rings = [ring(0., 10.), ring(2., 8.), ring(4., 6.), vec![(0., 0.), (5., 5.), (10., 0.)]];
+        let tiles = fill_tiles(&rings, |(x, y)| Pos2::new(x as f32, y as f32));
+        let filled = |x, y| tiles.iter().any(|t| Rect::from_points(t).contains(Pos2::new(x, y)));
+        assert!(filled(1., 5.));
+        assert!(!filled(3., 5.));
+        assert!(filled(5., 5.));
+        let area = |tiles: &[Vec<Pos2>]| -> f32 {
+            tiles.iter().map(|t| {
+                let twice = t.iter().zip(t.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - a.y * b.x).sum::<f32>();
+                twice.abs() / 2.
+            }).sum()
+        };
+        assert_eq!(area(&tiles), 100. - 36. + 4.);
+
+        // A sloping edge intersects the outer box halfway across a strip.
+        let triangle = vec![(0., -5.), (10., 5.), (0., 5.), (0., -5.)];
+        let overlap = fill_tiles(&[ring(0., 10.), triangle], |(x, y)| Pos2::new(x as f32, y as f32));
+        assert_eq!(area(&overlap), 100. + 50. - 2. * 37.5);
+    }
 
     #[test]
     fn corner_resize_keeps_opposite_corner() {
