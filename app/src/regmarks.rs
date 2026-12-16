@@ -62,7 +62,8 @@ pub fn mark_geometry(r: &RegMarks, cx: f64, cy: f64) -> (Contour, Vec<Contour>) 
     let cross = match r.style {
         // Type 1: a crosshair through the square, arms reaching past it
         RegStyle::Type1 => {
-            let arm = half * 2.2;
+            // arms reach past the square but stay inside the sheet's inset
+            let arm = half * 1.6;
             vec![
                 vec![
                     (cx - arm, cy - t), (cx + arm, cy - t), (cx + arm, cy + t), (cx - arm, cy + t), (cx - arm, cy - t),

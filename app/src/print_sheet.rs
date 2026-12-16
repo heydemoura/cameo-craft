@@ -55,14 +55,14 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
 /// Builds the PDF for one sheet: `w` × `h` mm, the shapes at their mat
 /// positions (y flipped, PDF grows upward), pictures as embedded images,
 /// reg marks on top when enabled.
-pub fn sheet_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<u8> {
+pub fn sheet_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, print_cut_lines: bool) -> Vec<u8> {
     let images = images_of(doc).unwrap_or_default();
-    sheet_pdf_with(doc, marks, w_mm, h_mm, &images)
+    sheet_pdf_with(doc, marks, w_mm, h_mm, &images, print_cut_lines)
 }
 
 /// [`sheet_pdf`] with explicit print images (for tests and callers that
 /// hold their own picture pixels).
-pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images: &[SheetImage]) -> Vec<u8> {
+pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images: &[SheetImage], print_cut_lines: bool) -> Vec<u8> {
     let w = w_mm * PT_PER_MM;
     let h = h_mm * PT_PER_MM;
     let to_pt = |(x, y): (f64, f64)| (x * PT_PER_MM, h - y * PT_PER_MM); // flip y
@@ -83,30 +83,62 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     // black strokes and fills for the marks
     content.push_str("0 G 0 g\n");
     if marks.enabled {
-        for (square, arms) in regmarks::all_marks(marks, w_mm, h_mm) {
-            // filled square
-            let pts: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
-            content.push_str(&fmt_path(&pts, true));
-            content.push_str("f\n");
-            // stroked crosshair arms
-            content.push_str("1.5 w\n");
-            for arm in &arms {
-                let pts: Vec<(f64, f64)> = arm.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, true));
-                content.push_str("S\n");
+        for (square, parts) in regmarks::all_marks(marks, w_mm, h_mm) {
+            match marks.style {
+                crate::regmarks::RegStyle::Type1 => {
+                    // filled square with a stroked crosshair
+                    let pts: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
+                    content.push_str(&fmt_path(&pts, true));
+                    content.push_str("f\n");
+                    content.push_str("1.5 w\n");
+                    for arm in &parts {
+                        let pts: Vec<(f64, f64)> = arm.iter().map(|&p| to_pt(p)).collect();
+                        content.push_str(&fmt_path(&pts, true));
+                        content.push_str("S\n");
+                    }
+                    content.push_str("1 w\n");
+                }
+                crate::regmarks::RegStyle::Type2 => {
+                    // thick square ring (outer + inner as one even-odd fill)
+                    // plus stroked diagonals
+                    let outer: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
+                    let t = marks.thickness_mm * 2.0;
+                    let half = marks.length_mm / 2.0;
+                    let (cx, cy) = (cx_of(&outer), cy_of(&outer));
+                    let inner: Vec<(f64, f64)> = [
+                        (cx - half + t, cy - half + t),
+                        (cx + half - t, cy - half + t),
+                        (cx + half - t, cy + half - t),
+                        (cx - half + t, cy + half - t),
+                        (cx - half + t, cy - half + t),
+                    ].iter().map(|&(x, y)| to_pt((x, y))).collect();
+                    content.push_str(&fmt_path(&outer, true));
+                    content.push_str(&fmt_path(&inner, true));
+                    content.push_str("f*\n"); // even-odd: the ring, not the middle
+                    content.push_str("1.5 w\n");
+                    // the last two parts are the diagonals
+                    for part in parts.iter().skip(2) {
+                        let pts: Vec<(f64, f64)> = part.iter().map(|&p| to_pt(p)).collect();
+                        content.push_str(&fmt_path(&pts, false));
+                        content.push_str("S\n");
+                    }
+                    content.push_str("1 w\n");
+                }
             }
-            content.push_str("1 w\n");
         }
     }
-    // cut shapes (Output::Cut ones) as stroked paths
-    for s in doc.shapes.iter() {
-        if !matches!(s.output, crate::doc::Output::Cut) {
-            continue;
-        }
-        for c in s.world() {
-            let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-            content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-            content.push_str("S\n");
+    // cut lines: printed only when the sheet asks for them (the
+    // print-and-cut default prints the artwork; the cutter does the lines)
+    if print_cut_lines {
+        for s in doc.shapes.iter() {
+            if !matches!(s.output, crate::doc::Output::Cut) {
+                continue;
+            }
+            for c in s.world() {
+                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
+                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+                content.push_str("S\n");
+            }
         }
     }
 
@@ -174,6 +206,15 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     out
 }
 
+/// The mean x of a contour's points (the square's centre in this use).
+fn cx_of(pts: &[(f64, f64)]) -> f64 {
+    pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64
+}
+/// The mean y of a contour's points.
+fn cy_of(pts: &[(f64, f64)]) -> f64 {
+    pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64
+}
+
 /// Formats a closed path as `m`/`l` operators.
 fn fmt_path(pts: &[(f64, f64)], closed: bool) -> String {
     let mut s = String::new();
@@ -191,7 +232,12 @@ fn fmt_path(pts: &[(f64, f64)], closed: bool) -> String {
 
 /// Writes the sheet to `path` — the print-to-PDF test path.
 pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path) -> Result<(), String> {
-    let bytes = sheet_pdf(doc, marks, w_mm, h_mm);
+    write_pdf_opts(doc, marks, w_mm, h_mm, path, false)
+}
+
+/// [`write_pdf`] with the cut lines drawn too.
+pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
+    let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
@@ -201,6 +247,11 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
 /// printer configured the error says so, and the caller can fall back to
 /// [`write_pdf`] (print-to-PDF).
 pub fn print(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str) -> Result<(), String> {
+    print_opts(doc, marks, w_mm, h_mm, title, false)
+}
+
+/// [`print`] with the cut lines drawn too.
+pub fn print_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str, print_cut_lines: bool) -> Result<(), String> {
     // any configured queue? `lpstat -e` lists them
     let printers = std::process::Command::new("lpstat")
         .arg("-e")
@@ -209,7 +260,7 @@ pub fn print(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str) -> 
     if !printers.status.success() || printers.stdout.is_empty() {
         return Err("No printer configured — save the print sheet as a PDF instead.".into());
     }
-    let bytes = sheet_pdf(doc, marks, w_mm, h_mm);
+    let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     let tmp = std::env::temp_dir().join(format!("cameo-craft-print-{title}.pdf"));
     std::fs::write(&tmp, &bytes).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
     let status = std::process::Command::new("lp")
@@ -245,7 +296,7 @@ mod tests {
     #[test]
     fn pdf_starts_with_header_and_ends_with_eof() {
         let d = doc_with_square();
-        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0);
+        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0, false);
         assert!(pdf.starts_with(b"%PDF-1.4"));
         assert!(pdf.ends_with(b"%%EOF\n"));
         assert!(pdf.windows(5).any(|w| w == b"xref\n"), "has xref");
@@ -255,7 +306,7 @@ mod tests {
     #[test]
     fn page_is_the_mat_size_in_points() {
         let d = doc_with_square();
-        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0);
+        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
         // 210mm = 595.28pt, 297mm = 841.89pt
         assert!(text.contains("/MediaBox [0 0 595.28 841.89]"), "MediaBox for A4");
@@ -265,7 +316,7 @@ mod tests {
     fn marks_appear_at_the_four_inset_corners() {
         let d = Doc::default();
         let marks = RegMarks { enabled: true, ..RegMarks::default() };
-        let pdf = sheet_pdf(&d, &marks, 210.0, 297.0);
+        let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
         // top-left mark centre (10,10)mm → in pt: x=28.35, y flipped = 841.89-28.35=813.54
         assert!(text.contains("14.17 827.72 m"), "top-left square starts at 14.17 827.72; got: {}", {
@@ -281,12 +332,12 @@ mod tests {
     fn skip_shapes_are_not_printed() {
         let mut d = doc_with_square();
         d.shapes[0].output = Output::Skip;
-        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0);
+        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
         // the square at 10..30mm → 28.35..85.04pt; with marks off only shape strokes appear
         let with_skip = text.matches(" l\n").count();
         let marks = RegMarks { enabled: false, ..RegMarks::default() };
-        let empty = sheet_pdf(&Doc::default(), &marks, 210.0, 297.0);
+        let empty = sheet_pdf(&Doc::default(), &marks, 210.0, 297.0, false);
         assert_eq!(with_skip, String::from_utf8_lossy(&empty).matches(" l\n").count(), "Skip shape contributes nothing");
     }
 
@@ -302,7 +353,7 @@ mod tests {
         sh.y = 10.0;
         sh.output = Output::Skip;
         d.shapes.push(sh);
-        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0);
+        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/Subtype /Image"), "image XObject present");
         assert!(text.contains("/Width 2"), "image width");
