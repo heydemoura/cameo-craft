@@ -77,7 +77,13 @@ impl Studio {
             Action::Open => self.ask = Some(Ask::OpenSvg),
             Action::Trace => self.ask = Some(Ask::TraceImage),
             Action::Place => self.ask = Some(Ask::PlacePicture),
-            Action::SaveSheet => self.ask = Some(Ask::SaveSheet),
+            Action::SaveSheet => {
+                let (w, h) = self.mat_area();
+                match crate::print_sheet::check_artwork(&self.doc, &self.marks, w, h) {
+                    Ok(()) => self.ask = Some(Ask::SaveSheet),
+                    Err(reason) => self.note = reason,
+                }
+            }
             Action::Duplicate => self.doc.duplicate_selected(),
             Action::FlipX => self.doc.mirror_selected(true),
             Action::FlipY => self.doc.mirror_selected(false),

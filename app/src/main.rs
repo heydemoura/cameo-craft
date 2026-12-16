@@ -218,6 +218,7 @@ struct Studio {
     stipple_spacing: Option<f64>,
     /// Registration marks for print and cut (printed with the sheet).
     marks: regmarks::RegMarks,
+    marks_in_inches: bool,
     /// Print the cut lines on the sheet too (off: artwork and marks only).
     print_cut_lines: bool,
     /// Style page: the colour channel, the hex field's last valid value, and
@@ -293,6 +294,7 @@ impl Studio {
             stipple_spacing: Some(3.0),
             stipple_radius: Some(0.5),
             marks: regmarks::RegMarks::default(),
+            marks_in_inches: false,
             print_cut_lines: false,
             channel: doc::Channel::Fill,
             hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
@@ -413,6 +415,15 @@ impl Studio {
         }
     }
 
+    /// Choose a clear strip between the marks for newly placed artwork.
+    fn placement_area(&self, size: doc::Pt) -> (doc::Pt, doc::Pt) {
+        let (w, h) = self.mat_area();
+        match self.marks.guides((w, h)) {
+            Some(guides) => guides.placement_area(size),
+            None => ((10.0, 10.0), (w - 10.0, h - 10.0)),
+        }
+    }
+
     /// Places an image, or each page of a PDF, on the mat for printing.
     fn place_picture(&mut self, path: PathBuf) {
         let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
@@ -424,8 +435,6 @@ impl Studio {
                 return;
             }
         };
-        let (w, h) = self.mat_area();
-        let ((x0, y0), (x1, y1)) = if self.marks.enabled { self.marks.cut_area(w, h) } else { ((10.0, 10.0), (w - 10.0, h - 10.0)) };
         self.doc.checkpoint();
         let mut ids = vec![];
         let mut fitted = false;
@@ -434,10 +443,16 @@ impl Studio {
             let id = self.doc.next_id();
             let Some(mut s) = Shape::new(id, Kind::Picture(spec.clone()), spec.outline()) else { continue };
             // its paper size, shrunk to the printable area when larger
+            let ((x0, y0), (x1, y1)) = self.placement_area(p.size_mm);
             let k = ((x1 - x0) / p.size_mm.0).min((y1 - y0) / p.size_mm.1).min(1.0);
             fitted |= k < 1.0;
             (s.w, s.h) = (p.size_mm.0 * k, p.size_mm.1 * k);
-            (s.x, s.y) = (x0 + i as f64 * 5.0, y0 + i as f64 * 5.0);
+            let offset = i as f64 * 5.0;
+            (s.x, s.y) = (x0 + offset, y0 + offset);
+            if self.marks.enabled {
+                s.x = s.x.min(x1 - s.w);
+                s.y = s.y.min(y1 - s.h);
+            }
             s.output = doc::Output::Skip;
             ids.push(s.id);
             self.doc.shapes.push(s);
@@ -467,8 +482,7 @@ impl Studio {
                 let id = self.doc.next_id();
                 if let Some(mut s) = Shape::new(id, Kind::Imported(name.clone()), cs) {
                     // land it at the top-left of the mat, inside the margin
-                    s.x = 10.0;
-                    s.y = 10.0;
+                    (s.x, s.y) = self.placement_area((s.w, s.h)).0;
                     self.doc.add(s);
                     self.note = format!("Opened {name}");
                 }
@@ -497,7 +511,7 @@ impl Studio {
                     // pixels → mm: the picture's longest side becomes 100 mm
                     let k = 100.0 / pw.max(ph).max(1.0);
                     (s.w, s.h) = (s.w * k, s.h * k);
-                    (s.x, s.y) = (10.0, 10.0);
+                    (s.x, s.y) = self.placement_area((s.w, s.h)).0;
                     self.doc.add(s);
                     self.note = format!("Traced {name}. Adjust it in the Design panel.");
                 }
@@ -564,8 +578,8 @@ impl DockPanels<Panel> for Bodies<'_> {
         }
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
-        let mat = Mat { area: s.mat_area() };
-        s.view.marks = if s.marks.enabled { regmarks::all_marks(&s.marks, mat.area.0, mat.area.1) } else { vec![] };
+        let area = s.mat_area();
+        let mat = Mat { area, guides: s.marks.guides(area) };
         s.view.show(ui, rect, &mut s.doc, &mat, &mut s.tool);
         if let Some(e) = s.view.error.take() {
             s.note = e;
@@ -935,6 +949,19 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlapping_artwork_is_reported_before_the_save_dialog() {
+        let mut s = Studio::new();
+        s.marks.enabled = true;
+        s.doc.shapes[0].x = 0.0;
+        s.run(chrome::Action::SaveSheet);
+        assert!(s.ask.is_none());
+        assert!(s.note.contains(&s.doc.shapes[0].name()));
+        s.doc.shapes.clear();
+        s.run(chrome::Action::SaveSheet);
+        assert!(matches!(s.ask, Some(Ask::SaveSheet)));
+    }
 
     #[test]
     fn a_hidden_confirmation_rechecks_the_current_mat_before_sending() {

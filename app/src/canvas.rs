@@ -8,12 +8,13 @@ use craft::behavior::{
     ZoomScheme,
 };
 use craft::egui::{Color32, ColorImage, CornerRadius, Pos2, Rect, TextureHandle, TextureOptions, Ui, Vec2};
+use craft::theme::Srgba;
 use craft::ui::canvas::{
     Canvas, NavigationOptions, PageFrame, Pasteboard, PasteboardColor, RulerText, Rulers, ViewTarget, WheelScheme, pan,
 };
 use craft::ui::canvas_controls::CanvasGrid;
 use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft::ui::primitives::{HandleShape, PaintShape, StrokeColor, StrokeWidth};
+use craft::ui::primitives::{DataWidth, HandleShape, PaintShape, StrokeColor, StrokeWidth};
 use craft::ui::runtime::env::{Env, UnitKind, with_env};
 use craft::ui::runtime::{cursor, keys, measure, pointer};
 use craft::ui::style::{DataColor, StateSet, rgba_color};
@@ -118,8 +119,6 @@ pub struct View {
     pub error: Option<String>,
     /// Outlines previewed by a panel (Replicate), drawn faintly; never cut.
     pub ghosts: Vec<Contour>,
-    /// Registration marks to show: each a filled square and stroked arms.
-    pub marks: Vec<(Contour, Vec<Contour>)>,
     /// Uploaded pictures, by their raster's address.
     textures: std::collections::HashMap<usize, TextureHandle>,
 }
@@ -137,7 +136,6 @@ impl Default for View {
             rubber: None,
             new_text: None,
             ghosts: vec![],
-            marks: vec![],
             textures: Default::default(),
             error: None,
         }
@@ -147,6 +145,7 @@ impl Default for View {
 pub struct Mat {
     /// Cut area (width, height) in mm.
     pub area: (f64, f64),
+    pub guides: Option<crate::regmarks::Guides>,
 }
 
 impl View {
@@ -182,7 +181,14 @@ impl View {
         let env = Env::of(ui);
         let tokens = &env.tokens;
         let colors = &tokens.color;
-        let sheet = PageFrame::new(target.bounds()).active(true).fill(DataColor::new(rgba_color(colors.surface.lane)));
+        // Paper and ink here are document colours, independent of the shell theme.
+        let paper = DataColor::new(rgba_color(if mat.guides.is_some() { Srgba::WHITE.to_rgba() } else { colors.surface.lane }));
+        let grid = if mat.guides.is_some() {
+            rgba_color(colors.overlay.grid).linear_multiply(0.18)
+        } else {
+            rgba_color(colors.line.control_edge)
+        };
+        let sheet = PageFrame::new(target.bounds()).active(true).fill(paper);
         let shown = with_env(
             ui,
             |scope| {
@@ -206,7 +212,7 @@ impl View {
                                 .spacing((MM_PER_INCH, MM_PER_INCH).into())
                                 .subdivisions(4)
                                 .bounds(target.bounds())
-                                .color(DataColor::new(rgba_color(colors.line.control_edge)))
+                                .color(DataColor::new(grid))
                                 .picture()
                                 .show_at(ui, body.rect);
                         }
@@ -264,19 +270,26 @@ impl View {
                 let world = shape.world();
                 if let Some([r, g, b]) = shape.fill {
                     // even-odd: a contour inside an odd number of others is a hole
-                    let lane = DataColor::new(rgba_color(colors.surface.lane));
                     let fill = DataColor::new(Color32::from_rgb(r, g, b));
                     let mut order: Vec<(usize, &Contour)> = world.iter().map(|c| (nesting(c, &world), c)).collect();
                     order.sort_by_key(|(depth, _)| *depth);
                     for (depth, c) in order {
                         let pts: Vec<Pos2> = c.iter().copied().map(to_s).collect();
                         if pts.len() >= 3 {
-                            draw.data_fill(&PaintShape::Polygon(pts), if depth % 2 == 0 { fill } else { lane });
+                            draw.data_fill(&PaintShape::Polygon(pts), if depth % 2 == 0 { fill } else { paper });
                         }
                     }
                 }
                 let ink: StrokeColor = match shape.line {
                     Some([r, g, b]) => DataColor::new(Color32::from_rgb(r, g, b)).into(),
+                    // Unstyled outlines need contrast against the white print sheet even in dark mode.
+                    None if mat.guides.is_some() => style
+                        .color(match shape.output {
+                            Output::Cut => colors.data.red,
+                            Output::Sketch => colors.data.blue,
+                            Output::Skip => colors.overlay.grid,
+                        })
+                        .into(),
                     None => style
                         .color(match shape.output {
                             Output::Cut => colors.status.bad.fg,
@@ -291,22 +304,48 @@ impl View {
             }
 
             let accent = style.color(colors.overlay.line);
-            // printed marks: a black square with a white cross, as on paper;
-            // the outline keeps the square visible on a dark mat
-            let edge = style.color(colors.text.muted);
-            for (square, arms) in &self.marks {
-                let sq: Vec<Pos2> = square.iter().copied().map(to_s).collect();
-                draw.data_fill(&PaintShape::Polygon(sq.clone()), DataColor::new(Color32::BLACK));
-                draw.stroke(&PaintShape::Polygon(sq), StrokeWidth::Thin, edge);
-                // the cross shows only inside the square (as printed)
-                let Some((lo, hi)) = crate::doc::bounds(std::slice::from_ref(square)) else { continue };
-                for arm in arms {
-                    let Some((a0, a1)) = crate::doc::bounds(std::slice::from_ref(arm)) else { continue };
-                    let (x0, y0, x1, y1) = (a0.0.max(lo.0), a0.1.max(lo.1), a1.0.min(hi.0), a1.1.min(hi.1));
-                    if x1 > x0 && y1 > y0 {
-                        let r = Rect::from_min_max(to_s((x0, y0)), to_s((x1, y1)));
-                        draw.data_fill(&PaintShape::Rect(r, CornerRadius::ZERO), DataColor::new(Color32::WHITE));
+            if let Some(guides) = mat.guides {
+                // Keep the hatch phase anchored to the page. Clip each band first,
+                // so even at high zoom we only generate the visible diagonals.
+                let origin = to_s((0.0, 0.0));
+                let pitch = tokens.typography.label.size;
+                let hatch = DataColor::new(rgba_color(colors.overlay.grid).linear_multiply(0.35));
+                for (lo, hi) in guides.hatched() {
+                    let area = Rect::from_min_max(to_s(lo), to_s(hi)).intersect(draw.clip_rect());
+                    if !area.is_positive() {
+                        continue;
                     }
+                    draw.clipped(area, |pen| {
+                        for sign in [-1.0, 1.0] {
+                            let dx = sign * area.height();
+                            let base = origin.x + sign * (area.top() - origin.y);
+                            let first = ((area.left() - dx.max(0.0) - base) / pitch).floor() as i32;
+                            let last = ((area.right() - dx.min(0.0) - base) / pitch).ceil() as i32;
+                            for n in first..=last {
+                                let x = base + n as f32 * pitch;
+                                pen.stroke_path(vec![Pos2::new(x, area.top()), Pos2::new(x + dx, area.bottom())], StrokeWidth::Hairline, hatch);
+                            }
+                        }
+                    });
+                }
+                // Align thin marks with device pixels at fit zoom. Draw the red
+                // guide only between the black tips to avoid colouring the ink.
+                let pixel = draw.width(StrokeWidth::Hairline);
+                let width = (guides.thickness() * view.zoom) as f32;
+                let screen = |p| {
+                    let pos = to_s(p);
+                    let snap = |v: f32| ((v / pixel).floor() + 0.5) * pixel;
+                    if width < 1.5 * pixel { Pos2::new(snap(pos.x), snap(pos.y)) } else { pos }
+                };
+                let corners = guides.corners().map(|c| c.map(screen));
+                let [tl, tr, br, bl] = corners;
+                for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
+                    draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, style.color(colors.data.red));
+                }
+                let stroke = DataWidth::points(width.max(pixel));
+                let ink = DataColor::new(rgba_color(Srgba::BLACK.to_rgba()));
+                for corner in corners {
+                    draw.stroke_path(corner.to_vec(), stroke, ink);
                 }
             }
             for contour in &self.ghosts {

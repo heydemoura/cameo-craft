@@ -1,14 +1,8 @@
-//! Print sheet output: the design, registration marks and mat geometry
-//! rendered to a PDF file, for the system print dialog (or direct
-//! print-to-PDF for testing).
-//!
-//! The PDF is written by hand (PDF 1.4, no dependencies): a single page at
-//! the mat's size in points, vector paths for the marks and cut shapes.
-//! Pictures would be embedded images (later; the reg-marks goal ships
-//! vector-only output).
+//! PDF print sheets in document order. Only artwork, optional cut lines and
+//! the four black registration strokes print. The hatch and border are UI guides.
 
 use crate::doc::{Doc, Kind};
-use crate::regmarks::{self, RegMarks};
+use crate::regmarks::RegMarks;
 
 /// Points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
@@ -121,52 +115,15 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         }
     }
 
-    if marks.enabled {
-        content.push_str("0 G 0 g\n"); // marks are always black
-        for (square, parts) in regmarks::all_marks(marks, w_mm, h_mm) {
-            match marks.style {
-                crate::regmarks::RegStyle::Type1 => {
-                    // solid black square, then the white crosshair clipped to
-                    // the square (white outside would be invisible on paper)
-                    let pts: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
-                    content.push_str(&fmt_path(&pts, true));
-                    content.push_str("f\n");
-                    content.push_str("1 g\n"); // white fill
-                    for cross_part in &parts {
-                        let pts: Vec<(f64, f64)> = cross_part.iter().map(|&p| to_pt(p)).collect();
-                        content.push_str(&fmt_path(&pts, true));
-                        content.push_str("f\n");
-                    }
-                    content.push_str("0 g\n"); // back to black
-                }
-                crate::regmarks::RegStyle::Type2 => {
-                    // thick square ring (outer + inner as one even-odd fill)
-                    // plus stroked diagonals
-                    let outer: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
-                    let t = marks.thickness_mm * 2.0;
-                    let half = marks.length_mm / 2.0;
-                    let (cx, cy) = (cx_of(&outer), cy_of(&outer));
-                    let inner: Vec<(f64, f64)> = [
-                        (cx - half + t, cy - half + t),
-                        (cx + half - t, cy - half + t),
-                        (cx + half - t, cy + half - t),
-                        (cx - half + t, cy + half - t),
-                        (cx - half + t, cy - half + t),
-                    ].iter().map(|&(x, y)| to_pt((x, y))).collect();
-                    content.push_str(&fmt_path(&outer, true));
-                    content.push_str(&fmt_path(&inner, true));
-                    content.push_str("f*\n"); // even-odd: the ring, not the middle
-                    content.push_str("1.5 w\n");
-                    // the last two parts are the diagonals
-                    for part in parts.iter().skip(2) {
-                        let pts: Vec<(f64, f64)> = part.iter().map(|&p| to_pt(p)).collect();
-                        content.push_str(&fmt_path(&pts, false));
-                        content.push_str("S\n");
-                    }
-                    content.push_str("1 w\n");
-                }
-            }
+    if let Some(guides) = marks.guides((w_mm, h_mm)) {
+        // Isolate the black stroke from artwork colours and cut-line weights.
+        // Butt caps end at the configured length. The elbow has a square join.
+        content.push_str(&format!("q 0 G 0 J 0 j {:.5} w\n", guides.thickness() * PT_PER_MM));
+        for corner in guides.corners() {
+            content.push_str(&fmt_path(&corner.map(to_pt), false));
+            content.push_str("S\n");
         }
+        content.push_str("Q\n");
     }
 
     let content_bytes = content.into_bytes();
@@ -268,16 +225,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     out
 }
 
-/// The mean x of a contour's points (the square's centre in this use).
-fn cx_of(pts: &[(f64, f64)]) -> f64 {
-    pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64
-}
-/// The mean y of a contour's points.
-fn cy_of(pts: &[(f64, f64)]) -> f64 {
-    pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64
-}
-
-/// Formats a closed path as `m`/`l` operators.
+/// Formats an open or closed path as `m`/`l` operators.
 fn fmt_path(pts: &[(f64, f64)], closed: bool) -> String {
     let mut s = String::new();
     if let Some((x0, y0)) = pts.first() {
@@ -297,34 +245,23 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
     write_pdf_opts(doc, marks, w_mm, h_mm, path, false)
 }
 
-/// Artwork (any shape's frame) overlapping the marks or the sheet edge.
-pub fn artwork_overlaps_marks(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<String> {
-    if !marks.enabled {
-        return vec![];
+/// Share the mat's border and corner exclusions with both output paths.
+pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64) -> Result<(), String> {
+    let Some(guides) = marks.guides((w, h)) else { return Ok(()) };
+    marks.validate(w, h)?;
+    let names: Vec<_> = doc.shapes.iter()
+        .filter(|s| s.world().iter().any(|c| !guides.allows(c)))
+        .map(|s| s.name())
+        .collect();
+    if !names.is_empty() {
+        return Err(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")));
     }
-    let ((ax0, ay0), (ax1, ay1)) = marks.cut_area(w_mm, h_mm);
-    let mut names = vec![];
-    for s in &doc.shapes {
-        let (a, b) = s.world_bounds();
-        if a.0 < ax0 || a.1 < ay0 || b.0 > ax1 || b.1 > ay1 {
-            names.push(s.name());
-        }
-    }
-    names
+    Ok(())
 }
 
 /// [`write_pdf`] with the cut lines drawn too.
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
-    if marks.enabled {
-        marks.validate(w_mm, h_mm)?;
-    }
-    let overlaps = artwork_overlaps_marks(doc, marks, w_mm, h_mm);
-    if !overlaps.is_empty() {
-        return Err(format!(
-            "These shapes overlap the registration marks — move them inside the marked area: {}",
-            overlaps.join(", ")
-        ));
-    }
+    check_artwork(doc, marks, w_mm, h_mm)?;
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
@@ -340,6 +277,7 @@ pub fn print(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str) -> 
 
 /// [`print`] with the cut lines drawn too.
 pub fn print_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str, print_cut_lines: bool) -> Result<(), String> {
+    check_artwork(doc, marks, w_mm, h_mm)?;
     // any configured queue? `lpstat -e` lists them
     let printers = std::process::Command::new("lpstat")
         .arg("-e")
@@ -401,15 +339,18 @@ fn draw_shape_artwork(content: &mut String, s: &crate::doc::Shape, h_pt: f64) {
     // but f is the honest operator for it).
     if let Some(fill) = s.fill {
         content.push_str(&format!("{} {} {} rg\n", fill[0] as f64 / 255.0, fill[1] as f64 / 255.0, fill[2] as f64 / 255.0));
-        let mut any_closed = false;
+        // A PDF path survives graphics-state changes until it is painted
+        // or discarded. An open contour here would inherit the next stroke.
+        let mut closed = 0;
         for c in &world {
-let is_closed = c.len() > 2 && c.first() == c.last();
-any_closed |= is_closed;
-let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
-content.push_str(&fmt_path(&pts, is_closed));
+            if c.len() > 2 && c.first() == c.last() {
+                let pts: Vec<_> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
+                content.push_str(&fmt_path(&pts, true));
+                closed += 1;
+            }
         }
-        if any_closed {
-content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
+        if closed > 0 {
+            content.push_str(if closed > 1 { "f*\n" } else { "f\n" });
         }
     }
     // line
@@ -417,9 +358,9 @@ content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
         content.push_str(&format!("{} {} {} RG\n", line[0] as f64 / 255.0, line[1] as f64 / 255.0, line[2] as f64 / 255.0));
         content.push_str("0.75 w\n");
         for c in &world {
-let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
-content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-content.push_str("S\n");
+            let pts: Vec<_> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
+            content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+            content.push_str("S\n");
         }
     }
 }
@@ -463,14 +404,43 @@ mod tests {
         let marks = RegMarks { enabled: true, ..RegMarks::default() };
         let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
-        // top-left mark centre (10,10)mm → in pt: x=28.35, y flipped = 841.89-28.35=813.54
-        assert!(text.contains("14.17 827.72 m"), "top-left square starts at 14.17 827.72; got: {}", {
-            let sample: String = text.lines().skip(4).take(14).collect::<Vec<_>>().join(" | ");
-            sample
-        });
-        // count the four square starts
-        let n = text.matches(" m\n").count();
-        assert!(n >= 8, "at least 4 squares + arms, got {n} m ops");
+        // An empty sheet prints only four open paths. No fills, guide outline or hatch.
+        assert_eq!(text.matches(" m\n").count(), 4);
+        assert_eq!(text.matches(" l\n").count(), 8);
+        assert_eq!(text.matches("\nS\n").count(), 4);
+        assert!(!text.contains("\nh\n"));
+        assert!(text.contains("q 0 G 0 J 0 j 1.41732 w\n"));
+        assert!(text.contains("101.69 796.89 m\n45.00 796.89 l\n45.00 740.20 l\nS"));
+    }
+
+    #[test]
+    fn fill_only_open_paths_do_not_inherit_registration_ink() {
+        let mut d = Doc::default();
+        let mut line = Shape::drawn(d.next_id(), Kind::Line, 50.0, 50.0, 20.0, 10.0);
+        line.fill = Some([255, 0, 0]);
+        line.line = None;
+        d.shapes.push(line);
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
+        let text = String::from_utf8_lossy(&pdf);
+        assert_eq!(text.matches(" m\n").count(), 4);
+        assert_eq!(text.matches(" l\n").count(), 8);
+    }
+
+    #[test]
+    fn export_uses_the_corner_zones_only_while_marks_are_on() {
+        let mut d = doc_with_square();
+        let mut marks = RegMarks { enabled: true, ..RegMarks::default() };
+        d.shapes[0].x = 20.0;
+        d.shapes[0].y = 20.0;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0).unwrap_err().contains("Rectangle"));
+        d.shapes[0].x = 50.0;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0).is_ok());
+        marks.length_mm = marks.thickness_mm;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0).is_err());
+        marks.enabled = false;
+        d.shapes[0].x = 0.0;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0).is_ok());
     }
 
     #[test]
@@ -588,8 +558,8 @@ mod tests {
         let px = craft::trace::Raster::new(4, 4, rgba).unwrap();
         let outline = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 70.0), (0.0, 70.0), (0.0, 0.0)]];
         let mut sh = Shape::new(d.next_id(), Kind::Picture(crate::picture::PictureSpec::new("checker".into(), px)), outline).unwrap();
-        sh.x = 30.0;
-        sh.y = 30.0;
+        sh.x = 40.0;
+        sh.y = 40.0;
         sh.output = Output::Skip;
         d.shapes.push(sh);
         let m = RegMarks { enabled: true, ..RegMarks::default() };
@@ -614,8 +584,7 @@ mod tests {
             let i = text.find(" rg\n").map(|i| &text[i-80..i+160]).unwrap_or("none");
             i.to_string()
         });
-        // the marks are black: 4 squares filled with 0 g
-        assert!(text.matches("0 g\n").count() >= 4, "black marks");
+        assert!(text.contains("q 0 G 0 J 0 j"), "reset mark strokes to black");
         assert!(text.contains("f\n") || text.contains("f*\n"), "the square fills");
     }
 
@@ -625,7 +594,7 @@ mod tests {
     fn sample_picture() {
         let mut d = Doc::default();
         let a = d.next_id();
-        // a 4×4 checker, placed at 30,30 at 100×70 mm
+        // a 4×4 checker, placed at 40,40 at 100×70 mm
         let mut rgba = vec![];
         for y in 0..4 {
             for x in 0..4 {
@@ -636,8 +605,8 @@ mod tests {
         let px = craft::trace::Raster::new(4, 4, rgba).unwrap();
         let outline = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 70.0), (0.0, 70.0), (0.0, 0.0)]];
         let mut sh = Shape::new(a, Kind::Picture(crate::picture::PictureSpec::new("checker".into(), px)), outline).unwrap();
-        sh.x = 30.0;
-        sh.y = 30.0;
+        sh.x = 40.0;
+        sh.y = 40.0;
         sh.output = Output::Skip;
         d.shapes.push(sh);
         let m = RegMarks { enabled: true, ..RegMarks::default() };
