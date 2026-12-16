@@ -919,10 +919,8 @@ pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
     let m = &mut s.marks;
     Switch::new(Bind::bound(&mut m.enabled)).label("Print registration marks").show(ui);
     if m.enabled {
-        let styles = [Entry::new(RegStyle::Type1, "Square and cross"), Entry::new(RegStyle::Type2, "Outline and diagonals")];
-        Field::new("Style").show(ui, |ui, _| {
-            Segmented::new("Mark style", Bind::bound(&mut m.style), &styles).show(ui);
-        });
+        // one style: the square with a cross that cutters read
+        m.style = RegStyle::Type1;
         let (mut inset, mut length, mut thick) = (Some(m.inset_mm), Some(m.length_mm), Some(m.thickness_mm));
         FieldGroup::new("Marks").labels(LabelScheme::Inspector).show(ui, |ui, _| {
             setting(ui, "Inset", &mut inset, "mm", 2.0..=40.0, 0.5);

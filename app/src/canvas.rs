@@ -120,8 +120,6 @@ pub struct View {
     pub ghosts: Vec<Contour>,
     /// Registration marks to show: each a filled square and stroked arms.
     pub marks: Vec<(Contour, Vec<Contour>)>,
-    /// Whether the marks' squares are solid (the square-and-cross style).
-    pub marks_solid: bool,
     /// Uploaded pictures, by their raster's address.
     textures: std::collections::HashMap<usize, TextureHandle>,
 }
@@ -140,7 +138,6 @@ impl Default for View {
             new_text: None,
             ghosts: vec![],
             marks: vec![],
-            marks_solid: true,
             textures: Default::default(),
             error: None,
         }
@@ -294,13 +291,15 @@ impl View {
             }
 
             let accent = style.color(colors.overlay.line);
-            let mark_ink = style.color(colors.text.normal);
+            // printed marks: a black square with a white cross, as on paper;
+            // the outline keeps the square visible on a dark mat
+            let edge = style.color(colors.text.muted);
             for (square, arms) in &self.marks {
-                if self.marks_solid {
-                    draw.fill(&PaintShape::Polygon(square.iter().copied().map(to_s).collect()), mark_ink);
-                }
+                let sq: Vec<Pos2> = square.iter().copied().map(to_s).collect();
+                draw.data_fill(&PaintShape::Polygon(sq.clone()), DataColor::new(Color32::BLACK));
+                draw.stroke(&PaintShape::Polygon(sq), StrokeWidth::Thin, edge);
                 for arm in arms {
-                    draw.stroke_path(arm.iter().copied().map(to_s).collect(), StrokeWidth::Thin, mark_ink);
+                    draw.data_fill(&PaintShape::Polygon(arm.iter().copied().map(to_s).collect()), DataColor::new(Color32::WHITE));
                 }
             }
             for contour in &self.ghosts {
