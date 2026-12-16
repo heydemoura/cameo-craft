@@ -735,6 +735,34 @@ fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         }
         s.doc.touched();
     }
+    // Arrange + group footer (Myagi's Objects-panel spec)
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        let selected = !s.doc.selected.is_empty();
+        if ui.add_enabled(selected, egui::Button::new("⬆")).on_hover_text("Bring to front").clicked() {
+            s.doc.bring_to_front();
+            s.doc.touched();
+        }
+        if ui.add_enabled(selected, egui::Button::new("↑")).on_hover_text("Bring forward").clicked() {
+            s.doc.step(true);
+            s.doc.touched();
+        }
+        if ui.add_enabled(selected, egui::Button::new("↓")).on_hover_text("Send backward").clicked() {
+            s.doc.step(false);
+            s.doc.touched();
+        }
+        if ui.add_enabled(selected, egui::Button::new("⬇")).on_hover_text("Send to back").clicked() {
+            s.doc.send_to_back();
+            s.doc.touched();
+        }
+        ui.separator();
+        if ui.add_enabled(selected, egui::Button::new("Group")).clicked() && s.doc.group_selected() {
+            s.doc.touched();
+        }
+        if ui.add_enabled(selected, egui::Button::new("Ungroup")).clicked() && s.doc.ungroup_selected() {
+            s.doc.touched();
+        }
+    });
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {

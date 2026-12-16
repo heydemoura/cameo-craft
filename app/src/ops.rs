@@ -216,6 +216,40 @@ mod tests {
     }
 
     #[test]
+    fn crop_of_three_keeps_the_middle_shape() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        let b = d.next_id();
+        let c = d.next_id();
+        d.shapes.push(Shape::drawn(a, Kind::Rect, 0.0, 0.0, 20.0, 20.0));
+        d.shapes.push(Shape::drawn(b, Kind::Rect, 100.0, 0.0, 10.0, 10.0)); // unrelated middle
+        d.shapes.push(Shape::drawn(c, Kind::Rect, 5.0, 5.0, 30.0, 30.0)); // crop window on top
+        d.selected = vec![a, b, c];
+        crop(&mut d).unwrap();
+        // the middle shape survives; the crop result exists
+        assert!(d.shapes.iter().any(|s| s.id == b), "middle shape must not vanish");
+        assert!(d.shapes.iter().any(|s| matches!(&s.kind, Kind::Path(n) if n.contains("Crop"))), "crop result exists");
+        assert!(d.selected.contains(&b), "untouched selection kept");
+    }
+
+    #[test]
+    fn detach_of_mixed_selection_keeps_single_contour_shapes() {
+        let mut d = Doc::default();
+        let multi = d.next_id();
+        d.shapes.push(Shape::new(multi, Kind::Path("multi".into()), vec![
+            vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)],
+            vec![(20.0, 0.0), (30.0, 0.0)],
+        ]).unwrap());
+        let single = d.next_id();
+        d.shapes.push(Shape::drawn(single, Kind::Rect, 50.0, 0.0, 5.0, 5.0));
+        d.selected = vec![multi, single];
+        detach_lines(&mut d).unwrap();
+        assert!(d.shapes.iter().any(|s| s.id == single), "single-contour shape must not vanish");
+        assert_eq!(d.shapes.len(), 3, "two pieces + the untouched single");
+        assert!(d.selected.contains(&single), "still selected");
+    }
+
+    #[test]
     fn detach_lines_splits_multiline_shapes() {
         let mut d = Doc::default();
         let a = d.next_id();
@@ -305,6 +339,7 @@ pub fn subtract_all(doc: &mut Doc) -> Result<(), String> {
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
     doc.shapes.insert(at, shape);
+    // the bottom and the subtracted shapes are consumed; middle shapes stay
     let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
     doc.shapes.retain(|s| !ids.contains(&s.id));
     doc.selected = vec![id];
@@ -325,8 +360,6 @@ pub fn crop(doc: &mut Doc) -> Result<(), String> {
         return Err("Select a shape to crop and a different shape to crop with.".into());
     }
     let cutter = to_path(&closed_only(top.world()));
-    let kept = sel.iter().filter(|s| s.id != top.id && s.id != bottom || s.id == bottom).cloned().collect::<Vec<_>>();
-    let _ = kept;
     let base = sel.iter().find(|s| s.id == bottom).cloned().ok_or("Select shapes.")?;
     let result = pathops::boolean(&to_path(&closed_only(base.world())), FillRule::NonZero, &cutter, FillRule::NonZero, BoolOp::Intersect);
     let cs = from_path(&result);
@@ -338,9 +371,10 @@ pub fn crop(doc: &mut Doc) -> Result<(), String> {
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
     doc.shapes.insert(at, shape);
-    let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
-    doc.shapes.retain(|s| !ids.contains(&s.id));
-    doc.selected = vec![id];
+    // only the crop window and the cropped shape are consumed; middle shapes stay
+    doc.shapes.retain(|s| s.id != top.id && s.id != bottom);
+    let untouched: Vec<u64> = sel.iter().map(|s| s.id).filter(|id| *id != top.id && *id != bottom).collect();
+    doc.selected = if untouched.is_empty() { vec![id] } else { untouched.into_iter().chain([id]).collect() };
     Ok(())
 }
 
@@ -394,7 +428,7 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
         if std::env::var_os("DIVIDE_DEBUG").is_some() {
             let cs = from_path(p);
             let area: f64 = cs.iter().filter(|c| c.len() > 3).map(|c| {
-                let (a, b) = crate::doc::bounds(&[c.clone()]).unwrap_or(((0.0,0.0),(0.0,0.0)));
+                let (a, b) = crate::doc::bounds(std::slice::from_ref(c)).unwrap_or(((0.0,0.0),(0.0,0.0)));
                 (b.0 - a.0) * (b.1 - a.1)
             }).sum();
             eprintln!("piece {i}: subpaths={} area~{:.0}", p.subpaths.len(), area);
@@ -431,33 +465,36 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
         return Err("Select a shape to detach.".into());
     }
     doc.checkpoint();
-    let mut made: Vec<(usize, Shape)> = vec![];
+    let mut made: Vec<Shape> = vec![];
+    let mut split_ids: Vec<u64> = vec![];
     for s in &sel {
         let world = s.world();
         if world.len() <= 1 { continue; }
+        split_ids.push(s.id);
         for (i, c) in world.iter().enumerate() {
             let id = doc.next_id();
-            let name = if world.len() == 1 { s.name().to_string() } else { format!("{} {}", s.name(), i + 1) };
-            if let Some(sh) = Shape::new(id, Kind::Path(name), vec![c.clone()]) {
-                let mut sh = sh;
+            let name = format!("{} {}", s.name(), i + 1);
+            if let Some(mut sh) = Shape::new(id, Kind::Path(name), vec![c.clone()]) {
                 sh.cut = s.cut;
-                made.push((i, sh));
+                made.push(sh);
             }
         }
     }
     if made.is_empty() {
-        // nothing to split; undo checkpoint harmlessly stays as no-op restore? keep state clean:
         doc.touched();
-        return Err("Nothing to detach: each selected shape is a single line.".into());
+        return Err("Nothing to detach: each selected shape is one line.".into());
     }
-    let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
-    let at = doc.shapes.iter().rposition(|s| ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
-    doc.shapes.retain(|s| !ids.contains(&s.id));
+    // only the split shapes leave the drawing; untouched selections stay
+    let at = doc.shapes.iter().rposition(|s| split_ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
+    doc.shapes.retain(|s| !split_ids.contains(&s.id));
     let mut sel_new = vec![];
-    for (i, (_, sh)) in made.into_iter().enumerate() {
+    for (i, sh) in made.into_iter().enumerate() {
         sel_new.push(sh.id);
         doc.shapes.insert((at + i).min(doc.shapes.len()), sh);
     }
+    // the untouched selections stay selected alongside the new pieces
+    let untouched: Vec<u64> = sel.iter().map(|s| s.id).filter(|id| !split_ids.contains(id)).collect();
+    sel_new.extend(untouched);
     doc.selected = sel_new;
     Ok(())
 }

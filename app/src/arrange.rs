@@ -139,6 +139,39 @@ impl Doc {
         self.shapes = rest;
     }
 
+    /// Moves each selected unit to the top of the stack.
+    pub fn bring_to_front(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let units = self.units();
+        let picked: Vec<u64> = units.concat();
+        self.gather(&picked);
+        // gather leaves the block at the topmost member's place; move it to the very end
+        let picked_set: std::collections::HashSet<u64> = picked.iter().copied().collect();
+        let (picked, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shapes).into_iter().partition(|s| picked_set.contains(&s.id));
+        let mut rest = rest;
+        rest.extend(picked);
+        self.shapes = rest;
+    }
+
+    /// Moves each selected unit to the bottom of the stack.
+    pub fn send_to_back(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.checkpoint();
+        let units = self.units();
+        let picked: Vec<u64> = units.concat();
+        let picked_set: std::collections::HashSet<u64> = picked.iter().copied().collect();
+        let (picked, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shapes).into_iter().partition(|s| picked_set.contains(&s.id));
+        // keep the block's internal order at the bottom
+        let mut out = picked;
+        out.extend(rest);
+        self.shapes = out;
+    }
+
     /// Moves each selected unit one place up (`true`) or down the stack,
     /// past one whole unit.
     pub fn step(&mut self, forward: bool) {
@@ -350,6 +383,36 @@ mod tests {
         let g2 = d.shapes[2].group.clone();
         assert_ne!(g0, g2);
         assert_eq!(d.shapes[2].group, d.shapes[3].group);
+    }
+
+    #[test]
+    fn to_front_puts_the_whole_unit_on_top() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0)]);
+        d.selected = vec![ids[0]];
+        d.bring_to_front();
+        assert_eq!(d.shapes.last().unwrap().id, ids[0], "moved to top");
+        assert_eq!(d.shapes.len(), 3, "nothing lost");
+    }
+
+    #[test]
+    fn to_back_puts_the_whole_unit_at_the_bottom() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0)]);
+        d.selected = vec![ids[2]];
+        d.send_to_back();
+        assert_eq!(d.shapes.first().unwrap().id, ids[2], "moved to bottom");
+        assert_eq!(d.shapes.len(), 3, "nothing lost");
+    }
+
+    #[test]
+    fn to_front_keeps_group_members_together() {
+        let (mut d, ids) = doc(&[(0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0), (0.0, 0.0, 1.0, 1.0)]);
+        d.selected = vec![ids[0], ids[1]];
+        assert!(d.group_selected(), "grouping two members");
+        d.selected = vec![ids[0]];
+        d.bring_to_front();
+        // the group's two members travel together to the top
+        let last_two: Vec<u64> = d.shapes[d.shapes.len() - 2..].iter().map(|s| s.id).collect();
+        assert!(last_two.contains(&ids[0]) && last_two.contains(&ids[1]), "group moved as one");
     }
 
     #[test]
