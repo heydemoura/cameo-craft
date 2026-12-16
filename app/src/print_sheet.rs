@@ -111,7 +111,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     if print_cut_lines {
         content.push_str("0 G 0 g\n");
         for s in doc.shapes.iter() {
-            if !matches!(s.output, crate::doc::Output::Cut) {
+            if !matches!(s.output, crate::doc::Output::Cut) || matches!(s.kind, crate::doc::Kind::Picture(_)) {
                 continue;
             }
             for c in s.world() {
@@ -188,10 +188,25 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         h = h
     ).into_bytes());
     objects.push(format!("<< /Length {} >>\nstream\n", content_bytes.len()).into_bytes());
+    // SMask object numbers: one per image that has transparency, after all
+    // the images. Images without a mask have no SMask object.
+    let mut next_smask = first_image_obj + images.len();
+    let mut smask_objects: Vec<Option<u32>> = vec![];
+    for img in images {
+        if img.has_alpha {
+            smask_objects.push(Some(next_smask as u32));
+            next_smask += 1;
+        } else {
+            smask_objects.push(None);
+        }
+    }
     // image XObjects: uncompressed RGB streams, with SMask when transparent
     for (i, img) in images.iter().enumerate() {
         let smask_ref = if img.has_alpha {
-            format!(" /SMask {} 0 R", first_image_obj + images.len() + i)
+            match smask_objects[i] {
+                Some(n) => format!(" /SMask {} 0 R", n),
+                None => String::new(),
+            }
         } else {
             String::new()
         };
@@ -494,7 +509,7 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(text.contains("/Im0 5 0 R"), "image 0 ref");
         assert!(text.contains("/Im1 6 0 R"), "image 1 ref");
-        assert!(text.contains("/SMask 8 0 R"), "smask ref on image 2");
+        assert!(text.contains("/SMask 7 0 R"), "smask ref on image 2 → object 7");
     }
 
     #[test]
