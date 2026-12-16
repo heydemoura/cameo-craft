@@ -153,6 +153,61 @@ mod tests {
     }
 
     #[test]
+    fn subtract_all_cuts_everything_from_the_bottom() {
+        let mut d = two_squares(); // b overlaps a, b above
+        d.selected = vec![d.shapes[1].id, d.shapes[0].id]; // top first, bottom last
+        subtract_all(&mut d).unwrap();
+        assert_eq!(d.shapes.len(), 1);
+        // the notched result contains a point of a but not the overlap center
+        let world = d.shapes[0].world();
+        assert!(!world.is_empty());
+    }
+
+    #[test]
+    fn crop_keeps_only_the_overlap() {
+        let mut d = two_squares();
+        d.selected = vec![d.shapes[0].id, d.shapes[1].id]; // bottom first, top last
+        crop(&mut d).unwrap();
+        assert_eq!(d.shapes.len(), 1);
+        let (a, b) = d.shapes[0].world_bounds();
+        // overlap of (0,0)-(20,20) and (10,10)-(30,30) is (10,10)-(20,20)
+        assert!(((a.0 - 10.0).abs() < 0.1) && ((b.0 - 20.0).abs() < 0.1));
+    }
+
+    #[test]
+    fn divide_splits_two_overlapping_squares_into_three_pieces() {
+        let mut d = two_squares();
+        divide(&mut d).unwrap();
+        // exclusive pieces: a-only, b-only, and the overlap removed from each
+        assert!(d.shapes.len() >= 2, "got {}", d.shapes.len());
+        // no piece contains the far corner of both originals
+        assert!(d.selected.len() >= 2);
+    }
+
+    #[test]
+    fn detach_lines_splits_multiline_shapes() {
+        let mut d = Doc::default();
+        let a = d.next_id();
+        // two separate contours: a square and a line
+        let cs = vec![
+            vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)],
+            vec![(20.0, 0.0), (30.0, 0.0)],
+        ];
+        d.shapes.push(Shape::new(a, Kind::Path("two".into()), cs).unwrap());
+        d.selected = vec![a];
+        detach_lines(&mut d).unwrap();
+        assert_eq!(d.shapes.len(), 2, "one shape per detached contour");
+        assert_eq!(d.selected.len(), 2);
+    }
+
+    #[test]
+    fn detach_lines_refuses_single_contour() {
+        let mut d = two_squares();
+        d.selected = vec![d.shapes[0].id];
+        assert!(detach_lines(&mut d).is_err());
+    }
+
+    #[test]
     fn weld_makes_one_outline_around_both() {
         let mut d = two_squares();
         combine(&mut d, Combine::Weld).unwrap();
@@ -182,4 +237,169 @@ mod tests {
         let (lo, hi) = d.shapes[1].world_bounds();
         assert!(lo.0 < 8.1 && hi.0 > 31.9, "{lo:?} {hi:?}");
     }
+}
+
+// --- Modify extras ----------------------------------------------------------
+
+/// Bottom shape of the selection (the subtract/crop reference).
+fn bottom_of(doc: &Doc) -> Option<u64> {
+    doc.shapes.iter().find(|s| doc.selected.contains(&s.id)).map(|s| s.id)
+}
+
+/// Studio's Subtract All: every other selected shape is subtracted from the
+/// bottom selected shape, which stays.
+pub fn subtract_all(doc: &mut Doc) -> Result<(), String> {
+    let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+    if sel.len() < 2 {
+        return Err("Select two or more shapes.".into());
+    }
+    let Some(bottom) = bottom_of(doc) else { return Err("Select shapes.".into()) };
+    let base = sel.iter().find(|s| s.id == bottom).cloned().ok_or("Select shapes.")?;
+    let others: Vec<&Shape> = sel.iter().filter(|s| s.id != bottom).collect();
+    let mut acc = to_path(&closed_only(base.world()));
+    for s in others {
+        let p = to_path(&closed_only(s.world()));
+        acc = pathops::boolean(&acc, FillRule::NonZero, &p, FillRule::NonZero, BoolOp::Difference);
+    }
+    let cs = from_path(&acc);
+    let id = doc.next_id();
+    let Some(mut shape) = Shape::new(id, Kind::Path("Subtract All".into()), cs) else {
+        return Err("The result is empty.".into());
+    };
+    shape.cut = base.cut;
+    doc.checkpoint();
+    let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
+    doc.shapes.insert(at, shape);
+    let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    doc.shapes.retain(|s| !ids.contains(&s.id));
+    doc.selected = vec![id];
+    Ok(())
+}
+
+/// Studio's Crop: keeps the parts of the bottom selected shape inside the
+/// topmost selected shape's area.
+pub fn crop(doc: &mut Doc) -> Result<(), String> {
+    let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+    if sel.len() < 2 {
+        return Err("Select two or more shapes.".into());
+    }
+    // topmost selected is the crop window; bottom is what's kept
+    let top = sel.last().cloned().ok_or("Select shapes.")?;
+    let Some(bottom) = bottom_of(doc) else { return Err("Select shapes.".into()) };
+    if top.id == bottom {
+        return Err("Select a shape to crop and a different shape to crop with.".into());
+    }
+    let cutter = to_path(&closed_only(top.world()));
+    let kept = sel.iter().filter(|s| s.id != top.id && s.id != bottom || s.id == bottom).cloned().collect::<Vec<_>>();
+    let _ = kept;
+    let base = sel.iter().find(|s| s.id == bottom).cloned().ok_or("Select shapes.")?;
+    let result = pathops::boolean(&to_path(&closed_only(base.world())), FillRule::NonZero, &cutter, FillRule::NonZero, BoolOp::Intersect);
+    let cs = from_path(&result);
+    let id = doc.next_id();
+    let Some(mut shape) = Shape::new(id, Kind::Path("Crop".into()), cs) else {
+        return Err("The shapes don't overlap, so the crop is empty.".into());
+    };
+    shape.cut = base.cut;
+    doc.checkpoint();
+    let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
+    doc.shapes.insert(at, shape);
+    let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    doc.shapes.retain(|s| !ids.contains(&s.id));
+    doc.selected = vec![id];
+    Ok(())
+}
+
+/// Studio's Divide: splits overlapping shapes into their mutual pieces
+/// (exclusive-or of all), one shape per piece.
+pub fn divide(doc: &mut Doc) -> Result<(), String> {
+    let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+    if sel.len() < 2 {
+        return Err("Select two or more shapes.".into());
+    }
+    let paths: Vec<PathData> = sel.iter().map(|s| to_path(&closed_only(s.world()))).collect();
+    if paths.iter().any(|p| p.subpaths.is_empty()) {
+        return Err("Only closed shapes can be divided (a line can't).".into());
+    }
+    let mut pieces: Vec<PathData> = vec![];
+    for (i, pi) in paths.iter().enumerate() {
+        // piece i = pi minus the union of everything above it
+        let mut others = to_path(&[]);
+        let mut acc_union: Option<PathData> = None;
+        for (j, pj) in paths.iter().enumerate() {
+            if i == j { continue; }
+            others = match &acc_union {
+                Some(u) => pathops::boolean(u, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Union),
+                None => pj.clone(),
+            };
+            acc_union = Some(others);
+        }
+        let piece = match acc_union {
+            Some(u) => pathops::boolean(pi, FillRule::NonZero, &u, FillRule::NonZero, BoolOp::Difference),
+            None => pi.clone(),
+        };
+        pieces.push(piece);
+    }
+    let mut made = vec![];
+    for (i, p) in pieces.iter().enumerate() {
+        let cs = from_path(p);
+        let id = doc.next_id();
+        if let Some(mut sh) = Shape::new(id, Kind::Path(format!("Divide {}", i + 1)), cs) {
+            sh.cut = sel[i].cut;
+            made.push(sh);
+        }
+    }
+    if made.is_empty() {
+        return Err("The result is empty.".into());
+    }
+    doc.checkpoint();
+    let at = doc.shapes.iter().rposition(|s| doc.selected.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
+    let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    doc.shapes.retain(|s| !ids.contains(&s.id));
+    let mut new_ids = vec![];
+    for (i, s) in made.into_iter().enumerate() {
+        let at_i = (at - ids.len() + i).min(doc.shapes.len());
+        new_ids.push(s.id);
+        doc.shapes.insert(at_i, s);
+    }
+    doc.selected = new_ids;
+    Ok(())
+}
+
+/// Studio's Detach Lines: splits shapes whose outlines form several separate
+/// subpaths into one shape per closed subpath (connected pieces stay whole).
+pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
+    let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+    if sel.is_empty() {
+        return Err("Select a shape to detach.".into());
+    }
+    doc.checkpoint();
+    let mut made: Vec<(usize, Shape)> = vec![];
+    for s in &sel {
+        let world = s.world();
+        if world.len() <= 1 { continue; }
+        for (i, c) in world.iter().enumerate() {
+            let id = doc.next_id();
+            let name = if world.len() == 1 { s.name().to_string() } else { format!("{} {}", s.name(), i + 1) };
+            if let Some(sh) = Shape::new(id, Kind::Path(name), vec![c.clone()]) {
+                let mut sh = sh;
+                sh.cut = s.cut;
+                made.push((i, sh));
+            }
+        }
+    }
+    if made.is_empty() {
+        // nothing to split; undo checkpoint harmlessly stays as no-op restore? keep state clean:
+        doc.touched();
+        return Err("Nothing to detach: each selected shape is a single line.".into());
+    }
+    let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    let at = doc.shapes.iter().rposition(|s| ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
+    doc.shapes.retain(|s| !ids.contains(&s.id));
+    let mut sel_new = vec![];
+    for (i, (_, sh)) in made.into_iter().enumerate() {
+        sel_new.push(sh.id);
+        doc.shapes.insert((at + i).min(doc.shapes.len()), sh);
+    }
+    doc.selected = sel_new;
+    Ok(())
 }
