@@ -616,13 +616,40 @@ impl Doc {
 
     /// The outlines the blade follows, top to bottom of the drawing order.
     pub fn cut_contours(&self) -> Vec<Contour> {
-        // Never preview or send a partial job when any offset failed.
-        self.try_cut_contours().unwrap_or_default()
+        CutFilter::All.paths(self)
+    }
+}
+
+/// A temporary choice for a single material. Never part of saved artwork.
+/// Waiting for a swatch must yield no paths. A missing fill or line is itself
+/// a valid swatch, distinct from this waiting state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CutFilter {
+    #[default]
+    All,
+    Choose(Channel),
+    One(Channel, Option<Rgb>),
+}
+
+impl CutFilter {
+    pub fn shapes(self, doc: &Doc) -> impl Iterator<Item = &Shape> {
+        doc.shapes.iter().filter(move |shape| {
+            shape.is_cut() && match self {
+                Self::All => true,
+                Self::Choose(_) => false,
+                Self::One(channel, colour) => shape.color(channel) == colour,
+            }
+        })
     }
 
-    pub fn try_cut_contours(&self) -> Result<Vec<Contour>, String> {
+    pub fn paths(self, doc: &Doc) -> Vec<Contour> {
+        // Never preview or send a partial job when any offset failed.
+        self.try_paths(doc).unwrap_or_default()
+    }
+
+    pub fn try_paths(self, doc: &Doc) -> Result<Vec<Contour>, String> {
         let mut paths = vec![];
-        for shape in self.shapes.iter().filter(|s| s.is_cut()) {
+        for shape in self.shapes(doc) {
             paths.extend(shape.cut_paths()?);
         }
         Ok(paths)

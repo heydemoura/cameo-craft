@@ -7,7 +7,7 @@ built on the Craft UI kit (craft-libs).
 - `core/` — the `cameo5a` crate: BLE link, command allowlist, job building
   (overlap, mat bounds) and a CLI (`info`, `status`, `stop`, `cut`).
 
-Every cut goes through one path: `Doc::cut_contours` → `job::build` →
+Design cuts go through `CutFilter::try_paths` → `job::build` →
 `protocol::pack` (each command checked against the allowlist).
 
 ## Design and print
@@ -92,6 +92,19 @@ stay out of the cut. **Design** returns to your page.
 
 Cut guides are excluded from prints unless you enable **Print the cut lines
 too**.
+
+## Cut by colour
+
+In **Cut Preview → Cut by colour**, choose **Fill** or **Line** and click a
+swatch. The crossed-out swatch picks shapes with no colour on that channel.
+Only matching cut paths appear in red. Check the count, then use **Send to
+machine** for that colour. Repeat for another material or select **All** to
+restore every cut path.
+
+This filters the current design only. It leaves your selection, output
+settings, print sheet and saved file unchanged. If you remove the chosen
+colour in Design, pick a new swatch or **All** before sending. New and
+opened projects start on **All**.
 
 ## Weed vinyl
 

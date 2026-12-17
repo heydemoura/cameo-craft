@@ -161,6 +161,7 @@ impl Studio {
         self.view = View::default();
         self.other_view = View::for_cutting();
         self.show_artwork = true;
+        self.cut_filter = Default::default();
         self.marks_in_inches = self.paper.inches();
         self.tool = Tool::Select;
         self.command.clear();
@@ -265,6 +266,22 @@ mod tests {
         let id = s.doc.next_id();
         s.doc.add(Shape::drawn(id, Kind::Ellipse, 10., 20., 30., 40.));
         s
+    }
+
+    #[test]
+    fn replacing_a_design_resets_the_session_colour_filter() {
+        use crate::doc::{Channel, CutFilter};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Sheet.cameo");
+        let mut s = design();
+        project::write(&path, &s.doc, s.paper, s.marks, false).unwrap();
+        s.cut_filter = CutFilter::One(Channel::Line, None);
+        s.replace(Next::Open(path));
+        assert_eq!(s.cut_filter, CutFilter::All);
+        s.cut_filter = CutFilter::One(Channel::Fill, None);
+        assert!(!s.modified());
+        s.replace(Next::New);
+        assert_eq!(s.cut_filter, CutFilter::All);
     }
 
     #[test]

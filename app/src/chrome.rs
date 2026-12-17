@@ -455,7 +455,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn status_bar(ui: &mut Ui, s: &mut Studio) {
-    let count = s.doc.shapes.len();
+    let count = if s.preview { s.cut_filter.shapes(&s.doc).count() } else { s.doc.shapes.len() };
     let zoom = s.view.zoom() as f64 / crate::canvas::POINTS_PER_MM * 100.0;
     let (w, h) = s.mat_area();
     let mut snap = s.view.snap > 0.0;
