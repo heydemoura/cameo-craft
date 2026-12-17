@@ -74,6 +74,20 @@ stay out of the cut. **Design** returns to your page.
 Cut guides are excluded from prints unless you enable **Print the cut lines
 too**.
 
+## Weed vinyl
+
+Select the objects to cut and open **Properties → Modify → Weeding**.
+Set the margin around the selection, including any trace padding. Choose
+**Box only**, **Rows**, **Columns** or **Both**, then **Add weeding box**.
+Rows and columns add straight cuts halfway across clear gaps of at least
+1 mm between object bounds. Each object stays intact, even if it has holes.
+
+Leave at least 0.5 mm between the box and other objects. Keep the box on
+the page, on the mat and clear of registration marks. The box and dividers
+form one editable object. They stay off the print unless you print cut
+lines. Review them in **Cut Preview**. If you move the artwork, move the
+box with it or make a new one. Undo removes the entire box in one step.
+
 ## Print and cut on a CAMEO 5 Alpha
 
 1. In **Design → Page Setup**, choose the paper size and orientation and

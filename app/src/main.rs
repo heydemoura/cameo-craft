@@ -22,6 +22,7 @@ mod project;
 mod replicate;
 mod text;
 mod trace;
+mod weed;
 
 use cameo5a::job::{Mat as JobMat, Settings, supports_registration};
 use cameo5a::protocol::Status;
@@ -228,6 +229,8 @@ struct Studio {
     overlap: bool,
     offset_mm: f64,
     offset_round: bool,
+    weed_margin: Option<f64>,
+    weed_lines: weed::Lines,
     link: Option<Link>,
     conn: Conn,
     status: Option<Status>,
@@ -333,6 +336,8 @@ impl Studio {
             overlap: true,
             offset_mm: 2.0,
             offset_round: true,
+            weed_margin: Some(5.0),
+            weed_lines: weed::Lines::None,
             link: None,
             conn: Conn::Off,
             status: None,
