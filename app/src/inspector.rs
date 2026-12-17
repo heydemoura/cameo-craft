@@ -586,6 +586,32 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
             run(s, "Offset", r);
         }
     });
+    Section::fixed("Weeding").show(ui, |ui, _| {
+        use crate::weed::Lines;
+        FieldGroup::new("Weeding box").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            setting(ui, "Margin", &mut s.weed_margin, "mm", crate::weed::MARGIN, 0.5);
+        });
+        let lines = [
+            Entry::new(Lines::None, "Box only"),
+            Entry::new(Lines::Rows, "Rows"),
+            Entry::new(Lines::Columns, "Columns"),
+            Entry::new(Lines::Both, "Both"),
+        ];
+        Segmented::new("Weeding lines", Bind::bound(&mut s.weed_lines), &lines).show(ui);
+        if Button::new("Add weeding box")
+            .enabled(!s.cutting && shapes.iter().any(Shape::is_cut))
+            .tooltip("Cut around the selection and divide the vinyl in clear gaps of at least 1 mm")
+            .show(ui).clicked()
+        {
+            s.note = match s.add_weeding_box() {
+                Ok(0) if s.weed_lines != Lines::None => "Added box only. No clear gaps of at least 1 mm.".into(),
+                Ok(0) => "Added weeding box".into(),
+                Ok(1) => "Added weeding box with 1 divider".into(),
+                Ok(n) => format!("Added weeding box with {n} dividers"),
+                Err(e) => e,
+            };
+        }
+    });
 }
 
 /// Colours offered before the document has its own.
