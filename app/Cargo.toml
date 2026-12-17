@@ -12,7 +12,7 @@ description = "Design and cut studio for the CAMEO 5 Alpha, built on the Craft f
 cameo5a = { workspace = true, features = ["ble"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
-craft = { workspace = true, features = ["atomic", "platform"] }
+craft = { workspace = true, features = ["atomic", "platform", "menu"] }
 flate2 = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }

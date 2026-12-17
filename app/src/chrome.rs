@@ -9,7 +9,6 @@ use craft::ui::choice::Segmented;
 use craft::ui::contract::Entry;
 use craft::ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Shade, Text};
-use craft::ui::menu::{MenuBar, MenuItem, MenuTitle};
 use craft::ui::primitives::{AppIcons, register_app_icons};
 use craft::ui::runtime::commands::{CommandInput, CommandState, EditCommands};
 use craft::ui::runtime::env::{Env, RootEnv};
@@ -50,7 +49,7 @@ pub(super) enum Action {
     Trace,
     #[command(label = "Trace for cutting")]
     TraceSelected,
-    #[command(label = "Place picture or PDF for printing…", icon = "image")]
+    #[command(label = "Add image or PDF…", icon = "image")]
     Place,
     #[command(label = "Page Setup")]
     Setup,
@@ -115,8 +114,13 @@ pub(super) fn appearance(mode: Mode) -> RootEnv {
 impl Studio {
     /// Share document availability across buttons, menus and shortcuts.
     /// Focused text fields can still supply their own edit state.
-    pub(super) fn edit_commands(&mut self) -> CommandInput {
+    pub(super) fn command_input(&mut self) -> CommandInput {
         let selected = !self.doc.selected.is_empty();
+        let mut set = |command: craft::menu::CommandRef, state: CommandState| {
+            if self.command_states.get(&command) != Some(&state) {
+                self.command_states.set(command, state);
+            }
+        };
         for (command, enabled) in [
             (EditCommands::Cut, selected),
             (EditCommands::Copy, selected),
@@ -126,16 +130,38 @@ impl Studio {
             (EditCommands::Undo, self.doc.can_undo()),
             (EditCommands::Redo, self.doc.can_redo()),
         ] {
-            let state = CommandState::new().enabled(!self.preview && enabled);
-            if self.edit_states.get(&command.into()) != Some(&state) {
-                self.edit_states.set(command, state);
-            }
+            set(command.into(), CommandState::new().enabled(!self.preview && enabled));
         }
-        CommandInput::new().states(&self.edit_states)
+        // Menu state refreshes every frame. Group needs two distinct top-level
+        // units, without building every group's full member list.
+        let mut selection = self.doc.selection();
+        let can_group = self.doc.selected.len() > 1 && selection.next().is_some_and(|first| {
+            first.group.is_empty() || selection.any(|s| s.group.first() != first.group.first())
+        });
+        for (action, enabled) in [
+            (Action::Save, !self.cutting), (Action::SaveAs, !self.cutting), (Action::Setup, !self.cutting),
+            (Action::Print, self.print_job.is_none()), (Action::SaveSheet, self.print_job.is_none()),
+            (Action::PasteInFront, self.clipboard.can_paste()), (Action::DeselectAll, selected),
+            (Action::SelectByColor, !self.doc.shapes.is_empty()), (Action::Duplicate, selected),
+            (Action::FlipX, selected), (Action::FlipY, selected), (Action::Front, selected),
+            (Action::Forward, selected), (Action::Backward, selected), (Action::Back, selected),
+            (Action::Group, can_group),
+            (Action::Ungroup, selected && self.doc.selection().any(|x| !x.group.is_empty())),
+        ] {
+            set(action.into(), CommandState::new().enabled(enabled));
+        }
+        set(Action::Design.into(), CommandState::new().enabled(!self.cutting).checked(!self.preview));
+        set(Action::Preview.into(), CommandState::new().enabled(!self.cutting).checked(self.preview));
+        set(Action::Grid.into(), CommandState::new().checked(self.view.show_grid));
+        set(Action::Snap.into(), CommandState::new().checked(self.view.snap > 0.0));
+        for tool in Tool::ALL {
+            set(tool.into(), CommandState::new().checked(self.tool == tool));
+        }
+        CommandInput::new().states(&self.command_states)
     }
 
     pub(super) fn run(&mut self, action: Action) {
-        if self.preview && !matches!(action, Action::Design | Action::Preview | Action::Setup | Action::ZoomIn | Action::ZoomOut
+        if self.preview && !matches!(action, Action::About | Action::Design | Action::Preview | Action::Setup | Action::ZoomIn | Action::ZoomOut
             | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
@@ -247,7 +273,6 @@ impl Studio {
 }
 
 pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
-    let selected = !s.doc.selected.is_empty();
     let dark = s.env.mode == ModeChoice::Dark;
     let mut toggle = false;
     let context = if s.preview { format!("{} mat", s.mat_name()) } else { s.paper.label() };
@@ -256,76 +281,7 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     let bar = TitleBar::new().title_when_native().show_titled(
         ui,
         title,
-        |ui, _| {
-            let mut menus = vec![MenuTitle::new("&File", |ui| {
-                if !s.preview {
-                    MenuItem::command(Action::New).show(ui);
-                    MenuItem::command(Action::Open).show(ui);
-                }
-                MenuItem::command(Action::Save).enabled(!s.cutting).show(ui);
-                MenuItem::command(Action::SaveAs).enabled(!s.cutting).show(ui);
-                Divider::horizontal().show(ui);
-                if !s.preview {
-                    MenuItem::command(Action::Trace).show(ui);
-                    MenuItem::command(Action::Place).show(ui);
-                    Divider::horizontal().show(ui);
-                }
-                MenuItem::command(Action::Setup).enabled(!s.cutting).show(ui);
-                MenuItem::command(Action::Print).enabled(s.print_job.is_none()).show(ui);
-                MenuItem::command(Action::SaveSheet).enabled(s.print_job.is_none()).show(ui);
-            })];
-            if !s.preview {
-                menus.extend([
-                    MenuTitle::new("&Edit", |ui| {
-                        MenuItem::command(EditCommands::Undo).show(ui);
-                        MenuItem::command(EditCommands::Redo).show(ui);
-                        Divider::horizontal().show(ui);
-                        MenuItem::command(EditCommands::Cut).show(ui);
-                        MenuItem::command(EditCommands::Copy).show(ui);
-                        MenuItem::command(EditCommands::Paste).show(ui);
-                        MenuItem::command(Action::PasteInFront).enabled(s.clipboard.can_paste()).show(ui);
-                        Divider::horizontal().show(ui);
-                        MenuItem::command(EditCommands::SelectAll).show(ui);
-                        MenuItem::command(Action::DeselectAll).enabled(selected).show(ui);
-                        MenuItem::command(Action::SelectByColor).enabled(!s.doc.shapes.is_empty()).show(ui);
-                        MenuItem::command(Action::Duplicate).enabled(selected).show(ui);
-                        MenuItem::command(EditCommands::Delete).show(ui);
-                        MenuItem::command(Action::FlipX).enabled(selected).show(ui);
-                        MenuItem::command(Action::FlipY).enabled(selected).show(ui);
-                    }),
-                    MenuTitle::new("&Draw", |ui| {
-                        for tool in Tool::ALL {
-                            MenuItem::command(tool).check(s.tool == tool).show(ui);
-                        }
-                    }),
-                    MenuTitle::new("&Object", |ui| {
-                        for action in [Action::Front, Action::Forward, Action::Backward, Action::Back] {
-                            MenuItem::command(action).enabled(selected).show(ui);
-                        }
-                        Divider::horizontal().show(ui);
-                        MenuItem::command(Action::Group).enabled(s.doc.units().len() >= 2).show(ui);
-                        MenuItem::command(Action::Ungroup).enabled(s.doc.selection().any(|x| !x.group.is_empty())).show(ui);
-                    }),
-                ]);
-            }
-            menus.push(MenuTitle::new("&View", |ui| {
-                MenuItem::command(Action::Design).enabled(!s.cutting).check(!s.preview).show(ui);
-                MenuItem::command(Action::Preview).check(s.preview).show(ui);
-                Divider::horizontal().show(ui);
-                for action in [Action::ZoomIn, Action::ZoomOut, Action::Fit] {
-                    MenuItem::command(action).show(ui);
-                }
-                Divider::horizontal().show(ui);
-                MenuItem::command(Action::Grid).check(s.view.show_grid).show(ui);
-                if !s.preview { MenuItem::command(Action::Snap).check(s.view.snap > 0.0).show(ui); }
-                Divider::horizontal().show(ui);
-                MenuItem::command(Action::Reset).show(ui);
-            }));
-            menus.push(MenuTitle::new("&Help", |ui| {
-                MenuItem::command(Action::About).show(ui);
-            }));
-            MenuBar::new("Menu", menus).show(ui);
-        },
+        |ui, _| s.menus.show_in_window(ui),
         |ui, _| {
             let (glyph, label) = if dark { ("sun", "Use light theme") } else { ("moon", "Use dark theme") };
             toggle |= IconButton::new(icon(glyph)).label(label).tooltip(label).show(ui).clicked();
@@ -345,11 +301,10 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
-    let selected = !s.doc.selected.is_empty();
     let mut preview = s.preview;
     let can_switch = !s.cutting;
-    // At the minimum window width, reserve space for Page Setup and the workspace switch.
-    let compact = ui.available_width() < Env::of(ui).tokens.size.button * 44.0;
+    // Keep the image label and workspace switch readable at the minimum width.
+    let room = ui.available_width() / Env::of(ui).tokens.size.button;
     Bar::new(if s.preview { "Preview tools" } else { "Design tools" }, BarKind::Tool)
         .trailing(|ui, _| {
             let modes = [Entry::new(false, "Design"), Entry::new(true, "Cut Preview")];
@@ -366,8 +321,9 @@ pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
             } else {
                 IconButton::command(icon("new_file"), Action::New).show(ui);
                 IconButton::command(icon("folder_open"), Action::Open).show(ui);
+                Button::command(Action::Place).icon(icon("image")).painted("Add image").variant(Variant::GHOST).show(ui);
                 IconButton::command(icon("save"), Action::Save).show(ui);
-                IconButton::command(icon("cameo_print"), Action::Print).enabled(s.print_job.is_none()).show(ui);
+                IconButton::command(icon("cameo_print"), Action::Print).show(ui);
                 Divider::vertical().show(ui);
                 IconButton::command(icon("scissors"), EditCommands::Cut).show(ui);
                 IconButton::command(icon("copy"), EditCommands::Copy).show(ui);
@@ -377,8 +333,8 @@ pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
                 IconButton::command(icon("redo"), EditCommands::Redo).show(ui);
                 Divider::vertical().show(ui);
                 IconButton::command(icon("rect_dashed"), EditCommands::SelectAll).show(ui);
-                IconButton::command(icon("cameo_deselect"), Action::DeselectAll).enabled(selected).show(ui);
-                IconButton::command(icon("palette"), Action::SelectByColor).enabled(!s.doc.shapes.is_empty()).show(ui);
+                IconButton::command(icon("cameo_deselect"), Action::DeselectAll).show(ui);
+                IconButton::command(icon("palette"), Action::SelectByColor).show(ui);
             }
             Divider::vertical().show(ui);
             IconButton::command(icon("zoom_out"), Action::ZoomOut).show(ui);
@@ -386,19 +342,22 @@ pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
             IconButton::command(icon("maximize_2"), Action::Fit).show(ui);
             if !s.preview {
                 Divider::vertical().show(ui);
-                IconButton::command(icon("square_plus"), Action::Duplicate).enabled(selected).show(ui);
+                IconButton::command(icon("square_plus"), Action::Duplicate).show(ui);
                 IconButton::command(icon("trash"), EditCommands::Delete).show(ui);
-                IconButton::command(icon("flip_horizontal"), Action::FlipX).enabled(selected).show(ui);
-                IconButton::command(icon("flip_vertical"), Action::FlipY).enabled(selected).show(ui);
+                IconButton::command(icon("flip_horizontal"), Action::FlipX).show(ui);
+                IconButton::command(icon("flip_vertical"), Action::FlipY).show(ui);
                 Divider::vertical().show(ui);
-                IconButton::command(icon("image"), Action::Place).show(ui);
                 let trace = if s.selected_picture().is_some() { Action::TraceSelected } else { Action::Trace };
-                if compact {
+                if room < 44.0 {
                     IconButton::command(icon("scan_line"), trace).show(ui);
                 } else {
                     Button::command(trace).variant(Variant::GHOST).show(ui);
                 }
-                Button::command(Action::Setup).variant(Variant::GHOST).show(ui);
+                if room < 40.0 {
+                    IconButton::command(icon("ruler"), Action::Setup).show(ui);
+                } else {
+                    Button::command(Action::Setup).variant(Variant::GHOST).show(ui);
+                }
             }
         });
     if preview != s.preview {
@@ -540,7 +499,7 @@ mod tests {
         for name in [
             "new_file", "folder_open", "save", "cameo_print", "scissors", "copy", "cameo_paste", "undo", "redo",
             "rect_dashed", "cameo_deselect", "palette", "zoom_out", "zoom_in", "maximize_2", "square_plus", "trash",
-            "flip_horizontal", "flip_vertical", "image", "scan_line",
+            "flip_horizontal", "flip_vertical", "image", "scan_line", "ruler",
         ] {
             assert!(craft::ui::primitives::has_icon(&icon(name)), "{name}");
         }
@@ -550,8 +509,8 @@ mod tests {
     fn selection_and_clipboard_availability_follow_the_design() {
         let mut s = Studio::new();
         let enabled = |s: &mut Studio, command: EditCommands| {
-            s.edit_commands();
-            s.edit_states.get(&command.into()).unwrap().is_enabled()
+            s.command_input();
+            s.command_states.get(&command.into()).unwrap().is_enabled()
         };
         assert!(!enabled(&mut s, EditCommands::SelectAll));
         assert!(!enabled(&mut s, EditCommands::Paste));
