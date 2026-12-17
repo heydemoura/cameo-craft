@@ -432,6 +432,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
             Tool::Select => "Click a shape or drag to select. Shift adds to the selection.",
             Tool::Pan => "Drag to pan. Scroll to zoom.",
             Tool::Text => "Click on the page to place text.",
+            Tool::Freehand => "Drag to draw. Hold Shift to close the path. Press V to select.",
             _ => "Drag on the page to draw. Hold Shift for equal sides.",
         };
         Text::new(hint).elide(Elide::End).shade(Shade::Muted).show(ui);
@@ -440,7 +441,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
         let entered = std::mem::take(&mut s.command);
         s.note.clear();
         match parse(&entered) {
-            Some(Command::Tool(tool)) => s.tool = tool,
+            Some(Command::Tool(tool)) => s.choose_tool(tool),
             Some(Command::View(action)) => s.run(action),
             Some(Command::Undo) => s.doc.undo(),
             Some(Command::Redo) => s.doc.redo(),
