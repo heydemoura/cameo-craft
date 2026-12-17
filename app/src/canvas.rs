@@ -617,7 +617,9 @@ impl View {
                     }
                     self.rubber = Some((*from, to));
                 }
-                Drag::Freehand(stroke) => stroke.sample(snap_to(snap, m)),
+                Drag::Freehand(stroke) => pointer::with_pass_pointer(ui.ctx(), |pass| {
+                    stroke.record(&pass.events, snap_to(snap, m), |at| snap_to(snap, to_m(at)));
+                }),
                 Drag::Marquee { from } => self.rubber = Some((*from, m)),
                 Drag::None => {}
             }

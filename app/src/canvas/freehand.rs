@@ -1,17 +1,60 @@
 //! Temporary samples live in the canvas until release. A finished stroke is a
 //! normal path, so projects, printing and the blade all use the same geometry.
 use crate::doc::{Contour, Doc, Kind, Pt, Shape, bounds};
+use craft::behavior::{PointerButton, PointerEvent};
+use craft::egui::Pos2;
 
 pub(super) struct Stroke {
     points: Contour,
+    released: bool,
 }
 
 impl Stroke {
     pub fn start(p: Pt) -> Self {
-        Self { points: vec![p] }
+        Self {
+            points: vec![p],
+            released: false,
+        }
     }
 
-    pub fn sample(&mut self, p: Pt) {
+    // Consume all movement between repaints. A press or release can share
+    // a frame with unrelated hover events, and Craft can report a release
+    // one pass after delivering its samples.
+    pub fn record(&mut self, events: &[PointerEvent], current: Pt, project: impl Fn(Pos2) -> Pt) {
+        if self.released {
+            return;
+        }
+        let from = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    PointerEvent::Pressed {
+                        button: PointerButton::Primary,
+                        ..
+                    }
+                )
+            })
+            .map_or(0, |index| index + 1);
+        for event in &events[from..] {
+            match event {
+                PointerEvent::Moved { at, .. } => self.sample(project(*at)),
+                PointerEvent::Released {
+                    button: PointerButton::Primary,
+                    pos,
+                    ..
+                } => {
+                    self.sample(project(*pos));
+                    self.released = true;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        self.sample(current);
+    }
+
+    fn sample(&mut self, p: Pt) {
         // Repaints while stationary and grid snapping can repeat a position.
         if self.points.last() != Some(&p) {
             self.points.push(p);
@@ -81,6 +124,24 @@ impl Stroke {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batched_drag_keeps_intermediate_points_but_neither_hover() {
+        let at = |x| Pos2::new(x, 3.);
+        let project = |p: Pos2| (p.x as f64, p.y as f64);
+        let mut stroke = Stroke::start(project(at(0.)));
+        let events = [
+            PointerEvent::moved(at(-10.), None),
+            PointerEvent::pressed(at(0.), 0., 1),
+            PointerEvent::moved(at(2.), None),
+            PointerEvent::moved(at(3.), None),
+            PointerEvent::released(at(4.)),
+            PointerEvent::moved(at(10.), None),
+        ];
+        stroke.record(&events, project(at(10.)), project);
+        stroke.record(&events[5..], project(at(4.)), project);
+        assert_eq!(stroke.outline(0., false).unwrap(), [(0., 3.), (2., 3.), (3., 3.), (4., 3.)]);
+    }
 
     fn corner() -> Stroke {
         let mut stroke = Stroke::start((1., 2.));
