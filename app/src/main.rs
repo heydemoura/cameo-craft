@@ -5,6 +5,7 @@ mod canvas;
 mod chrome;
 mod clipboard;
 mod color;
+mod cut_colour;
 mod doc;
 mod files;
 mod inspector;
@@ -58,7 +59,7 @@ use craft::ui::shell::embed::CloseDecision;
 use craft::ui::shell::{AppShell, Slot, SlotSize, WindowDialogs};
 use craft::ui::text::TextField;
 use craft::window::{Prefix, policy};
-use doc::{Doc, Kind, Shape};
+use doc::{CutFilter, Doc, Kind, Shape};
 use machine::{Cmd, Event, Link};
 use std::path::PathBuf;
 use trace::TraceMode;
@@ -201,6 +202,7 @@ struct Studio {
     reveal: Option<Panel>,
     preview: bool,
     show_artwork: bool,
+    cut_filter: CutFilter,
     paper: paper::Paper,
     other_view: View,
     print_job: Option<std::thread::JoinHandle<Result<String, String>>>,
@@ -310,6 +312,7 @@ impl Studio {
             reveal: None,
             preview: false,
             show_artwork: true,
+            cut_filter: CutFilter::All,
             paper: paper::Paper::default(),
             other_view: View::for_cutting(),
             print_job: None,
@@ -471,7 +474,7 @@ impl Studio {
 
     fn job_contours(&self, job: Job) -> Vec<doc::Contour> {
         let once = match job {
-            Job::Design => self.doc.cut_contours(),
+            Job::Design => self.cut_filter.paths(&self.doc),
             Job::Test => test_cut(),
             Job::ReadMarks => return vec![],
         };
@@ -526,10 +529,16 @@ impl Studio {
 
     fn path_problem(&self, cs: &[doc::Contour]) -> Option<String> {
         if cs.is_empty() {
-            if let Err(why) = self.doc.try_cut_contours() {
+            if let Err(why) = self.cut_filter.try_paths(&self.doc) {
                 return Some(why);
             }
-            return Some("No cut paths. Draw a shape or trace an image in Design.".into());
+            return Some(match self.cut_filter {
+                CutFilter::Choose(_) if CutFilter::All.shapes(&self.doc).next().is_some() => {
+                    "Choose a swatch to preview its cuts.".into()
+                }
+                CutFilter::One(..) => "No matching cut paths. Choose another swatch or All.".into(),
+                _ => "No cut paths. Draw a shape or trace an image in Design.".into(),
+            });
         }
         let (w, h) = self.mat_area();
         let margin = if self.overlap { 1.0 } else { 0.0 };
@@ -910,6 +919,7 @@ impl DockPanels<Panel> for Bodies<'_> {
             cut_area: s.preview.then(|| s.mat_area()),
             inches: !s.preview && s.paper.inches(),
             show_artwork: !s.preview || s.show_artwork,
+            cut_filter: s.cut_filter,
             guides: s.page_guides(),
         };
         s.view.show(ui, rect, &mut s.doc, &surface, &mut s.tool);
@@ -1114,6 +1124,7 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
+    Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
     Section::fixed("Machine").show(ui, |ui, _| machine_panel(ui, s));
     Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
     Section::fixed("Cut").show(ui, |ui, _| cut_controls(ui, s));
@@ -1122,7 +1133,7 @@ fn send_panel(ui: &mut Ui, s: &mut Studio) {
 fn cut_settings(ui: &mut Ui, s: &mut Studio) {
     let entries: Vec<Entry<usize>> = MATERIALS.iter().enumerate().map(|(i, m)| Entry::new(i, m.name)).collect();
     let before = s.material;
-    ui.add_enabled_ui(!s.cutting, |ui| {
+    ui.add_enabled_ui(!s.cutting && s.confirm.is_none(), |ui| {
         Select::new("Material", Bind::bound(&mut s.material), &entries).sizing(Sizing::FillWidth).show(ui);
         if s.material != before {
             let m = MATERIALS[s.material];
@@ -1177,8 +1188,7 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             Job::ReadMarks => "Read all four marks? The mat will move. Nothing will be cut.".to_owned(),
             Job::Test => "Cut a 10 mm test square? Check that the mat with your material is loaded.".to_owned(),
             Job::Design => {
-                let count = s.doc.shapes.iter().filter(|x| x.is_cut()).count();
-                let what = if count == 1 { "1 shape".into() } else { format!("{count} shapes") };
+                let what = s.cut_filter.summary(&s.doc);
                 if s.marks.enabled {
                     format!("Read all four marks, then cut {what}? If any mark is unreadable, the job stops before cutting.")
                 } else {
@@ -1251,8 +1261,8 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
     // A lone trace is unambiguous even when grouped with its picture.
     // With several traces, only offer the selected one and name it.
-    let traces: Vec<_> = s.doc.shapes.iter().filter_map(|shape| match &shape.kind {
-        Kind::Trace(t) if shape.is_cut() => Some((shape.id, t.padding.mm, &t.name)),
+    let traces: Vec<_> = s.cut_filter.shapes(&s.doc).filter_map(|shape| match &shape.kind {
+        Kind::Trace(t) => Some((shape.id, t.padding.mm, &t.name)),
         _ => None,
     }).collect();
     let mut targets = traces.iter().filter(|(id, _, _)| traces.len() == 1 || s.doc.selected.contains(id));
@@ -1262,14 +1272,8 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
         }
         inspector::padding_field(ui, s, id, mm);
     }
-    let paths = s.doc.cut_contours();
-    let n = paths.len();
-    Text::new(format!("{n} cut {} in red", if n == 1 { "path" } else { "paths" })).show(ui);
     Switch::new(Bind::bound(&mut s.show_artwork)).label("Show artwork").show(ui);
     Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show mat grid").show(ui);
-    if !s.marks.enabled && let Some(reason) = s.path_problem(&paths) {
-        Notice::new(if n == 0 { Tone::Info } else { Tone::Warn }, reason).show(ui);
-    }
     let (pw, ph) = s.paper.area();
     if pw > w || ph > h {
         Text::new("The page extends beyond the cut area. Paths stay at actual size.").show(ui);
@@ -1393,7 +1397,9 @@ impl ShellApp for Studio {
                 }
             }
         }
-        while !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() {
+        // Defer external file-open requests so a pending or running colour pass
+        // cannot gain paths from an incoming SVG.
+        while !self.preview && !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() {
             let p = self.open_args.remove(0);
             self.open_any(p);
         }
@@ -1590,6 +1596,82 @@ mod tests {
         s.status = Some(Status::Ready);
         s.marks.enabled = true;
         s
+    }
+
+    #[test]
+    fn a_colour_pass_keeps_cut_order_registration_and_artwork() {
+        use doc::Channel::{Fill, Line};
+        let mut s = ready_sheet();
+        let colour = Some([0x19, 0x48, 0xb3]);
+        s.doc.shapes[0].fill = colour;
+        for i in 1..4 {
+            let id = s.doc.next_id();
+            let mut shape = Shape::drawn(id, Kind::Ellipse, 40. + i as f64 * 30., 40., 20., 20.);
+            shape.line = None;
+            if i != 2 { shape.fill = colour; }
+            if i == 1 { shape.output = doc::Output::Skip; }
+            s.doc.add(shape);
+        }
+        let original = s.doc.shapes.clone();
+        let selected = s.doc.selected.clone();
+        let ink = || print_sheet::sheet_pdf(&s.doc, &s.marks, 210., 297., true);
+        let print = ink();
+        s.cut_filter = CutFilter::One(Fill, colour);
+        s.passes = 2.;
+        let once = [original[0].world(), original[3].world()].concat();
+        assert_eq!(s.cut_filter.paths(&s.doc), once);
+        assert_eq!(s.cut_filter.summary(&s.doc), "2 shapes (fill #1948B3)");
+        let Ok(Cmd::Cut { contours, registration: Some(_), .. }) = s.prepare(Job::Design) else { panic!() };
+        assert_eq!(contours, [once.clone(), once].concat());
+        s.cut_filter = CutFilter::One(Line, None);
+        assert_eq!(s.cut_filter.paths(&s.doc), [original[2].world(), original[3].world()].concat());
+        s.cut_filter = CutFilter::One(Fill, None);
+        assert_eq!(s.cut_filter.paths(&s.doc), original[2].world());
+        s.cut_filter = CutFilter::One(Line, Some(doc::INK));
+        assert_eq!(s.cut_filter.paths(&s.doc), original[0].world());
+        assert_eq!(ink(), print);
+        assert_eq!(s.doc.shapes, original);
+        assert_eq!(s.doc.selected, selected);
+        s.cut_filter = CutFilter::All;
+        assert_eq!(s.cut_filter.paths(&s.doc).len(), 3);
+    }
+
+    #[test]
+    fn an_unset_or_stale_swatch_never_sends_the_whole_design() {
+        let mut s = ready_sheet();
+        s.cut_filter = CutFilter::Choose(doc::Channel::Line);
+        assert!(s.prepare(Job::Design).is_err());
+        assert!(matches!(s.prepare(Job::ReadMarks), Ok(Cmd::ReadMarks(_))));
+        s.cut_filter = CutFilter::One(doc::Channel::Line, Some(doc::INK));
+        s.set_preview(true);
+        assert!(s.prepare(Job::Design).is_ok());
+        s.set_preview(false);
+        s.doc.shapes[0].line = None;
+        s.set_preview(true);
+        assert!(s.cut_filter.paths(&s.doc).is_empty());
+        assert!(s.blocked(Job::Design).unwrap().contains("No matching"));
+        s.marks.enabled = false;
+        let Ok(Cmd::Cut { contours, .. }) = s.prepare(Job::Test) else { panic!() };
+        assert_eq!(contours, test_cut());
+    }
+
+    #[test]
+    fn colour_passes_still_check_corners_mat_and_unsupported_sketches() {
+        let mut s = ready_sheet();
+        s.cut_filter = CutFilter::One(doc::Channel::Fill, None);
+        s.doc.shapes[0].x = 20.;
+        s.doc.shapes[0].y = 20.;
+        assert!(s.blocked(Job::Design).unwrap().contains("corners"));
+        s.marks.enabled = false;
+        s.doc.shapes[0].x = -1.;
+        assert!(s.blocked(Job::Design).unwrap().contains("outside"));
+        s.doc.shapes[0].x = 40.;
+        let id = s.doc.next_id();
+        let mut sketch = Shape::drawn(id, Kind::Rect, 100., 100., 20., 20.);
+        sketch.output = doc::Output::Sketch;
+        sketch.fill = Some(doc::INK);
+        s.doc.add(sketch);
+        assert!(s.blocked(Job::Design).unwrap().contains("Sketch"));
     }
 
     #[test]

@@ -158,6 +158,7 @@ pub struct Mat {
     pub cut_area: Option<Pt>,
     pub inches: bool,
     pub show_artwork: bool,
+    pub cut_filter: crate::doc::CutFilter,
     pub guides: Option<crate::regmarks::Guides>,
 }
 
@@ -336,7 +337,7 @@ impl View {
                     let bounds = Rect::from_min_max(to_s((0.0, 0.0)), to_s((sheet.x1, sheet.y1)));
                     draw.data_fill(&PaintShape::Rect(bounds, CornerRadius::ZERO), wash);
                 }
-                for path in doc.cut_contours() {
+                for path in mat.cut_filter.paths(doc) {
                     let pts: Vec<_> = path.into_iter().map(to_s).collect();
                     draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
                     draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
