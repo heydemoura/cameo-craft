@@ -365,12 +365,12 @@ impl Shape {
         bounds(&self.world()).unwrap_or(((self.x, self.y), (self.x, self.y)))
     }
 
-    /// Whether `p` lies on the outline (within `tol` mm) or inside a closed contour.
+    /// Whether `p` lies near an edge or inside the same even-odd region that is printed.
     pub fn hit(&self, p: Pt, tol: f64) -> bool {
         let world = self.world();
         let on_edge = |c: &Contour| c.windows(2).any(|s| seg_dist(p, s[0], s[1]) <= tol);
         world.iter().any(on_edge)
-            || world.iter().filter(|c| c.len() > 2 && c.first() == c.last()).any(|c| inside(p, c))
+            || world.iter().filter(|c| c.len() > 2 && c.first() == c.last() && inside(p, c)).count() % 2 == 1
             || (self.padded() && self.cut_paths().is_ok_and(|cs| cs.iter().any(on_edge)))
     }
 }

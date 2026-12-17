@@ -557,6 +557,7 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
     }
     let closed = |x: &Shape| x.world().iter().any(|c| c.len() > 3 && c.first() == c.last());
     let two_plus = shapes.len() >= 2;
+    let vectors = two_plus && shapes.iter().all(ops::closed_vector);
     // Crop: the backmost is the base, the frontmost the mask; others between stay
     let crop_ok = shapes.len() >= 2 && closed(&shapes[0]) && closed(&shapes[shapes.len() - 1]);
     let multi_contour = shapes.iter().any(|x| x.base.len() > 1);
@@ -587,6 +588,18 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
             if Button::new("Divide").enabled(two_plus).tooltip("Split overlapping shapes into separate pieces").show(ui).clicked() {
                 let r = ops::divide(&mut s.doc);
                 run(s, "Divide", r);
+            }
+            if Button::new("Exclude").enabled(vectors && shapes.len() == 2)
+                .tooltip("Remove the overlap of two closed vectors. Text becomes outlines.").show(ui).clicked() {
+                let r = ops::make_path(&mut s.doc, ops::PathAction::Exclude);
+                run(s, "Exclude", r);
+            }
+        });
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if Button::new("Make compound path").enabled(vectors)
+                .tooltip("Keep all outlines and turn nested shapes into holes. Text becomes outlines.").show(ui).clicked() {
+                let r = ops::make_path(&mut s.doc, ops::PathAction::Compound);
+                run(s, "Compound path", r);
             }
             if Button::new("Detach lines").enabled(multi_contour).tooltip("Make each outline of a shape its own shape").show(ui).clicked() {
                 let r = ops::detach_lines(&mut s.doc);
