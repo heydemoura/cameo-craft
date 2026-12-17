@@ -394,8 +394,11 @@ impl Studio {
     }
 
     fn choose_tool(&mut self, tool: Tool) {
+        if self.tool != tool && (tool == Tool::Points || self.tool == Tool::Points) {
+            self.view.cancel_gesture();
+        }
         self.tool = tool;
-        if tool == Tool::Freehand {
+        if matches!(tool, Tool::Freehand | Tool::Points) {
             self.reveal = Some(Panel::Design);
         }
     }
@@ -1373,7 +1376,11 @@ impl ShellApp for Studio {
                     self.note.clear();
                 }
                 Some(EditCommands::Delete) => {
-                    self.doc.delete_selected();
+                    if self.tool == Tool::Points {
+                        self.view.points.delete(&mut self.doc);
+                    } else {
+                        self.doc.delete_selected();
+                    }
                     self.note.clear();
                 }
                 Some(c @ (EditCommands::Cut | EditCommands::Copy | EditCommands::Paste)) => self.clip(c),

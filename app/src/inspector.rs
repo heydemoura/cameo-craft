@@ -320,7 +320,47 @@ pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
 
 // ---------------------------------------------------------------- Design
 
+fn point_panel(ui: &mut Ui, s: &mut Studio) {
+    Section::fixed("Edit points").show(ui, |ui, _| {
+        let single = s.doc.selection().next().filter(|_| s.doc.selected.len() == 1);
+        if let Some(shape) = single.filter(|shape| crate::canvas::points::editable(shape)) {
+            Text::new(shape.name()).role(TypeRole::Title).elide(Elide::Middle).show(ui);
+            if let Some((index, count, (x, y))) = s.view.points.details(&s.doc) {
+                Text::new(format!("Point {index} of {count}")).role(TypeRole::BodyStrong).show(ui);
+                FieldGroup::new("Point position").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                    let mut p = (x, y);
+                    for (axis, value) in [("X", x), ("Y", y)] {
+                        if let Some(e) = number(ui, axis, value, "mm", 0.1, true) {
+                            if axis == "X" { p.0 = e.value } else { p.1 = e.value }
+                            let depth = s.doc.undo_depth();
+                            if s.view.points.move_to(&mut s.doc, p) && !e.new_step && depth > 0 {
+                                s.doc.merge_undo_to(depth);
+                            }
+                        }
+                    }
+                });
+                Text::new("Use the arrow keys to nudge a point by 1 mm. Hold Shift for 10 mm.").shade(Shade::Muted).show(ui);
+            } else {
+                Text::new("Click a point to edit its position or remove it. Zoom in to separate nearby points.").shade(Shade::Muted).show(ui);
+            }
+        } else {
+            Text::new("Choose one ungrouped vector shape. Text, pictures and live traces keep their own editing tools.").shade(Shade::Muted).show(ui);
+        }
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if Button::new("Delete point").enabled(s.view.points.can_delete(&s.doc)).show(ui).clicked() {
+                s.view.points.delete(&mut s.doc);
+            }
+            if Button::new("Done").show(ui).clicked() {
+                s.choose_tool(crate::Tool::Select);
+            }
+        });
+    });
+}
+
 pub(super) fn design_panel(ui: &mut Ui, s: &mut Studio) {
+    if s.tool == crate::Tool::Points {
+        return point_panel(ui, s);
+    }
     if s.tool == crate::Tool::Freehand {
         Section::fixed("Freehand").show(ui, |ui, _| {
             SliderField::new("Smoothing (%)", Bind::bound(&mut s.view.smoothing), 0.0..=100.0).step(1.0).show(ui);

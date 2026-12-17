@@ -126,7 +126,7 @@ impl Studio {
             (EditCommands::Copy, selected),
             (EditCommands::Paste, self.clipboard.can_paste()),
             (EditCommands::SelectAll, !self.doc.shapes.is_empty()),
-            (EditCommands::Delete, selected),
+            (EditCommands::Delete, if self.tool == Tool::Points { self.view.points.can_delete(&self.doc) } else { selected }),
             (EditCommands::Undo, self.doc.can_undo()),
             (EditCommands::Redo, self.doc.can_redo()),
         ] {
@@ -431,6 +431,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
         let hint = match s.tool {
             Tool::Select => "Click a shape or drag to select. Shift adds to the selection.",
             Tool::Pan => "Drag to pan. Scroll to zoom.",
+            Tool::Points => "Drag a point to move it. Click an edge to add a point. Press V to select.",
             Tool::Text => "Click on the page to place text.",
             Tool::Freehand => "Drag to draw. Hold Shift to close the path. Press V to select.",
             _ => "Drag on the page to draw. Hold Shift for equal sides.",

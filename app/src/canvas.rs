@@ -2,6 +2,7 @@
 //! transform from document millimetres to screen points.
 
 mod freehand;
+pub(crate) mod points;
 
 use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
 use craft::behavior::kurbo::{Point, Size};
@@ -41,6 +42,8 @@ fn mat_zoom(pixels_per_point: f32) -> ZoomScheme {
 pub enum Tool {
     #[command(label = "Select", icon = "selection_arrow", kind = "tool", group = "tools", default = "V")]
     Select,
+    #[command(label = "Edit points", icon = "spline", kind = "tool", group = "tools", default = "N")]
+    Points,
     #[command(label = "Pan", icon = "hand", kind = "tool", group = "tools", default = "H")]
     Pan,
     #[command(label = "Rectangle", icon = "rectangle", kind = "tool", group = "tools", default = "R")]
@@ -60,11 +63,14 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 9] = [Tool::Select, Tool::Pan, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star, Tool::Text, Tool::Freehand];
+    pub const ALL: [Tool; 10] = [
+        Tool::Select, Tool::Pan, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star, Tool::Text, Tool::Freehand, Tool::Points,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => "Select",
+            Tool::Points => "Edit points",
             Tool::Pan => "Pan",
             Tool::Rect => "Rectangle",
             Tool::Ellipse => "Ellipse",
@@ -83,7 +89,7 @@ impl Tool {
             Tool::Line => Kind::Line,
             Tool::Polygon => Kind::Polygon(sides),
             Tool::Star => Kind::Star(sides),
-            Tool::Select | Tool::Pan | Tool::Text | Tool::Freehand => return None,
+            Tool::Select | Tool::Points | Tool::Pan | Tool::Text | Tool::Freehand => return None,
         })
     }
 }
@@ -104,6 +110,7 @@ enum Drag {
     Create { kind: Kind, from: Pt },
     Marquee { from: Pt },
     Freehand(freehand::Stroke),
+    Point(Pt),
 }
 
 pub struct View {
@@ -119,6 +126,7 @@ pub struct View {
     pub sides: u32,
     pub smoothing: f64,
     pub close_path: bool,
+    pub points: points::Editor,
     /// The last drag's marquee/new-shape box, drawn while dragging.
     rubber: Option<(Pt, Pt)>,
     /// A text just placed, for the properties panel to focus.
@@ -143,6 +151,7 @@ impl Default for View {
             sides: 5,
             smoothing: 65.,
             close_path: false,
+            points: points::Editor::default(),
             rubber: None,
             new_text: None,
             ghosts: vec![],
@@ -171,6 +180,7 @@ impl View {
         self.drag = Drag::None;
         self.rubber = None;
         self.ghosts.clear();
+        self.points = points::Editor::default();
         self.pointer = None;
     }
 
@@ -287,6 +297,11 @@ impl View {
         }
         self.textures.retain(|k, _| used.contains(k));
         let single = if doc.selected.len() == 1 { doc.selection().next().cloned() } else { None };
+        let editing = !preview && *tool == Tool::Points;
+        let draft = match self.drag {
+            Drag::Point(p) if editing => self.points.moved(doc, p),
+            _ => None,
+        };
         let mut handle_pts = Vec::new();
         let mut rot_handle = None;
         let handles = tokens.size.handle;
@@ -305,7 +320,10 @@ impl View {
                     draw.texture_quad(quad, tex.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)));
                     continue;
                 }
-                let world = shape.world();
+                let world = match &draft {
+                    Some(paths) if doc.is_selected(shape.id) => paths.clone(),
+                    _ => shape.world(),
+                };
                 if let Some([r, g, b]) = shape.fill {
                     let fill = DataColor::new(Color32::from_rgb(r, g, b));
                     let mut rings = world.iter().filter(|c| closed(c));
@@ -420,6 +438,26 @@ impl View {
                 // Selection handles would obscure the previous stroke while drawing.
                 return;
             }
+            if editing {
+                if let Some(s) = single.as_ref().filter(|s| points::editable(s)) {
+                    let handle = style.handle();
+                    let world = draft.unwrap_or_else(|| s.world());
+                    for c in &world {
+                        draw.stroke_path(c.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
+                        for &p in &c[..points::count(c)] {
+                            if view.rect.contains(to_s(p)) {
+                                draw.handle(&handle, HandleShape::Square, to_s(p), &StateSet::default());
+                            }
+                        }
+                    }
+                    if let Some((ci, i)) = self.points.selected(doc) {
+                        let node = PaintShape::Circle(to_s(world[ci][i]), handles.md * 0.8);
+                        draw.fill(&node, accent);
+                        draw.stroke(&node, StrokeWidth::Thick, paper);
+                    }
+                }
+                return;
+            }
             if let Some(s) = &single {
                 let handle = style.handle();
                 draw.stroke(&PaintShape::Polygon(s.corners().map(to_s).to_vec()), StrokeWidth::Thin, accent);
@@ -508,7 +546,18 @@ impl View {
         let click = shown.click_at().filter(|_| primary.is_some());
         let started = primary.filter(|_| matches!(phase, PressPhase::DragStart { .. })).map(|start| start.origin);
         let shift = press.mods.shift;
-        if let Some(p) = started
+        if editing {
+            if let Some(p) = started.or(click) {
+                let radius = view.doc_len(handles.md / 2.0 + tokens.size.hit.slop);
+                let revision = doc.revision;
+                let hit = self.points.pick(doc, to_m(p), radius, tol, click.is_some());
+                if hit && started.is_some() {
+                    self.drag = Drag::Point(to_m(p));
+                }
+                changed = doc.revision != revision;
+                ui.ctx().request_repaint();
+            }
+        } else if let Some(p) = started
             && *tool == Tool::Pan
         {
             self.drag = Drag::Pan { last: p };
@@ -572,6 +621,7 @@ impl View {
                     self.fitted = false;
                     *last = p;
                 }
+                Drag::Point(p) => *p = snap_to(snap, m),
                 Drag::Move { from, orig } => {
                     let mut d = (m.0 - from.0, m.1 - from.1);
                     if shift {
@@ -632,6 +682,7 @@ impl View {
         }
         if matches!(phase, PressPhase::Release { .. }) {
             match std::mem::replace(&mut self.drag, Drag::None) {
+                Drag::Point(p) => changed = self.points.move_to(doc, p),
                 Drag::Freehand(stroke) => {
                     changed = stroke.finish(doc, self.smoothing, self.close_path || shift);
                 }
@@ -695,12 +746,19 @@ impl View {
             && !doc.selected.is_empty()
         {
             let step = if mods.shift { 10.0 } else { 1.0 };
-            doc.checkpoint();
-            doc.nudge((f64::from(direction.x) * step, f64::from(direction.y) * step));
-            changed = true;
+            let delta = (f64::from(direction.x) * step, f64::from(direction.y) * step);
+            if editing {
+                if let Some((_, _, (x, y))) = self.points.details(doc) {
+                    changed |= self.points.move_to(doc, (x + delta.0, y + delta.1));
+                }
+            } else {
+                doc.checkpoint();
+                doc.nudge(delta);
+                changed = true;
+            }
         }
         if keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
-            if matches!(self.drag, Drag::Freehand(_)) {
+            if matches!(self.drag, Drag::Freehand(_) | Drag::Point(_)) {
                 self.drag = Drag::None;
             }
             doc.selected.clear();

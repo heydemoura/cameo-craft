@@ -53,6 +53,19 @@ For a full-page sticker sheet, place it first and then enable registration marks
 White and transparent image margins can extend into the hatched areas. If the
 artwork itself overlaps a reserved area, the app tells you which object to move.
 
+## Edit points
+
+Choose **Draw → Edit points** (**N**) and select one ungrouped vector shape.
+Drag a square to move it, or click an edge to add a point. For precise placement,
+select a point and enter **X** and **Y** in millimetres under **Properties**.
+The arrow keys move it 1 mm, or 10 mm with Shift. **Delete** removes the
+selected point, keeping at least two points on a line or three on a closed
+outline. Press **V** or click **Done** to return to Select.
+
+Freehand strokes and imported outlines are editable, including holes. Editing
+a drawn shape turns it into a path. Text, pictures and live traces keep their
+original controls. Undo restores the previous shape.
+
 ## Curve text
 
 Select a single line of text. Under **Properties → Transform**, scroll to
