@@ -1429,9 +1429,16 @@ impl ShellApp for Studio {
     }
 }
 
+// macOS draws the Dock icon edge to edge, so it gets the tile padded to the
+// system icon grid; other systems get the full tile.
+#[cfg(target_os = "macos")]
+const WINDOW_ICON: &[u8] = include_bytes!("../assets/icon/mac-256.png");
+#[cfg(not(target_os = "macos"))]
+const WINDOW_ICON: &[u8] = include_bytes!("../assets/icon/icon-256.png");
+
 fn window_spec() -> AppSpec {
     let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]))
-        .icon(include_bytes!("../assets/icon/icon-256.png"));
+        .icon(WINDOW_ICON);
     // The native window and AppShell must agree on who draws and handles the title bar.
     let frame = policy::decide_for(Prefix::new("CAMEO"), spec.shell_info.backend, policy::TitleBarPref::Integrated);
     spec.frame(frame)
