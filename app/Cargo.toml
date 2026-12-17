@@ -10,7 +10,7 @@ description = "Design and cut studio for the CAMEO 5 Alpha, built on the Craft f
 cameo5a = { workspace = true, features = ["ble"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
-craft = { workspace = true, features = ["atomic"] }
+craft = { workspace = true, features = ["atomic", "platform"] }
 flate2 = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
@@ -18,6 +18,10 @@ harfrust = "0.13"
 egui = { workspace = true }
 eframe = { workspace = true }
 winit = { workspace = true }
+
+# Finder double-clicks, Open With and Dock drops arrive as Apple events.
+[target.'cfg(target_os = "macos")'.dependencies]
+craft = { workspace = true, features = ["platform-apple-events"] }
 
 [dev-dependencies]
 tempfile = "3"
