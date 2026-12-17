@@ -133,6 +133,19 @@ form one editable object. They stay off the print unless you print cut
 lines. Review them in **Cut Preview**. If you move the artwork, move the
 box with it or make a new one. Undo removes the entire box in one step.
 
+## Make holes and remove overlaps
+
+Select closed vector shapes with the same machine output and open **Modify → Combine**.
+
+- **Make compound path** keeps all outlines as one shape. Nested outlines
+  make transparent holes. **Detach lines** separates the outlines again.
+- **Exclude** works on two shapes. It removes the shared area and redraws
+  the edges around the remaining pieces.
+
+Both actions take the front shape’s fill, line and position in the stack.
+Text becomes outlines. Undo once to restore the originals. Pictures, traces
+and open lines are excluded. Use **Cut Preview** to check the outlines.
+
 ## Print and cut on a CAMEO 5 Alpha
 
 1. In **Design → Page Setup**, choose the paper size and orientation and

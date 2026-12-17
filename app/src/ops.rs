@@ -5,6 +5,9 @@ use crate::doc::{Contour, Doc, Kind, Output, Shape};
 use craft::geom::{Anchor, FillRule, PathData, Point, SubPath};
 use craft::pathops::{self, BoolOp, Join};
 
+mod compound;
+pub use compound::{PathAction, closed_vector, make_path};
+
 /// Flattening tolerance for results, in mm.
 const TOL: f64 = 0.02;
 
@@ -95,14 +98,14 @@ pub fn combine(doc: &mut Doc, op: Combine) -> Result<(), String> {
     }
     let result = match op {
         Combine::Weld => {
-            let refs: Vec<(&PathData, FillRule)> = paths.iter().map(|p| (p, FillRule::NonZero)).collect();
+            let refs: Vec<(&PathData, FillRule)> = paths.iter().map(|p| (p, FillRule::EvenOdd)).collect();
             pathops::unite_all(&refs)
         }
         Combine::Subtract | Combine::Intersect => {
             let bop = if op == Combine::Subtract { BoolOp::Difference } else { BoolOp::Intersect };
             let mut acc = paths[0].clone();
             for p in &paths[1..] {
-                acc = pathops::boolean(&acc, FillRule::NonZero, p, FillRule::NonZero, bop);
+                acc = pathops::boolean(&acc, FillRule::EvenOdd, p, FillRule::EvenOdd, bop);
             }
             acc
         }
@@ -142,9 +145,13 @@ pub fn offset(doc: &mut Doc, mm: f64, round: bool) -> Result<(), String> {
             continue;
         }
         let join = if round { Join::Round } else { Join::Miter };
-        let cs = from_path(&pathops::offset_path(&p, mm, join, 4.0));
-        let id = doc.next_id();
-        if let Some(sh) = Shape::new(id, Kind::Path(format!("Offset of {}", s.name())), cs) {
+        // Offset uses non-zero winding. Resolve same-direction nested rings
+        // into the same holes shown on the page before growing the outline.
+        let offset = pathops::try_normalize(&p, FillRule::EvenOdd)
+            .and_then(|region| pathops::try_offset_path(&region, mm, join, 4.0))
+            .map_err(|_| "Could not offset the selected outlines.")?;
+        let cs = from_path(&offset);
+        if let Some(sh) = Shape::new(0, Kind::Path(format!("Offset of {}", s.name())), cs) {
             made.push(sh);
         }
     }
@@ -152,6 +159,9 @@ pub fn offset(doc: &mut Doc, mm: f64, round: bool) -> Result<(), String> {
         return Err("Only closed shapes can be offset.".into());
     }
     doc.checkpoint();
+    for shape in &mut made {
+        shape.id = doc.next_id();
+    }
     doc.selected = made.iter().map(|s| s.id).collect();
     doc.shapes.extend(made);
     Ok(())
@@ -418,7 +428,7 @@ pub fn subtract_all(doc: &mut Doc) -> Result<(), String> {
     let mut acc = to_path(&closed_only(base.world()));
     for s in others {
         let p = to_path(&closed_only(s.world()));
-        acc = pathops::boolean(&acc, FillRule::NonZero, &p, FillRule::NonZero, BoolOp::Difference);
+        acc = pathops::boolean(&acc, FillRule::EvenOdd, &p, FillRule::EvenOdd, BoolOp::Difference);
     }
     let cs = from_path(&acc);
     let id = doc.next_id();
@@ -451,7 +461,7 @@ pub fn crop(doc: &mut Doc) -> Result<(), String> {
     }
     let cutter = to_path(&closed_only(top.world()));
     let base = sel.iter().find(|s| s.id == bottom).cloned().ok_or("Select shapes.")?;
-    let result = pathops::boolean(&to_path(&closed_only(base.world())), FillRule::NonZero, &cutter, FillRule::NonZero, BoolOp::Intersect);
+    let result = pathops::boolean(&to_path(&closed_only(base.world())), FillRule::EvenOdd, &cutter, FillRule::EvenOdd, BoolOp::Intersect);
     let cs = from_path(&result);
     let id = doc.next_id();
     let Some(mut shape) = Shape::new(id, Kind::Path("Crop".into()), cs) else {
@@ -487,8 +497,8 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
     for pj in &paths[1..] {
         let mut next: Vec<PathData> = vec![];
         for piece in &pieces {
-            let inside = pathops::boolean(piece, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Intersect);
-            let outside = pathops::boolean(piece, FillRule::NonZero, pj, FillRule::NonZero, BoolOp::Difference);
+            let inside = pathops::boolean(piece, FillRule::EvenOdd, pj, FillRule::EvenOdd, BoolOp::Intersect);
+            let outside = pathops::boolean(piece, FillRule::EvenOdd, pj, FillRule::EvenOdd, BoolOp::Difference);
             if !inside.subpaths.is_empty() {
                 next.push(inside);
             }
@@ -500,12 +510,12 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
         let mut acc: Option<PathData> = None;
         for piece in &pieces {
             acc = Some(match &acc {
-                Some(u) => pathops::boolean(u, FillRule::NonZero, piece, FillRule::NonZero, BoolOp::Union),
+                Some(u) => pathops::boolean(u, FillRule::EvenOdd, piece, FillRule::EvenOdd, BoolOp::Union),
                 None => piece.clone(),
             });
         }
         let rest = match &acc {
-            Some(u) => pathops::boolean(pj, FillRule::NonZero, u, FillRule::NonZero, BoolOp::Difference),
+            Some(u) => pathops::boolean(pj, FillRule::EvenOdd, u, FillRule::EvenOdd, BoolOp::Difference),
             None => pj.clone(),
         };
         if !rest.subpaths.is_empty() {
@@ -640,6 +650,8 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
             let name = format!("{} {}", s.name(), i + 1);
             if let Some(mut sh) = Shape::new(id, Kind::Path(name), vec![c.clone()]) {
                 sh.output = s.output;
+                sh.fill = s.fill;
+                sh.line = s.line;
                 made.push(sh);
             }
         }
