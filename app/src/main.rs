@@ -1430,7 +1430,8 @@ impl ShellApp for Studio {
 }
 
 fn window_spec() -> AppSpec {
-    let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]));
+    let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]))
+        .icon(include_bytes!("../assets/icon/icon-256.png"));
     // The native window and AppShell must agree on who draws and handles the title bar.
     let frame = policy::decide_for(Prefix::new("CAMEO"), spec.shell_info.backend, policy::TitleBarPref::Integrated);
     spec.frame(frame)
