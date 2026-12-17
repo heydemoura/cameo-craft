@@ -1,6 +1,8 @@
 //! The design page and the cutting mat each have their own Craft Canvas. Its view, rulers, grid and gestures share one
 //! transform from document millimetres to screen points.
 
+mod freehand;
+
 use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{
@@ -53,10 +55,12 @@ pub enum Tool {
     Star,
     #[command(label = "Text", icon = "text", kind = "tool", group = "tools", default = "T")]
     Text,
+    #[command(label = "Freehand", icon = "pencil", kind = "tool", group = "tools", default = "B")]
+    Freehand,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 8] = [Tool::Select, Tool::Pan, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star, Tool::Text];
+    pub const ALL: [Tool; 9] = [Tool::Select, Tool::Pan, Tool::Rect, Tool::Ellipse, Tool::Line, Tool::Polygon, Tool::Star, Tool::Text, Tool::Freehand];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -68,6 +72,7 @@ impl Tool {
             Tool::Polygon => "Polygon",
             Tool::Star => "Star",
             Tool::Text => "Text",
+            Tool::Freehand => "Freehand",
         }
     }
 
@@ -78,7 +83,7 @@ impl Tool {
             Tool::Line => Kind::Line,
             Tool::Polygon => Kind::Polygon(sides),
             Tool::Star => Kind::Star(sides),
-            Tool::Select | Tool::Pan | Tool::Text => return None,
+            Tool::Select | Tool::Pan | Tool::Text | Tool::Freehand => return None,
         })
     }
 }
@@ -98,6 +103,7 @@ enum Drag {
     Rotate { from: f64, orig: Vec<Shape>, center: Pt },
     Create { kind: Kind, from: Pt },
     Marquee { from: Pt },
+    Freehand(freehand::Stroke),
 }
 
 pub struct View {
@@ -111,6 +117,8 @@ pub struct View {
     /// Snap step in mm (0 = off).
     pub snap: f64,
     pub sides: u32,
+    pub smoothing: f64,
+    pub close_path: bool,
     /// The last drag's marquee/new-shape box, drawn while dragging.
     rubber: Option<(Pt, Pt)>,
     /// A text just placed, for the properties panel to focus.
@@ -133,6 +141,8 @@ impl Default for View {
             show_grid: false,
             snap: 0.0,
             sides: 5,
+            smoothing: 65.,
+            close_path: false,
             rubber: None,
             new_text: None,
             ghosts: vec![],
@@ -257,6 +267,9 @@ impl View {
         };
         let mut changed = false;
         let mut placed = false;
+        if *tool != Tool::Freehand && matches!(self.drag, Drag::Freehand(_)) {
+            self.drag = Drag::None;
+        }
 
         // pictures: upload each raster once, drop the ones no longer used
         let mut used = std::collections::HashSet::new();
@@ -397,6 +410,15 @@ impl View {
             for contour in &self.ghosts {
                 draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
             }
+            if *tool == Tool::Freehand {
+                if let Drag::Freehand(stroke) = &self.drag
+                    && let Some(path) = stroke.outline(self.smoothing, self.close_path || shown.press.mods.shift)
+                {
+                    draw.stroke_path(path.into_iter().map(to_s).collect(), StrokeWidth::Thick, accent);
+                }
+                // Selection handles would obscure the previous stroke while drawing.
+                return;
+            }
             if let Some(s) = &single {
                 let handle = style.handle();
                 draw.stroke(&PaintShape::Polygon(s.corners().map(to_s).to_vec()), StrokeWidth::Thin, accent);
@@ -510,7 +532,9 @@ impl View {
             placed = true;
         } else if let Some(p) = started {
             let m = to_m(p);
-            if let Some(kind) = tool.kind(self.sides) {
+            if *tool == Tool::Freehand {
+                self.drag = Drag::Freehand(freehand::Stroke::start(self.snap_pt(m)));
+            } else if let Some(kind) = tool.kind(self.sides) {
                 self.drag = Drag::Create { kind, from: self.snap_pt(m) };
             } else if rot_handle.is_some_and(|r| near(r, p)) {
                 let s = single.clone().expect("rotation handle implies one shape");
@@ -593,6 +617,9 @@ impl View {
                     }
                     self.rubber = Some((*from, to));
                 }
+                Drag::Freehand(stroke) => pointer::with_pass_pointer(ui.ctx(), |pass| {
+                    stroke.record(&pass.events, snap_to(snap, m), |at| snap_to(snap, to_m(at)));
+                }),
                 Drag::Marquee { from } => self.rubber = Some((*from, m)),
                 Drag::None => {}
             }
@@ -604,6 +631,9 @@ impl View {
         }
         if matches!(phase, PressPhase::Release { .. }) {
             match std::mem::replace(&mut self.drag, Drag::None) {
+                Drag::Freehand(stroke) => {
+                    changed = stroke.finish(doc, self.smoothing, self.close_path || shift);
+                }
                 Drag::Create { kind, from } => {
                     if let Some((a, b)) = self.rubber.take() {
                         let (x, y, w, h) = (a.0.min(b.0), a.1.min(b.1), (b.0 - a.0).abs(), (b.1 - a.1).abs());
@@ -669,6 +699,9 @@ impl View {
             changed = true;
         }
         if keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
+            if matches!(self.drag, Drag::Freehand(_)) {
+                self.drag = Drag::None;
+            }
             doc.selected.clear();
             *tool = Tool::Select;
             ui.ctx().request_repaint();

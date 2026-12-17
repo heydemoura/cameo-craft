@@ -17,6 +17,13 @@ orientation and units or enter a custom width and height. Resizing the paper
 preserves the size and position of your artwork. Anything outside the page
 will be cropped at print time.
 
+Choose **Draw → Freehand** (B) and drag on the page. **Properties** offers
+**Smoothing** for the next stroke (0% keeps the sampled points) and **Close
+each path** for making filled shapes. Hold Shift on release to close just
+one stroke. **Snap to 1 mm** snaps samples before smoothing. Each drag adds
+one editable path with its own undo step. Esc cancels a stroke and V returns
+to Select.
+
 Use **Save** (⌘S on Mac, Ctrl+S elsewhere) to keep an editable `.cameo`
 project. It includes pictures, text, traces, groups, colours, paper size and
 registration marks. Use **Open** or drop the project onto the window to

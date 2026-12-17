@@ -385,6 +385,13 @@ impl Studio {
         self.mat.area_mm()
     }
 
+    fn choose_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        if tool == Tool::Freehand {
+            self.reveal = Some(Panel::Design);
+        }
+    }
+
     /// Swap workspaces, not documents. Each keeps its own dock, grid and camera.
     fn set_preview(&mut self, preview: bool) {
         if preview == self.preview || self.cutting {
@@ -884,7 +891,7 @@ impl DockPanels<Panel> for Bodies<'_> {
                 GroupAt::Show(rect) => {
                     let output = rail.show_rail(ui, |_, _| {});
                     if let Some(tool) = output.select {
-                        s.tool = tool;
+                        s.choose_tool(tool);
                     }
                     if let Some(last) = output.last_used {
                         *s.last_used = last;
@@ -1337,7 +1344,7 @@ impl ShellApp for Studio {
             }
             if let Some(t) = Tool::from_ref(&fired.command) {
                 if !self.preview {
-                    self.tool = t;
+                    self.choose_tool(t);
                 }
             } else if let Some(action) = chrome::Action::from_ref(&fired.command) {
                 self.run(action);

@@ -321,6 +321,13 @@ pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
 // ---------------------------------------------------------------- Design
 
 pub(super) fn design_panel(ui: &mut Ui, s: &mut Studio) {
+    if s.tool == crate::Tool::Freehand {
+        Section::fixed("Freehand").show(ui, |ui, _| {
+            SliderField::new("Smoothing (%)", Bind::bound(&mut s.view.smoothing), 0.0..=100.0).step(1.0).show(ui);
+            Switch::new(Bind::bound(&mut s.view.close_path)).label("Close each path").show(ui);
+            Text::new("Settings apply to your next stroke. Use 0% to keep sharp corners.").shade(Shade::Muted).show(ui);
+        });
+    }
     let pages = [
         Entry::new(Page::Transform, "Transform"),
         Entry::new(Page::Align, "Align"),
