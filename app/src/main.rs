@@ -253,6 +253,7 @@ struct Studio {
     /// The Design tab's page, kept across selection changes.
     page: inspector::Page,
     align_to_page: bool,
+    nesting: arrange::nesting::Nesting,
     lock_ratio: bool,
     /// Groups opened in the Objects tree.
     expanded: std::collections::HashSet<u64>,
@@ -353,6 +354,7 @@ impl Studio {
             clipboard: clipboard::Clipboard::default(),
             page: inspector::Page::default(),
             align_to_page: false,
+            nesting: Default::default(),
             lock_ratio: true,
             expanded: Default::default(),
             rep: Default::default(),

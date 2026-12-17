@@ -94,6 +94,21 @@ upper-left mark as the origin for all passes. Unmarked jobs still use the
 mat origin. The [open-source driver’s four-point search](https://github.com/fablabnbg/inkscape-silhouette/blob/075ee760b5857189128c1e5ab25670167a6509ed/silhouette/Graphtec.py#L1547-L1591)
 documents the registration sequence.
 
+## Nest designs on the page
+
+Select at least two objects and go to **Properties → Align → Nesting**.
+Set **Gap** between objects and **Margin** around the sheet or registration
+area, both in millimetres. Turn on **Allow 90° turns** if orientation
+doesn't matter. Choose **Nest on page** to pack the selection from the
+top left. Group any pictures with their traces first so they stay aligned.
+
+Nesting keeps object sizes, treats groups as single pieces and leaves
+unselected objects in place. It reserves space for cut padding and
+registration marks. If you select cut paths, the layout also fits inside
+the selected mat. It packs rectangular bounds largest first, so it may
+leave gaps between irregular outlines. If it can't fit the whole selection,
+nothing moves. **Undo** restores the previous layout in one step.
+
 ## Build
 
     cargo build --release -p cameo-craft     # the app (Rust 1.95+)
