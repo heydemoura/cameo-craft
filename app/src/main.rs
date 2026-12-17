@@ -60,6 +60,7 @@ use machine::{Cmd, Event, Link};
 use std::path::PathBuf;
 use trace::TraceMode;
 use std::sync::Arc;
+use craft::platform::open::{FileIntake, Intake};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
 enum Panel {
@@ -240,6 +241,9 @@ struct Studio {
     font_entries: Vec<Entry<String>>,
     /// Files named on the command line, opened on the first frame.
     open_args: Vec<PathBuf>,
+    /// Files the OS asks the app to open (Finder double-click, Open With, a
+    /// Dock drop) and its quit requests.
+    intake: Option<craft::platform::open::FileIntake>,
     clipboard: clipboard::Clipboard,
     /// The Design tab's page, kept across selection changes.
     page: inspector::Page,
@@ -337,6 +341,7 @@ impl Studio {
                 text::warm_up();
                 vec![]
             },
+            intake: None,
             open_args: std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from).collect(),
             clipboard: clipboard::Clipboard::default(),
             page: inspector::Page::default(),
@@ -1318,6 +1323,15 @@ impl ShellApp for Studio {
             }
         }
         let ctx = ui.ctx().clone();
+        if let Some(intake) = &self.intake {
+            for request in intake.take() {
+                match request {
+                    Intake::Open(paths) | Intake::OpenFor { paths, .. } => self.open_args.extend(paths),
+                    Intake::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    _ => {}
+                }
+            }
+        }
         while !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() {
             let p = self.open_args.remove(0);
             self.open_any(p);
@@ -1450,7 +1464,26 @@ fn window_spec() -> AppSpec {
 
 fn main() {
     chrome::register_icons();
-    if let Err(e) = craft::ui::shell::app::run(window_spec(), |_| Studio::new()) {
+    // The intake exists before the event loop so the Apple event that launched
+    // the app (a Finder double-click) is caught; it wakes the UI once the UI exists.
+    let ui_ctx: Arc<std::sync::OnceLock<egui::Context>> = Arc::default();
+    let woken = ui_ctx.clone();
+    let (intake, sender) = FileIntake::new(craft::host::Wake::new(move || {
+        if let Some(ctx) = woken.get() {
+            ctx.request_repaint();
+        }
+    }));
+    #[cfg(target_os = "macos")]
+    let _apple_events = craft::platform::open::apple_events::install(sender);
+    #[cfg(not(target_os = "macos"))]
+    drop(sender);
+    let make = move |ctx: &egui::Context| {
+        let _ = ui_ctx.set(ctx.clone());
+        let mut studio = Studio::new();
+        studio.intake = Some(intake);
+        studio
+    };
+    if let Err(e) = craft::ui::shell::app::run(window_spec(), make) {
         eprintln!("{e}");
         std::process::exit(1);
     }

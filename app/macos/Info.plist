@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>br.app.playbot.cameo-craft</string>
+<key>CFBundleName</key><string>Cameo Craft</string>
+<key>CFBundleDisplayName</key><string>Cameo Craft</string>
+<key>CFBundleExecutable</key><string>cameo-craft</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
+<key>NSBluetoothAlwaysUsageDescription</key>
+<string>Cameo Craft talks to your CAMEO cutter over Bluetooth.</string>
+<key>LSMinimumSystemVersion</key><string>12.0</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>UTExportedTypeDeclarations</key>
+<array><dict>
+  <key>UTTypeIdentifier</key><string>br.app.playbot.cameo-craft.project</string>
+  <key>UTTypeDescription</key><string>Cameo Craft project</string>
+  <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+  <key>UTTypeIconFile</key><string>AppIcon</string>
+  <key>UTTypeTagSpecification</key><dict>
+    <key>public.filename-extension</key><array><string>cameo</string></array>
+  </dict>
+</dict></array>
+<key>CFBundleDocumentTypes</key>
+<array>
+  <dict>
+    <key>CFBundleTypeName</key><string>Cameo Craft project</string>
+    <key>CFBundleTypeRole</key><string>Editor</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>br.app.playbot.cameo-craft.project</string></array>
+  </dict>
+  <dict>
+    <key>CFBundleTypeName</key><string>Artwork</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array>
+      <string>public.svg-image</string><string>com.adobe.pdf</string>
+      <string>public.png</string><string>public.jpeg</string>
+    </array>
+  </dict>
+</array>
+</dict></plist>
