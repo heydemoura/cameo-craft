@@ -242,6 +242,7 @@ struct Studio {
     auto_connect: bool,
     /// The installed font families, for the text font picker (filled on first use).
     font_entries: Vec<Entry<String>>,
+    curve_gesture: Option<craft::behavior::GestureId>,
     /// Files named on the command line, opened on the first frame.
     open_args: Vec<PathBuf>,
     /// Files the OS asks the app to open (Finder double-click, Open With, a
@@ -343,6 +344,7 @@ impl Studio {
             note: String::new(),
             dialogs: None,
             auto_connect: std::env::args().any(|a| a == "--connect"),
+            curve_gesture: None,
             font_entries: {
                 text::warm_up();
                 vec![]
@@ -1023,7 +1025,9 @@ fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &m
 }
 
 /// The text of a text shape: what it says, the font, style and size.
-fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut Shape) {
+/// Returns whether a change starts an undo step. All updates during
+/// one curve slider drag share its gesture ID, even before the first delta.
+fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut Shape) -> bool {
     let mut t = spec.clone();
     Field::new("Text").show(ui, |ui, _| {
         TextField::new("Text", Bind::bound(&mut t.text)).show(ui);
@@ -1036,7 +1040,9 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
         ComboBox::new("Font", Bind::bound(&mut t.family), fonts).show(ui);
     });
     let names = text::styles(&t.family);
-    if !names.contains(&t.style) {
+    // Selecting a saved shape must not reshape it with a fallback font
+    // just because its original family isn't installed here.
+    if t.family != spec.family && !names.contains(&t.style) {
         t.style = text::regular_of(&names);
     }
     let styles: Vec<Entry<String>> = names.iter().map(|x| Entry::new(x.clone(), x.clone())).collect();
@@ -1051,15 +1057,45 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
     if let Some(v) = num(ui, "Letter spacing (mm)", t.spacing_mm) {
         t.spacing_mm = v.clamp(-50.0, 100.0)
     }
+    let single = !t.text.contains(['\n', '\r']);
+    let mut gesture = None;
+    Field::new("Curve").show(ui, |ui, _| {
+        let out = SliderField::new("Curve", Bind::bound(&mut t.curve), -360.0..=360.0)
+            .layout(SliderFieldLayout::Inline)
+            .field_sizing(Sizing::Content)
+            .unit("°")
+            .step(1.0)
+            .enabled(single)
+            .show(ui);
+        gesture = out.edit.events.iter().find_map(craft::behavior::EditEvent::id);
+    });
+    if single {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for (label, angle) in [("Curve up", 120.0), ("Straight", 0.0), ("Curve down", -120.0)] {
+                if Button::new(label).enabled(t.curve != angle).show(ui).clicked() {
+                    t.curve = angle;
+                }
+            }
+        });
+    } else {
+        t.curve = 0.0;
+        Text::new("Curve is available for a single line of text.").show(ui);
+    }
+    let mut new_step = true;
     if t != *spec {
         match text::outline(&t) {
             Ok(cs) => {
+                if t.curve != spec.curve {
+                    new_step = gesture.is_none() || gesture != s.curve_gesture;
+                    s.curve_gesture = gesture;
+                }
                 edited.rebase(cs);
+                edited.kind = Kind::Text(t);
             }
             Err(e) => s.note = format!("{e:#}"),
         }
-        edited.kind = Kind::Text(t);
     }
+    new_step
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
