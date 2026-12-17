@@ -80,6 +80,8 @@ pub(super) enum Action {
     Snap,
     #[command(label = "Reset workspace")]
     Reset,
+    #[command(label = "About Cameo Craft")]
+    About,
     #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
     Redo,
     #[command(label = "Paste in front", default = "Cmd+Shift+V")]
@@ -168,6 +170,9 @@ impl Studio {
             Action::Fit => self.view.refit(),
             Action::Grid => self.view.show_grid = !self.view.show_grid,
             Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
+            Action::About => {
+                self.dialogs_host.open(crate::about::dialog());
+            }
             Action::Reset => {
                 self.dock = None;
                 self.view.refit();
@@ -315,6 +320,9 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                 if !s.preview { MenuItem::command(Action::Snap).check(s.view.snap > 0.0).show(ui); }
                 Divider::horizontal().show(ui);
                 MenuItem::command(Action::Reset).show(ui);
+            }));
+            menus.push(MenuTitle::new("&Help", |ui| {
+                MenuItem::command(Action::About).show(ui);
             }));
             MenuBar::new("Menu", menus).show(ui);
         },

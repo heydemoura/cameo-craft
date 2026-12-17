@@ -116,3 +116,17 @@ your desktop’s title-bar action. Drag an edge or corner to resize.
 To use the system title bar, launch with `CAMEO_TITLEBAR=system`.
 Tiling window managers use the system frame by default. Set
 `CAMEO_TITLEBAR=app` to request the integrated bar there.
+
+## Author and license
+
+Cameo Craft is written by Heyde Moura. Copyright © 2026 Heyde Moura.
+
+It is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. It is distributed WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for
+the full text. **Help → About Cameo Craft** shows the version, author and
+licences; `cameo-craft --version` prints them too.
+
+The Craft UI kit it builds on is under the MIT License
+(`app/licenses/craft-MIT.txt`).
