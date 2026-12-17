@@ -2,6 +2,8 @@
 name = "cameo5a"
 version = "0.1.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
+authors = ["Heyde Moura"]
 description = "Drive a Silhouette CAMEO 5 Alpha over BLE"
 
 [features]

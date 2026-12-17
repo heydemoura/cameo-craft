@@ -9,6 +9,7 @@ mod doc;
 mod files;
 mod inspector;
 mod machine;
+mod about;
 mod arrange;
 mod ops;
 mod picture;
@@ -244,6 +245,8 @@ struct Studio {
     /// Files the OS asks the app to open (Finder double-click, Open With, a
     /// Dock drop) and its quit requests.
     intake: Option<craft::platform::open::FileIntake>,
+    /// In-window dialogs (Help › About).
+    dialogs_host: craft::ui::dialog::DialogHost,
     clipboard: clipboard::Clipboard,
     /// The Design tab's page, kept across selection changes.
     page: inspector::Page,
@@ -342,6 +345,7 @@ impl Studio {
                 vec![]
             },
             intake: None,
+            dialogs_host: craft::ui::dialog::DialogHost::new(),
             open_args: std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from).collect(),
             clipboard: clipboard::Clipboard::default(),
             page: inspector::Page::default(),
@@ -1438,6 +1442,8 @@ impl ShellApp for Studio {
                 }
             }
         }
+        self.dialogs_host.run(ui);
+        let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
         if self.files.close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1463,6 +1469,10 @@ fn window_spec() -> AppSpec {
 }
 
 fn main() {
+    if std::env::args().any(|a| a == "--version") {
+        println!("{} {}\n{}", about::APP_NAME, about::version(), about::notice());
+        return;
+    }
     chrome::register_icons();
     // The intake exists before the event loop so the Apple event that launched
     // the app (a Finder double-click) is caught; it wakes the UI once the UI exists.
