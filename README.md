@@ -31,7 +31,9 @@ to change the whole selection. The palette button opens **Select by colour**
 in **Properties → Style**. Choose **Fill** or **Line**, then click a document
 swatch. Shift-click another swatch to add matching objects.
 
-Draw on the page or drop an image, PDF or SVG onto it. Images and PDF pages
+Choose **Add image** next to **Open** in Design, or choose **File → Add image
+or PDF**. You can also open artwork with **⌘O** (Ctrl+O elsewhere) or drop an
+image, PDF or SVG onto the page. Images and PDF pages
 are placed for printing. SVGs open as paths. Set vector fills and lines in
 **Properties → Style**: click the colour well to open the colour picker
 (drag in the colour area or hue strip, set H S B, or type a hex code), or
@@ -109,7 +111,9 @@ to the cutter on startup.
 
 ## Window controls
 
-Cameo Craft shares one title bar with the menus and window controls.
+On macOS, use the menu bar at the top of the screen. **About Cameo Craft**
+is in the **Cameo Craft** menu. If the system menu is unavailable, the menus
+appear in the window title bar, as on Windows and Linux.
 Drag the space around the title to move the window. Double-click it for
 your desktop’s title-bar action. Drag an edge or corner to resize.
 
@@ -125,7 +129,7 @@ It is free software: you can redistribute it and/or modify it under the terms
 of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. It is distributed WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for
-the full text. **Help → About Cameo Craft** shows the version, author and
+the full text. **About Cameo Craft** (under **Help** on Windows and Linux) shows the version, author and
 licences; `cameo-craft --version` prints them too.
 
 The Craft UI kit it builds on is under the MIT License

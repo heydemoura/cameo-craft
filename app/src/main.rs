@@ -9,6 +9,7 @@ mod doc;
 mod files;
 mod inspector;
 mod machine;
+mod menus;
 mod about;
 mod arrange;
 mod ops;
@@ -212,7 +213,8 @@ struct Studio {
     specs: Tracked<Specs>,
     doc: Doc,
     files: files::Files,
-    edit_states: Tracked<CommandStates>,
+    menus: menus::Menus,
+    command_states: Tracked<CommandStates>,
     view: View,
     tool: Tool,
     mat: JobMat,
@@ -316,7 +318,8 @@ impl Studio {
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
             doc: Doc::default(),
             files: files::Files::default(),
-            edit_states: Tracked::new(CommandStates::new()),
+            menus: menus::Menus::default(),
+            command_states: Tracked::new(CommandStates::new()),
             view: View::default(),
             tool: Tool::Select,
             mat: JobMat::M12x12,
@@ -1268,7 +1271,11 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
 
 impl ShellApp for Studio {
     fn frame_input(&mut self) -> FrameInput {
-        FrameInput::new(self.env.clone()).commands(self.edit_commands()).external_modal(self.file_busy())
+        FrameInput::new(self.env.clone()).commands(self.command_input()).external_modal(self.file_busy())
+    }
+
+    fn logic(&mut self, ctx: &egui::Context) {
+        self.poll_menus(ctx);
     }
 
     fn close_requested(&mut self) -> CloseDecision {
@@ -1364,15 +1371,16 @@ impl ShellApp for Studio {
         #[cfg(target_os = "macos")]
         self.mac_save_picker(&ctx);
         if let Some(ask) = self.ask.take() {
+            let images: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
             let dialog = match ask {
-                Ask::Open => FileDialog::open().title("Open a project or SVG").filter("Cameo Craft projects and SVGs", &[project::EXT, "svg"]),
+                Ask::Open => FileDialog::open()
+                    .title("Open a project, image or PDF")
+                    .filter("Cameo Craft projects and artwork", &[images, &[project::EXT, "svg", "pdf"]].concat()),
                 Ask::SaveProject => FileDialog::save().title("Save Cameo Craft project").filter("Cameo Craft project", &[project::EXT]).file_name(self.save_name()),
-                Ask::TraceImage(_) => FileDialog::open()
-                    .title("Trace an image")
-                    .filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+                Ask::TraceImage(_) => FileDialog::open().title("Trace an image").filter("Images", images),
                 Ask::PlacePicture => FileDialog::open()
-                    .title("Place a picture or PDF for printing")
-                    .filter("Pictures and PDFs", &["pdf", "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
+                    .title("Add an image or PDF to the canvas")
+                    .filter("Images and PDFs", &[images, &["pdf"]].concat()),
                 Ask::SaveSheet => FileDialog::save().title("Save the print sheet as PDF").filter("PDF", &["pdf"]).file_name("print-sheet.pdf"),
             };
             self.dialogs(&ctx).ask(dialog, ask);
@@ -1491,6 +1499,7 @@ fn main() {
         let _ = ui_ctx.set(ctx.clone());
         let mut studio = Studio::new();
         studio.intake = Some(intake);
+        studio.menus.install(ctx);
         studio
     };
     if let Err(e) = craft::ui::shell::app::run(window_spec(), make) {
