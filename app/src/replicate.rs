@@ -4,6 +4,11 @@
 
 use crate::doc::{Doc, Pt, Shape, rotate};
 
+// The panel also builds the entire grid for a live preview. Bound both
+// the number of new objects and the geometry cloned for dense traces.
+const MAX_GRID_SHAPES: usize = 10_000;
+const MAX_GRID_POINTS: usize = 1_000_000;
+
 /// Which side of the selection a copy goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Side {
@@ -79,13 +84,28 @@ impl Doc {
         n
     }
 
+    fn grid_fits_budget(&self, rows: usize, cols: usize) -> bool {
+        let Some(cells) = rows.checked_mul(cols) else { return false };
+        if cells < 2 || self.selected.is_empty() {
+            return false;
+        }
+        let copies = cells - 1; // the first cell already exists
+        if self.selected.len() > MAX_GRID_SHAPES / copies {
+            return false;
+        }
+        self.selection()
+            .flat_map(|s| &s.base)
+            .try_fold(MAX_GRID_POINTS / copies, |left, contour| left.checked_sub(contour.len()))
+            .is_some()
+    }
+
     /// A `rows` × `cols` grid with the original at the top-left, `gap` mm
     /// between cells.
     pub fn replicate_grid(&mut self, rows: usize, cols: usize, gap: Pt) -> usize {
-        let Some((lo, hi)) = self.selection_bounds() else { return 0 };
-        if rows * cols < 2 {
+        if !self.grid_fits_budget(rows, cols) {
             return 0;
         }
+        let Some((lo, hi)) = self.selection_bounds() else { return 0 };
         let orig = self.selection_shapes();
         let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
         self.checkpoint();
@@ -119,7 +139,7 @@ impl Doc {
         }
         let cols = ((aw + gap) / (w + gap)).floor().max(1.0) as usize;
         let rows = ((ah + gap) / (h + gap)).floor().max(1.0) as usize;
-        if rows * cols < 2 {
+        if !self.grid_fits_budget(rows, cols) {
             return 0;
         }
         // move the original into the corner first, in the same undo step
@@ -202,6 +222,33 @@ mod tests {
         assert!(close(c[1].0, 20.0) && close(c[1].1, 0.0), "{:?}", c[1]);
         assert!(close(c[2].0, 0.0) && close(c[2].1, 20.0));
         assert!(close(d.shapes[3].rot, 270.0));
+    }
+
+    #[test]
+    fn oversized_grids_leave_originals_and_history_intact() {
+        let mut d = one(12.0, 20.0, 1.0, 1.0);
+        let before = d.shapes.clone();
+        assert_eq!(d.fill_area(((0.0, 0.0), (841.0, 1189.0)), 0.0), 0);
+        assert_eq!(d.replicate_grid(usize::MAX, 2, (0.0, 0.0)), 0);
+        assert_eq!(d.shapes, before);
+        assert_eq!(d.selected, [before[0].id]);
+        assert!(!d.can_undo());
+    }
+
+    #[test]
+    fn grid_budget_counts_each_selected_shape_and_contour() {
+        let mut d = one(12.0, 20.0, 1.0, 1.0);
+        let id = d.next_id();
+        d.shapes.push(Shape::drawn(id, Kind::Rect, 14.0, 20.0, 1.0, 1.0));
+        d.select_all();
+        assert_eq!(d.replicate_grid(1, MAX_GRID_SHAPES / 2 + 2, (0.0, 0.0)), 0);
+        assert!(d.grid_fits_budget(50, 50));
+        for shape in &mut d.shapes {
+            shape.base.push(vec![(0.0, 0.0); 201]);
+        }
+        assert_eq!(d.replicate_grid(50, 50, (0.0, 0.0)), 0);
+        assert_eq!(d.shapes.len(), 2);
+        assert!(!d.can_undo());
     }
 
     #[test]

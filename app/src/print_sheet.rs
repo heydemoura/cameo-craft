@@ -1,14 +1,8 @@
-//! Print sheet output: the design, registration marks and mat geometry
-//! rendered to a PDF file, for the system print dialog (or direct
-//! print-to-PDF for testing).
-//!
-//! The PDF is written by hand (PDF 1.4, no dependencies): a single page at
-//! the mat's size in points, vector paths for the marks and cut shapes.
-//! Pictures would be embedded images (later; the reg-marks goal ships
-//! vector-only output).
+//! PDF print sheets in document order. Only artwork, optional cut lines and
+//! the four black registration strokes print. The hatch and border are UI guides.
 
-use crate::doc::{Doc, Kind};
-use crate::regmarks::{self, RegMarks};
+use crate::doc::{Doc, Kind, Pt, Shape};
+use crate::regmarks::{Guides, RegMarks};
 
 /// Points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
@@ -30,9 +24,22 @@ pub struct SheetImage {
     pub alpha: Vec<u8>,
 }
 
-/// Collects the print images of a document's Picture shapes. Pictures print
-/// at their mat position and size; rotation is ignored for now (the canvas
-/// places pictures upright).
+/// Three corners in raster order, including the image's rotation and flips.
+/// Printing and registration checks must use the same pixel-to-page map.
+fn image_corners(s: &Shape) -> [Pt; 3] {
+    let mut corners = s.corners();
+    if s.flip_x {
+        corners.swap(0, 1);
+        corners.swap(2, 3);
+    }
+    if s.flip_y {
+        corners.swap(0, 3);
+        corners.swap(1, 2);
+    }
+    [corners[0], corners[1], corners[3]]
+}
+
+/// Embed placed pictures in document order with their page transforms.
 pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
     let mut out = vec![];
     for s in &doc.shapes {
@@ -49,19 +56,7 @@ pub fn images_of(doc: &Doc) -> Result<Vec<SheetImage>, String> {
         } else {
             vec![]
         };
-        // the frame's turned corners on the mat, flips applied by mirroring
-        // the corners' order: flip_x swaps left/right, flip_y swaps top/bottom
-        let corners = s.corners(); // TL, TR, BR, BL in mat mm (turn applied)
-        let [mut tl, mut tr, mut br, mut bl] = corners;
-        if s.flip_x {
-            std::mem::swap(&mut tl, &mut tr);
-            std::mem::swap(&mut bl, &mut br);
-        }
-        if s.flip_y {
-            std::mem::swap(&mut tl, &mut bl);
-            std::mem::swap(&mut tr, &mut br);
-        }
-        let _ = br;
+        let [tl, tr, bl] = image_corners(s);
         out.push(SheetImage {
             rgb,
             width: raster.width,
@@ -109,64 +104,22 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     // print-and-cut default prints the artwork; the cutter does the lines)
     if print_cut_lines {
         content.push_str("0 G 0 g\n");
-        for s in doc.shapes.iter() {
-            if !matches!(s.output, crate::doc::Output::Cut) || matches!(s.kind, crate::doc::Kind::Picture(_)) {
-                continue;
-            }
-            for c in s.world() {
-                let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
-                content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-                content.push_str("S\n");
-            }
+        for c in doc.cut_contours() {
+            let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt(p)).collect();
+            content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+            content.push_str("S\n");
         }
     }
 
-    if marks.enabled {
-        content.push_str("0 G 0 g\n"); // marks are always black
-        for (square, parts) in regmarks::all_marks(marks, w_mm, h_mm) {
-            match marks.style {
-                crate::regmarks::RegStyle::Type1 => {
-                    // solid black square, then the white crosshair clipped to
-                    // the square (white outside would be invisible on paper)
-                    let pts: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
-                    content.push_str(&fmt_path(&pts, true));
-                    content.push_str("f\n");
-                    content.push_str("1 g\n"); // white fill
-                    for cross_part in &parts {
-                        let pts: Vec<(f64, f64)> = cross_part.iter().map(|&p| to_pt(p)).collect();
-                        content.push_str(&fmt_path(&pts, true));
-                        content.push_str("f\n");
-                    }
-                    content.push_str("0 g\n"); // back to black
-                }
-                crate::regmarks::RegStyle::Type2 => {
-                    // thick square ring (outer + inner as one even-odd fill)
-                    // plus stroked diagonals
-                    let outer: Vec<(f64, f64)> = square.iter().map(|&p| to_pt(p)).collect();
-                    let t = marks.thickness_mm * 2.0;
-                    let half = marks.length_mm / 2.0;
-                    let (cx, cy) = (cx_of(&outer), cy_of(&outer));
-                    let inner: Vec<(f64, f64)> = [
-                        (cx - half + t, cy - half + t),
-                        (cx + half - t, cy - half + t),
-                        (cx + half - t, cy + half - t),
-                        (cx - half + t, cy + half - t),
-                        (cx - half + t, cy - half + t),
-                    ].iter().map(|&(x, y)| to_pt((x, y))).collect();
-                    content.push_str(&fmt_path(&outer, true));
-                    content.push_str(&fmt_path(&inner, true));
-                    content.push_str("f*\n"); // even-odd: the ring, not the middle
-                    content.push_str("1.5 w\n");
-                    // the last two parts are the diagonals
-                    for part in parts.iter().skip(2) {
-                        let pts: Vec<(f64, f64)> = part.iter().map(|&p| to_pt(p)).collect();
-                        content.push_str(&fmt_path(&pts, false));
-                        content.push_str("S\n");
-                    }
-                    content.push_str("1 w\n");
-                }
-            }
+    if let Some(guides) = marks.guides((w_mm, h_mm)) {
+        // Isolate the black stroke from artwork colours and cut-line weights.
+        // Butt caps end at the configured length. The elbow has a square join.
+        content.push_str(&format!("q 0 G 0 J 0 j {:.5} w\n", guides.thickness() * PT_PER_MM));
+        for corner in guides.corners() {
+            content.push_str(&fmt_path(&corner.map(to_pt), false));
+            content.push_str("S\n");
         }
+        content.push_str("Q\n");
     }
 
     let content_bytes = content.into_bytes();
@@ -268,16 +221,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     out
 }
 
-/// The mean x of a contour's points (the square's centre in this use).
-fn cx_of(pts: &[(f64, f64)]) -> f64 {
-    pts.iter().map(|p| p.0).sum::<f64>() / pts.len() as f64
-}
-/// The mean y of a contour's points.
-fn cy_of(pts: &[(f64, f64)]) -> f64 {
-    pts.iter().map(|p| p.1).sum::<f64>() / pts.len() as f64
-}
-
-/// Formats a closed path as `m`/`l` operators.
+/// Formats an open or closed path as `m`/`l` operators.
 fn fmt_path(pts: &[(f64, f64)], closed: bool) -> String {
     let mut s = String::new();
     if let Some((x0, y0)) = pts.first() {
@@ -297,75 +241,72 @@ pub fn write_pdf(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::
     write_pdf_opts(doc, marks, w_mm, h_mm, path, false)
 }
 
-/// Artwork (any shape's frame) overlapping the marks or the sheet edge.
-pub fn artwork_overlaps_marks(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64) -> Vec<String> {
-    if !marks.enabled {
-        return vec![];
+/// A full-page PNG or PDF can have blank margins over the registration
+/// guides. Check the footprint of each run of ink, including the full area
+/// of the first and last pixels. Gaps can cross a corner after rotation.
+fn fits_guides(shape: &Shape, guides: Guides) -> bool {
+    if shape.world().iter().all(|c| guides.allows(c)) {
+        return true;
     }
-    let ((ax0, ay0), (ax1, ay1)) = marks.cut_area(w_mm, h_mm);
+    let Kind::Picture(p) = &shape.kind else { return false };
+    let image = &p.picture.0;
+    if image.width == 0 || image.height == 0 {
+        return false;
+    }
+    let [a, b, c] = image_corners(shape);
+    let point = |x: usize, y: usize| {
+        let u = x as f64 / image.width as f64;
+        let v = y as f64 / image.height as f64;
+        (a.0 + u * (b.0 - a.0) + v * (c.0 - a.0), a.1 + u * (b.1 - a.1) + v * (c.1 - a.1))
+    };
+    let blank = |px: &[u8; 4]| px[3] == 0 || px[..3] == [255; 3];
+    for (y, row) in image.rgba.as_chunks::<4>().0.chunks_exact(image.width as usize).enumerate() {
+        let mut x = 0;
+        while x < row.len() {
+            if blank(&row[x]) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < row.len() && !blank(&row[x]) {
+                x += 1;
+            }
+            let tl = point(start, y);
+            if !guides.allows(&[tl, point(x, y), point(x, y + 1), point(start, y + 1), tl]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Share the page's border and corner exclusions with both output paths.
+pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_lines: bool) -> Result<(), String> {
+    let guides = marks.guides((w, h));
+    if guides.is_some() {
+        marks.validate(w, h)?;
+    }
     let mut names = vec![];
     for s in &doc.shapes {
-        let (a, b) = s.world_bounds();
-        if a.0 < ax0 || a.1 < ay0 || b.0 > ax1 || b.1 > ay1 {
+        let cuts = if s.padded() && (guides.is_some() || print_cut_lines) { s.cut_paths()? } else { vec![] };
+        if let Some(guides) = &guides
+            && (!fits_guides(s, *guides) || cuts.iter().any(|c| !guides.allows(c)))
+        {
             names.push(s.name());
         }
     }
-    names
+    if !names.is_empty() {
+        return Err(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")));
+    }
+    Ok(())
 }
 
 /// [`write_pdf`] with the cut lines drawn too.
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
-    if marks.enabled {
-        marks.validate(w_mm, h_mm)?;
-    }
-    let overlaps = artwork_overlaps_marks(doc, marks, w_mm, h_mm);
-    if !overlaps.is_empty() {
-        return Err(format!(
-            "These shapes overlap the registration marks — move them inside the marked area: {}",
-            overlaps.join(", ")
-        ));
-    }
+    check_artwork(doc, marks, w_mm, h_mm, print_cut_lines)?;
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
     std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
 }
-
-/// Prints the sheet through the system's printing path. `title` names the
-/// job. On macOS the print dialog itself is the sheet of the default
-/// printer: the PDF is handed to `lp`, which routes to CUPS. Without any
-/// printer configured the error says so, and the caller can fall back to
-/// [`write_pdf`] (print-to-PDF).
-pub fn print(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str) -> Result<(), String> {
-    print_opts(doc, marks, w_mm, h_mm, title, false)
-}
-
-/// [`print`] with the cut lines drawn too.
-pub fn print_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, title: &str, print_cut_lines: bool) -> Result<(), String> {
-    // any configured queue? `lpstat -e` lists them
-    let printers = std::process::Command::new("lpstat")
-        .arg("-e")
-        .output()
-        .map_err(|e| format!("running lpstat: {e}"))?;
-    if !printers.status.success() || printers.stdout.is_empty() {
-        return Err("No printer configured — save the print sheet as a PDF instead.".into());
-    }
-    let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
-    let tmp = std::env::temp_dir().join(format!("cameo-craft-print-{title}.pdf"));
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("writing {}: {e}", tmp.display()))?;
-    let status = std::process::Command::new("lp")
-        .arg("-t")
-        .arg(title)
-        .arg(&tmp)
-        .status()
-        .map_err(|e| format!("running lp: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("lp exited with {status}"))
-    }
-}
-
-#[allow(unused)]
-fn kind_note(k: &Kind) {}
 
 /// Mat height in PDF points (for the y-flip closure).
 fn to_pt_f(p: (f64, f64), h_pt: f64) -> (f64, f64) {
@@ -401,15 +342,18 @@ fn draw_shape_artwork(content: &mut String, s: &crate::doc::Shape, h_pt: f64) {
     // but f is the honest operator for it).
     if let Some(fill) = s.fill {
         content.push_str(&format!("{} {} {} rg\n", fill[0] as f64 / 255.0, fill[1] as f64 / 255.0, fill[2] as f64 / 255.0));
-        let mut any_closed = false;
+        // A PDF path survives graphics-state changes until it is painted
+        // or discarded. An open contour here would inherit the next stroke.
+        let mut closed = 0;
         for c in &world {
-let is_closed = c.len() > 2 && c.first() == c.last();
-any_closed |= is_closed;
-let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
-content.push_str(&fmt_path(&pts, is_closed));
+            if c.len() > 2 && c.first() == c.last() {
+                let pts: Vec<_> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
+                content.push_str(&fmt_path(&pts, true));
+                closed += 1;
+            }
         }
-        if any_closed {
-content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
+        if closed > 0 {
+            content.push_str(if closed > 1 { "f*\n" } else { "f\n" });
         }
     }
     // line
@@ -417,9 +361,9 @@ content.push_str(if world.len() > 1 { "f*\n" } else { "f\n" });
         content.push_str(&format!("{} {} {} RG\n", line[0] as f64 / 255.0, line[1] as f64 / 255.0, line[2] as f64 / 255.0));
         content.push_str("0.75 w\n");
         for c in &world {
-let pts: Vec<(f64, f64)> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
-content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
-content.push_str("S\n");
+            let pts: Vec<_> = c.iter().map(|&p| to_pt_f(p, h_pt)).collect();
+            content.push_str(&fmt_path(&pts, c.len() > 2 && c.first() == c.last()));
+            content.push_str("S\n");
         }
     }
 }
@@ -463,27 +407,118 @@ mod tests {
         let marks = RegMarks { enabled: true, ..RegMarks::default() };
         let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
-        // top-left mark centre (10,10)mm → in pt: x=28.35, y flipped = 841.89-28.35=813.54
-        assert!(text.contains("14.17 827.72 m"), "top-left square starts at 14.17 827.72; got: {}", {
-            let sample: String = text.lines().skip(4).take(14).collect::<Vec<_>>().join(" | ");
-            sample
-        });
-        // count the four square starts
-        let n = text.matches(" m\n").count();
-        assert!(n >= 8, "at least 4 squares + arms, got {n} m ops");
+        // An empty sheet prints only four open paths. No fills, guide outline or hatch.
+        assert_eq!(text.matches(" m\n").count(), 4);
+        assert_eq!(text.matches(" l\n").count(), 8);
+        assert_eq!(text.matches("\nS\n").count(), 4);
+        assert!(!text.contains("\nh\n"));
+        assert!(text.contains("q 0 G 0 J 0 j 1.41732 w\n"));
+        assert!(text.contains("101.69 796.89 m\n45.00 796.89 l\n45.00 740.20 l\nS"));
     }
 
     #[test]
-    fn skip_shapes_are_not_printed() {
-        let mut d = doc_with_square();
-        d.shapes[0].output = Output::Skip;
-        let pdf = sheet_pdf(&d, &RegMarks::default(), 210.0, 297.0, false);
+    fn fill_only_open_paths_do_not_inherit_registration_ink() {
+        let mut d = Doc::default();
+        let mut line = Shape::drawn(d.next_id(), Kind::Line, 50.0, 50.0, 20.0, 10.0);
+        line.fill = Some([255, 0, 0]);
+        line.line = None;
+        d.shapes.push(line);
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let pdf = sheet_pdf(&d, &marks, 210.0, 297.0, false);
         let text = String::from_utf8_lossy(&pdf);
-        // the square at 10..30mm → 28.35..85.04pt; with marks off only shape strokes appear
-        let with_skip = text.matches(" l\n").count();
-        let marks = RegMarks { enabled: false, ..RegMarks::default() };
-        let empty = sheet_pdf(&Doc::default(), &marks, 210.0, 297.0, false);
-        assert_eq!(with_skip, String::from_utf8_lossy(&empty).matches(" l\n").count(), "Skip shape contributes nothing");
+        assert_eq!(text.matches(" m\n").count(), 4);
+        assert_eq!(text.matches(" l\n").count(), 8);
+    }
+
+    #[test]
+    fn export_uses_the_corner_zones_only_while_marks_are_on() {
+        let mut d = doc_with_square();
+        let mut marks = RegMarks { enabled: true, ..RegMarks::default() };
+        d.shapes[0].x = 20.0;
+        d.shapes[0].y = 20.0;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).unwrap_err().contains("Rectangle"));
+        d.shapes[0].x = 50.0;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_ok());
+        marks.length_mm = marks.thickness_mm;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_err());
+        marks.enabled = false;
+        d.shapes[0].x = 0.0;
+        assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_ok());
+    }
+
+    fn picture_doc(image: craft::trace::Raster) -> Doc {
+        let pic = crate::picture::PictureSpec::new("stickers.png".into(), image);
+        let frame = pic.outline();
+        let mut d = Doc::default();
+        let id = d.next_id();
+        d.shapes.push(Shape::new(id, Kind::Picture(pic), frame).unwrap());
+        d
+    }
+
+    #[test]
+    fn a4_sheet_with_blank_margins_can_print_at_full_size_with_marks() {
+        let marks = RegMarks { enabled: true, length_mm: 14.5, inset_mm: 10., ..RegMarks::default() };
+        for paper in [[0, 0, 0, 0], [255; 4]] {
+            let image = craft::trace::Raster::from_fn(420, 594, |x, y| {
+                if (64..356).contains(&x) && (75..519).contains(&y) { [30, 45, 60, 255] } else { paper }
+            });
+            let mut d = picture_doc(image);
+            d.shapes[0].w = 210.;
+            d.shapes[0].h = 297.;
+            check_artwork(&d, &marks, 210., 297., false).unwrap();
+            let images = images_of(&d).unwrap();
+            assert_eq!((images[0].tl, images[0].tr, images[0].bl), ((0., 0.), (210., 0.), (0., 297.)));
+            d.shapes[0].x -= 23.;
+            assert!(check_artwork(&d, &marks, 210., 297., false).unwrap_err().contains("stickers.png"));
+        }
+    }
+
+    #[test]
+    fn a_partially_transparent_pixel_crossing_a_corner_still_blocks_printing() {
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let image = craft::trace::Raster::from_fn(100, 100, |x, y| {
+            if x == 35 && y == 35 { [0, 0, 0, 1] } else { [0; 4] }
+        });
+        let mut d = picture_doc(image);
+        // The centre clears the corner, but a sliver of the pixel still enters it.
+        d.shapes[0].x = 0.75;
+        assert!(check_artwork(&d, &marks, 210., 297., false).is_err());
+        d.shapes[0].x = 1.;
+        assert!(check_artwork(&d, &marks, 210., 297., false).is_ok());
+    }
+
+    #[test]
+    fn the_ink_check_uses_the_same_flips_and_rotation_as_the_printed_image() {
+        let marks = RegMarks { enabled: true, ..RegMarks::default() };
+        let image = craft::trace::Raster::from_fn(100, 100, |x, y| {
+            if x < 5 && y < 5 { [0, 0, 0, 255] } else { [255; 4] }
+        });
+        let mut d = picture_doc(image);
+        let fits = |doc: &Doc| check_artwork(doc, &marks, 210., 297., false).is_ok();
+        assert!(!fits(&d));
+        d.shapes[0].flip_x = true;
+        assert!(!fits(&d));
+        d.shapes[0].flip_y = true;
+        assert!(fits(&d));
+        d.shapes[0].rot = 90.;
+        assert!(!fits(&d));
+        d.shapes[0].rot = 45.;
+        assert!(fits(&d));
+    }
+
+    #[test]
+    fn fresh_artwork_prints_and_skip_controls_only_the_cutter() {
+        let mut d = doc_with_square();
+        let marks = RegMarks::default();
+        let drawn = sheet_pdf(&d, &marks, 210.0, 297.0, false);
+        assert!(String::from_utf8_lossy(&drawn).contains(" RG\n"));
+        d.shapes[0].output = Output::Skip;
+        let overlay = sheet_pdf(&d, &marks, 210.0, 297.0, true);
+        assert_eq!(String::from_utf8_lossy(&overlay).matches("\nS\n").count(), 1);
+        assert_eq!(drawn, sheet_pdf(&d, &marks, 210.0, 297.0, false));
+        assert!(d.cut_contours().is_empty());
+        d.shapes[0].line = None;
+        assert_eq!(sheet_pdf(&d, &marks, 210.0, 297.0, false), sheet_pdf(&Doc::default(), &marks, 210.0, 297.0, false));
     }
 
     #[test]
@@ -588,8 +623,8 @@ mod tests {
         let px = craft::trace::Raster::new(4, 4, rgba).unwrap();
         let outline = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 70.0), (0.0, 70.0), (0.0, 0.0)]];
         let mut sh = Shape::new(d.next_id(), Kind::Picture(crate::picture::PictureSpec::new("checker".into(), px)), outline).unwrap();
-        sh.x = 30.0;
-        sh.y = 30.0;
+        sh.x = 40.0;
+        sh.y = 40.0;
         sh.output = Output::Skip;
         d.shapes.push(sh);
         let m = RegMarks { enabled: true, ..RegMarks::default() };
@@ -614,8 +649,7 @@ mod tests {
             let i = text.find(" rg\n").map(|i| &text[i-80..i+160]).unwrap_or("none");
             i.to_string()
         });
-        // the marks are black: 4 squares filled with 0 g
-        assert!(text.matches("0 g\n").count() >= 4, "black marks");
+        assert!(text.contains("q 0 G 0 J 0 j"), "reset mark strokes to black");
         assert!(text.contains("f\n") || text.contains("f*\n"), "the square fills");
     }
 
@@ -625,7 +659,7 @@ mod tests {
     fn sample_picture() {
         let mut d = Doc::default();
         let a = d.next_id();
-        // a 4×4 checker, placed at 30,30 at 100×70 mm
+        // a 4×4 checker, placed at 40,40 at 100×70 mm
         let mut rgba = vec![];
         for y in 0..4 {
             for x in 0..4 {
@@ -636,8 +670,8 @@ mod tests {
         let px = craft::trace::Raster::new(4, 4, rgba).unwrap();
         let outline = vec![vec![(0.0, 0.0), (100.0, 0.0), (100.0, 70.0), (0.0, 70.0), (0.0, 0.0)]];
         let mut sh = Shape::new(a, Kind::Picture(crate::picture::PictureSpec::new("checker".into(), px)), outline).unwrap();
-        sh.x = 30.0;
-        sh.y = 30.0;
+        sh.x = 40.0;
+        sh.y = 40.0;
         sh.output = Output::Skip;
         d.shapes.push(sh);
         let m = RegMarks { enabled: true, ..RegMarks::default() };

@@ -1,181 +1,261 @@
-//! Registration marks: the printed corner marks a cutter scans to align
-//! print-and-cut. Studio draws L-shaped corner marks — a filled square with
-//! a crosshair — inset from the sheet's corners, one per corner, with the
-//! cut area shrunk inside them.
+//! Page geometry shared by the print sheet, preview and optical registration.
+//! Only the four inward-facing corners print. The border and hatch are guides.
 
-use crate::doc::Contour;
+use crate::doc::Pt;
+use cameo5a::job::{Mat, Registration};
 
-/// Studio's two reg-mark styles.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RegStyle {
-    /// Type 1: square with a crosshair through it (the default).
-    Type1,
-    /// Type 2: square outline with a diagonal cross.
-    Type2,
-}
-
-/// The registration-mark settings of a sheet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RegMarks {
     pub enabled: bool,
-    pub style: RegStyle,
-    /// Distance from each sheet edge to the mark's outer edge, in mm.
+    /// Sheet edge to the centre line of either arm.
     pub inset_mm: f64,
-    /// Side of the square part, in mm.
     pub length_mm: f64,
-    /// Stroke thickness of the crosshair, in mm.
     pub thickness_mm: f64,
 }
 
 impl Default for RegMarks {
     fn default() -> Self {
-        // Studio's defaults: 10 mm marks, 5 mm inset, 0.5 mm stroke
-        RegMarks { enabled: false, style: RegStyle::Type1, inset_mm: 5.0, length_mm: 10.0, thickness_mm: 0.5 }
+        // The reference shows 0.787 in, 0.020 in and 0.625 in, respectively.
+        Self { enabled: false, length_mm: 20.0, thickness_mm: 0.5, inset_mm: 15.875 }
     }
 }
 
 impl RegMarks {
-    /// The four mark centres, in mat mm (feed, carriage), for a sheet of
-    /// `w` × `h` mm. Order: top-left, top-right, bottom-right, bottom-left.
-    pub fn centres(&self, w: f64, h: f64) -> [(f64, f64); 4] {
-        let off = self.inset_mm + self.length_mm / 2.0;
-        [(off, off), (w - off, off), (w - off, h - off), (off, h - off)]
-    }
-
-    /// The cut area inside the marks: the sheet minus the inset and mark
-    /// size, plus a margin. Cutting through the marks confuses the scan.
-    pub fn cut_area(&self, w: f64, h: f64) -> ((f64, f64), (f64, f64)) {
-        let m = self.inset_mm + self.length_mm + 5.0;
-        ((m, m), (w - m, h - m))
-    }
-
-    /// Whether the settings produce readable marks: thickness must be
-    /// smaller than the square, and the marks with their inset must fit
-    /// inside the sheet.
-    pub fn validate(&self, w: f64, h: f64) -> Result<(), String> {
-        if self.length_mm <= 0.0 {
-            return Err("Mark size must be positive.".into());
+    pub fn validate(self, w: f64, h: f64) -> Result<(), String> {
+        if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
+            return Err("Choose a valid paper size in Page Setup.".into());
         }
-        if self.thickness_mm <= 0.0 {
+        if !self.length_mm.is_finite() || self.length_mm <= 0.0 {
+            return Err("Mark length must be positive.".into());
+        }
+        if !self.thickness_mm.is_finite() || self.thickness_mm <= 0.0 {
             return Err("Mark thickness must be positive.".into());
         }
         if self.thickness_mm >= self.length_mm {
             return Err(format!(
-                "Mark thickness ({:.2} mm) must be smaller than the mark size ({:.2} mm), or the marks erase themselves.",
+                "Thickness ({:.3} mm) must be smaller than length ({:.3} mm).",
                 self.thickness_mm, self.length_mm
             ));
         }
-        if self.inset_mm * 2.0 + self.length_mm >= w.min(h) {
-            return Err("The marks don't fit inside the sheet at this inset and size.".into());
+        if !self.inset_mm.is_finite() || self.inset_mm < self.thickness_mm / 2.0 {
+            return Err("Increase the inset to keep the full stroke on the sheet.".into());
+        }
+        if 2.0 * (self.inset_mm + self.length_mm) >= w.min(h) {
+            return Err("Reduce the length or inset so opposite marks stay apart.".into());
         }
         Ok(())
     }
+
+    pub fn guides(self, sheet: Pt) -> Option<Guides> {
+        self.enabled.then_some(Guides { sheet, marks: self })
+    }
+
+    /// Use the printed elbows, in page millimetres. An invalid mark layout
+    /// must never silently turn a print-and-cut job into a plain cut.
+    pub fn registration(self, sheet: Pt, mat: Mat) -> Result<Option<Registration>, String> {
+        let Some(guides) = self.guides(sheet) else { return Ok(None) };
+        self.validate(sheet.0, sheet.1)?;
+        let (tl, br) = guides.border();
+        let (w, h) = mat.area_mm();
+        let half = self.thickness_mm / 2.;
+        if br.0 + half > w || br.1 + half > h {
+            return Err("Registration marks extend beyond the mat. Check paper size and orientation.".into());
+        }
+        Registration::new(mat, tl, br, self.length_mm, self.thickness_mm)
+            .map(Some).map_err(|e| e.to_string())
+    }
 }
 
-/// One mark's geometry: a solid filled square with a thin crosshair through
-/// it, the cross extending past the square — the common print-and-cut
-/// registration design (black square the sensor can find, hairline cross
-/// offset for the alignment read). Provenance: defined from public general
-/// knowledge of print-and-cut registration marks; matches the layout the
-/// cutter's optical scan expects.
-/// Returns (square_contour, crosshair_contours).
-pub fn mark_geometry(r: &RegMarks, cx: f64, cy: f64) -> (Contour, Vec<Contour>) {
-    let half = r.length_mm / 2.0;
-    let t = r.thickness_mm;
-    // Solid filled square with the hairline white crosshair INSIDE it only —
-    // four inner rects from the centre to each edge (Studio's mark: a black
-    // block the sensor can find, with a white cross for the alignment read).
-    let square = vec![
-        (cx - half, cy - half), (cx + half, cy - half),
-        (cx + half, cy + half), (cx - half, cy + half), (cx - half, cy - half),
-    ];
-    let cross = vec![
-        // right arm: centre → right edge
-        vec![(cx, cy - t / 2.0), (cx + half, cy - t / 2.0), (cx + half, cy + t / 2.0), (cx, cy + t / 2.0), (cx, cy - t / 2.0)],
-        // left arm
-        vec![(cx - half, cy - t / 2.0), (cx, cy - t / 2.0), (cx, cy + t / 2.0), (cx - half, cy + t / 2.0), (cx - half, cy - t / 2.0)],
-        // top arm (toward the mat's top edge)
-        vec![(cx - t / 2.0, cy - half), (cx + t / 2.0, cy - half), (cx + t / 2.0, cy), (cx - t / 2.0, cy), (cx - t / 2.0, cy - half)],
-        // bottom arm
-        vec![(cx - t / 2.0, cy), (cx + t / 2.0, cy), (cx + t / 2.0, cy + half), (cx - t / 2.0, cy + half), (cx - t / 2.0, cy)],
-    ];
-    (square, cross)
+/// One layout for the canvas, printed strokes, artwork placement and validation.
+#[derive(Clone, Copy)]
+pub struct Guides {
+    sheet: Pt,
+    marks: RegMarks,
 }
 
-/// All four marks for a sheet: one square + white cross per corner.
-pub fn all_marks(r: &RegMarks, w: f64, h: f64) -> Vec<(Contour, Vec<Contour>)> {
-    r.centres(w, h).iter().map(|&(cx, cy)| mark_geometry(r, cx, cy)).collect()
+impl Guides {
+    pub fn thickness(self) -> f64 {
+        self.marks.thickness_mm
+    }
+
+    pub fn border(self) -> (Pt, Pt) {
+        let i = self.marks.inset_mm;
+        ((i, i), (self.sheet.0 - i, self.sheet.1 - i))
+    }
+
+    /// Each open stroke runs from the horizontal tip through the elbow to the vertical tip.
+    pub fn corners(self) -> [[Pt; 3]; 4] {
+        let ((x, y), (r, b)) = self.border();
+        let l = self.marks.length_mm;
+        [
+            [(x + l, y), (x, y), (x, y + l)],
+            [(r - l, y), (r, y), (r, y + l)],
+            [(r - l, b), (r, b), (r, b - l)],
+            [(x + l, b), (x, b), (x, b - l)],
+        ]
+    }
+
+    fn corner_zones(self) -> [(Pt, Pt); 4] {
+        let (w, h) = self.sheet;
+        let d = self.marks.inset_mm + self.marks.length_mm;
+        [
+            ((0.0, 0.0), (d, d)),
+            ((w - d, 0.0), (w, d)),
+            ((0.0, h - d), (d, h)),
+            ((w - d, h - d), (w, h)),
+        ]
+    }
+
+    /// Join the corners with top and bottom strips. No overlaps, so each
+    /// translucent hatch line is painted only once.
+    pub fn hatched(self) -> [(Pt, Pt); 6] {
+        let [tl, tr, bl, br] = self.corner_zones();
+        let (_, (left, _)) = tl;
+        let ((right, _), _) = tr;
+        let ((_, top), (_, bottom)) = self.border();
+        [((left, 0.0), (right, top)), ((left, bottom), (right, self.sheet.1)), tl, tr, bl, br]
+    }
+
+    /// Of the two rectangular strips through the clear area, use the one
+    /// that fits the artwork with the least reduction.
+    pub fn placement_area(self, size: Pt) -> (Pt, Pt) {
+        let ((x, y), (r, b)) = self.border();
+        let l = self.marks.length_mm;
+        if size.0 * (b - y - 2.0 * l) > size.1 * (r - x - 2.0 * l) {
+            ((x, y + l), (r, b - l))
+        } else {
+            ((x + l, y), (r - l, b))
+        }
+    }
+
+    /// Check actual segments. A diagonal can enter a hatched corner even
+    /// when both endpoints are clear, or miss it despite overlapping bounds.
+    pub fn allows(self, path: &[Pt]) -> bool {
+        let ((x, y), (r, b)) = self.border();
+        if path.iter().any(|&(u, v)| u < x - EPS || u > r + EPS || v < y - EPS || v > b + EPS) {
+            return false;
+        }
+        self.corner_zones().iter().all(|&((left, top), (right, bottom))| {
+            if let &[(u, v)] = path {
+                return u <= left + EPS || u >= right - EPS || v <= top + EPS || v >= bottom - EPS;
+            }
+            path.windows(2).all(|p| {
+                let ((ax, ay), (bx, by)) = (p[0], p[1]);
+                // Intersect the parameter intervals where x and y each lie inside the zone.
+                let mut lo = 0.0_f64;
+                let mut hi = 1.0_f64;
+                for (a, b, min, max) in [(ax, bx, left, right), (ay, by, top, bottom)] {
+                    if (b - a).abs() < EPS {
+                        if a <= min + EPS || a >= max - EPS {
+                            return true;
+                        }
+                    } else {
+                        let t0 = (min + EPS - a) / (b - a);
+                        let t1 = (max - EPS - a) / (b - a);
+                        lo = lo.max(t0.min(t1));
+                        hi = hi.min(t0.max(t1));
+                    }
+                }
+                lo >= hi
+            })
+        })
+    }
 }
+
+const EPS: f64 = 1e-8;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn centres_are_inset_from_each_corner() {
-        let r = RegMarks::default();
-        let c = r.centres(210.0, 297.0);
-        let off = 5.0 + 5.0;
-        assert_eq!(c[0], (off, off), "top-left");
-        assert_eq!(c[1], (210.0 - off, off), "top-right");
-        assert_eq!(c[2], (210.0 - off, 297.0 - off), "bottom-right");
-        assert_eq!(c[3], (off, 297.0 - off), "bottom-left");
+    fn enabled() -> RegMarks {
+        RegMarks { enabled: true, ..Default::default() }
     }
 
     #[test]
-    fn cut_area_excludes_the_marks() {
-        let r = RegMarks::default();
-        let ((x0, y0), (x1, _)) = r.cut_area(210.0, 297.0);
-        assert!(x0 > 5.0 + 10.0, "left cut starts past the marks");
-        assert!(x1 < 210.0 - 15.0);
-        // symmetric
-        assert!((x0 - (210.0 - x1)).abs() < 1e-9);
+    fn scanner_uses_the_same_elbows_as_the_printed_sheet() {
+        let m = RegMarks { length_mm: 14.5, thickness_mm: 0.6, ..enabled() };
+        for sheet in [(210.0, 297.0), (297.0, 210.0), (304.8, 304.8)] {
+            let [tl, _, br, _] = m.guides(sheet).unwrap().corners();
+            let scan = m.registration(sheet, Mat::M12x12).unwrap().unwrap();
+            assert_eq!(scan, Registration::new(Mat::M12x12, tl[1], br[1], 14.5, 0.6).unwrap());
+        }
+        assert!(m.registration((297., 420.), Mat::M12x12).is_err());
+        assert!(m.registration((297., 420.), Mat::M12x24).unwrap().is_some());
     }
 
     #[test]
-    fn mark_geometry_is_a_square_plus_four_inner_arms() {
-        let r = RegMarks::default();
-        let (square, cross) = mark_geometry(&r, 10.0, 10.0);
-        assert_eq!(square.len(), 5, "closed square");
-        assert_eq!(cross.len(), 4, "four inner arms");
-        // every arm stays inside the square
-        for arm in &cross {
-            for (x, y) in arm {
-                assert!((x - 10.0).abs() <= 5.0 + 1e-9 && (y - 10.0).abs() <= 5.0 + 1e-9);
-            }
+    fn disabled_marks_can_be_ignored_but_invalid_enabled_marks_cannot() {
+        let mut m = RegMarks { thickness_mm: 3., length_mm: 3., ..enabled() };
+        assert!(m.registration((210., 297.), Mat::M12x12).is_err());
+        m.enabled = false;
+        assert!(m.registration((210., 297.), Mat::M12x12).unwrap().is_none());
+        assert!(enabled().registration((f64::NAN, 297.), Mat::M12x12).is_err());
+    }
+
+    #[test]
+    fn displayed_inches_match_the_reference() {
+        let m = enabled();
+        for (mm, shown) in [(m.length_mm, "0.787"), (m.thickness_mm, "0.020"), (m.inset_mm, "0.625")] {
+            assert_eq!(format!("{:.3}", mm / 25.4), shown);
         }
     }
 
     #[test]
-    fn validate_enforces_thickness_below_length() {
-        let r = RegMarks { thickness_mm: 3.0, length_mm: 3.0, ..RegMarks::default() };
-        assert!(r.validate(210.0, 297.0).is_err(), "equal thickness erases the marks");
-        let r = RegMarks { thickness_mm: 0.5, length_mm: 0.1, ..RegMarks::default() };
-        assert!(r.validate(210.0, 297.0).is_err());
-        let r = RegMarks::default();
-        assert!(r.validate(210.0, 297.0).is_ok());
-        let r = RegMarks { inset_mm: 100.0, ..RegMarks::default() };
-        assert!(r.validate(210.0, 297.0).is_err(), "marks don't fit");
+    fn elbows_follow_the_inset_and_face_inward_on_a_tall_sheet() {
+        let m = RegMarks { inset_mm: 12.0, length_mm: 16.0, ..enabled() };
+        let g = m.guides((210.0, 420.0)).unwrap();
+        assert_eq!(g.corners(), [
+            [(28.0, 12.0), (12.0, 12.0), (12.0, 28.0)],
+            [(182.0, 12.0), (198.0, 12.0), (198.0, 28.0)],
+            [(182.0, 408.0), (198.0, 408.0), (198.0, 392.0)],
+            [(28.0, 408.0), (12.0, 408.0), (12.0, 392.0)],
+        ]);
+        assert_eq!(g.hatched()[0], ((28.0, 0.0), (182.0, 12.0)));
+        assert_eq!(g.hatched()[1], ((28.0, 408.0), (182.0, 420.0)));
+        assert_eq!(g.hatched()[5], ((182.0, 392.0), (210.0, 420.0)));
     }
 
     #[test]
-    fn mark_is_a_solid_square_with_inner_cross() {
-        let r = RegMarks::default();
-        let (square, cross) = mark_geometry(&r, 10.0, 10.0);
-        assert_eq!(square.len(), 5, "closed square");
-        assert_eq!(cross.len(), 4, "four inner white rects");
-        // the cross is thin relative to the square
-        assert!(cross[0][3].1 - cross[0][2].1 < r.length_mm / 2.0);
+    fn only_the_corners_extend_in_from_the_border() {
+        let g = enabled().guides((100.0, 100.0)).unwrap();
+        assert!(g.allows(&[(40.0, 16.0), (60.0, 16.0)]));
+        assert!(g.allows(&[(16.0, 40.0), (16.0, 60.0)]));
+        assert!(!g.allows(&[(10.0, 40.0), (11.0, 60.0)]));
+        // Endpoints are both clear. Only the first diagonal cuts through a corner.
+        assert!(!g.allows(&[(20.0, 40.0), (40.0, 20.0)]));
+        assert!(g.allows(&[(20.0, 60.0), (60.0, 20.0)]));
     }
 
     #[test]
-    fn all_marks_gives_four_corners() {
-        let r = RegMarks::default();
-        let marks = all_marks(&r, 210.0, 297.0);
-        assert_eq!(marks.len(), 4);
-        for (square, cross) in &marks {
-            assert_eq!(square.len(), 5);
-            assert_eq!(cross.len(), 4, "four inner arms");
+    fn neither_arm_can_be_covered_by_artwork() {
+        let g = enabled().guides((210.0, 297.0)).unwrap();
+        for corner in g.corners() {
+            assert!(!g.allows(&corner[..2]));
+            assert!(!g.allows(&corner[1..]));
+            assert!(!g.allows(&[corner[1]]));
         }
+    }
+
+    #[test]
+    fn imported_pictures_fit_between_the_hatched_corners() {
+        let g = enabled().guides((210.0, 297.0)).unwrap();
+        for size in [(10.0, 100.0), (100.0, 10.0), (100.0, 100.0)] {
+            let ((l, t), (r, b)) = g.placement_area(size);
+            assert!(g.allows(&[(l, t), (r, t), (r, b), (l, b), (l, t)]));
+        }
+    }
+
+    #[test]
+    fn reject_invalid_strokes_and_colliding_arms() {
+        let mut m = enabled();
+        assert!(m.validate(210.0, 297.0).is_ok());
+        assert!(m.validate(70.0, 297.0).is_err());
+        m.length_mm = 3.0;
+        m.thickness_mm = 3.0;
+        assert!(m.validate(210.0, 297.0).is_err());
+        m.thickness_mm = f64::NAN;
+        assert!(m.validate(210.0, 297.0).is_err());
+        assert!(RegMarks::default().guides((210.0, 297.0)).is_none());
     }
 }

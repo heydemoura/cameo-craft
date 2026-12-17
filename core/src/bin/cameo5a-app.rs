@@ -298,6 +298,8 @@ impl App {
                 }
                 Event::Status(s) => self.status = Some(s),
                 Event::Progress(Progress::Batch { done, total }) => self.progress = Some((done, total)),
+                Event::Progress(Progress::ReadingMarks) => self.log("Reading registration marks…"),
+                Event::Progress(Progress::MarksRead) => self.log("Registration marks found"),
                 Event::Progress(Progress::Paused) => {
                     self.paused = true;
                     self.log("Paused on the machine — resume there, or press Stop");

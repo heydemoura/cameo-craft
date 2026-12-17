@@ -12,11 +12,13 @@ mod ops;
 mod picture;
 mod regmarks;
 mod print_sheet;
+mod paper;
+mod printing;
 mod replicate;
 mod text;
 mod trace;
 
-use cameo5a::job::{Mat as JobMat, Settings};
+use cameo5a::job::{Mat as JobMat, Settings, supports_registration};
 use cameo5a::protocol::Status;
 use canvas::{Mat, Tool, View};
 use craft::behavior::IconId;
@@ -28,13 +30,14 @@ use craft::egui::{self, Ui};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::choice::Switch;
+use craft::ui::choice::{Segmented, Switch};
+use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::contract::CommandSet as _;
-use craft::ui::contract::Entry;
-use craft::ui::contract::{Bind, BodyCx, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
+use craft::ui::contract::{Entry, LabelScheme};
+use craft::ui::contract::{Bind, BodyCx, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
 use craft::ui::display::{Progress, Text};
 use craft::ui::docking::{DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, PanelSpec, PanelSpecs};
-use craft::ui::form::{Field, SliderField};
+use craft::ui::form::{Field, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::patterns::dock::DockArea;
@@ -43,13 +46,15 @@ use craft::ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 use craft::ui::runtime::commands::EditCommands;
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
-use craft::ui::sections::Section;
+use craft::ui::sections::{DialogRole, Section};
 use craft::ui::shell::app::{AppSpec, ShellApp};
-use craft::ui::shell::{AppShell, Slot, SlotSize};
+use craft::ui::shell::{AppShell, Slot, SlotSize, WindowDialogs};
 use craft::ui::text::TextField;
+use craft::window::{Prefix, policy};
 use doc::{Doc, Kind, Shape};
 use machine::{Cmd, Event, Link};
 use std::path::PathBuf;
+use trace::TraceMode;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
@@ -59,24 +64,26 @@ enum Panel {
     Objects,
     Design,
     Replicate,
-    Mat,
+    PageSetup,
     Send,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, craft::ui::contract::PlainData)]
 struct Specs {
     row: f32,
+    preview: bool,
 }
 
 impl PanelSpecs<Panel> for Specs {
     fn spec(&self, p: &Panel) -> PanelSpec {
         let (name, glyph) = match p {
             Panel::Tools => ("Tools", "move"),
-            Panel::Canvas => ("Cutting mat", "grid"),
+            Panel::Canvas if self.preview => ("Cutting mat", "grid"),
+            Panel::Canvas => ("Design page", "file"),
             Panel::Objects => ("Objects", "layers"),
-            Panel::Design => ("Design", "settings"),
+            Panel::Design => ("Properties", "settings"),
             Panel::Replicate => ("Replicate", "copy"),
-            Panel::Mat => ("Mat", "ruler"),
+            Panel::PageSetup => ("Page Setup", "ruler"),
             Panel::Send => ("Send", "scissors"),
         };
         let spec = PanelSpec::new(name).icon(icon(glyph).into());
@@ -90,16 +97,24 @@ impl PanelSpecs<Panel> for Specs {
 
     fn permissions(&self, p: &Panel) -> Permissions {
         match p {
-            Panel::Canvas => Permissions::PROTECTED,
+            Panel::Canvas | Panel::Send => Permissions::PROTECTED,
             Panel::Tools => Permissions::ALL.collapses(false).shares_column(false),
             _ => Permissions::ALL,
         }
     }
 }
 
-fn workspace(sizes: &DockSizes) -> Arc<Workspace<Panel>> {
+fn workspace(sizes: &DockSizes, preview: bool) -> Arc<Workspace<Panel>> {
+    if preview {
+        let send = Column::new(vec![Group::new(vec![Panel::Send], 0)]).with_width(sizes.column);
+        let root = Node::split(
+            Axis::X, SplitSize::FixedSecond(sizes.column),
+            Node::tabs(vec![Panel::Canvas], 0), Node::dock(DockEdge::End, vec![send]),
+        );
+        return Arc::new(Workspace::new(Layout::new(Some(root), vec![])));
+    }
     let tools = Column::new(vec![Group::new(vec![Panel::Tools], 0)]).with_steps(2);
-    let side = Column::new(vec![Group::new(vec![Panel::Objects], 0), Group::new(vec![Panel::Design, Panel::Replicate, Panel::Mat, Panel::Send], 0)])
+    let side = Column::new(vec![Group::new(vec![Panel::Objects], 0), Group::new(vec![Panel::PageSetup, Panel::Design, Panel::Replicate], 0)])
         .with_width(sizes.column);
     let centre = Node::split(
         Axis::X,
@@ -159,18 +174,34 @@ enum Conn {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
     OpenSvg,
-    TraceImage,
+    TraceImage(TraceMode),
     PlacePicture,
     SaveSheet,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TraceSource {
+    File,
+    Placed(u64),
 }
 
 struct Studio {
     env: RootEnv,
     dock: Option<Arc<Workspace<Panel>>>,
+    other_dock: Option<Arc<Workspace<Panel>>>,
+    reveal: Option<Panel>,
+    preview: bool,
+    show_artwork: bool,
+    paper: paper::Paper,
+    other_view: View,
+    print_job: Option<std::thread::JoinHandle<Result<String, String>>>,
+    sheet_problem: Option<String>,
     slots: Tracked<Vec<ToolSlot<Tool>>>,
     last_used: Tracked<LastUsed<Tool>>,
     command: String,
     ask: Option<Ask>,
+    trace_request: Option<TraceSource>,
+    padding_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
     doc: Doc,
     view: View,
@@ -193,6 +224,7 @@ struct Studio {
     paused: bool,
     progress: Option<(usize, usize)>,
     confirm: Option<Job>,
+    mark_read: Option<MarkRead>,
     note: String,
     dialogs: Option<Dialogs<Ask>>,
     /// `--connect`: connect to the cutter on the first frame
@@ -218,6 +250,7 @@ struct Studio {
     stipple_spacing: Option<f64>,
     /// Registration marks for print and cut (printed with the sheet).
     marks: regmarks::RegMarks,
+    marks_in_inches: bool,
     /// Print the cut lines on the sheet too (off: artwork and marks only).
     print_cut_lines: bool,
     /// Style page: the colour channel, the hex field's last valid value, and
@@ -228,31 +261,44 @@ struct Studio {
     stipple_radius: Option<f64>,
 }
 
-/// A cut the user is about to confirm.
+/// An operation awaiting confirmation. Reading alone never includes a design.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
     Design,
     Test,
+    ReadMarks,
+}
+
+/// Feedback only. A successful check never bypasses the next job's own scan.
+enum MarkRead {
+    Preparing,
+    Reading,
+    Checked,
+    Failed(String),
 }
 
 impl Studio {
     fn new() -> Studio {
-        let mut doc = Doc::default();
-        // a first design to cut: the verified test square with a circle
-        let a = doc.next_id();
-        doc.shapes.push(Shape::drawn(a, Kind::Rect, 10.0, 10.0, 50.0, 50.0));
-        let b = doc.next_id();
-        doc.shapes.push(Shape::drawn(b, Kind::Ellipse, 25.0, 25.0, 20.0, 20.0));
         let m = MATERIALS[0];
         Studio {
             env: chrome::appearance(craft::theme::Mode::Dark),
             dock: None,
+            other_dock: None,
+            reveal: None,
+            preview: false,
+            show_artwork: true,
+            paper: paper::Paper::default(),
+            other_view: View::for_cutting(),
+            print_job: None,
+            sheet_problem: None,
             slots: Tracked::new(slots()),
             last_used: Tracked::new(LastUsed::default()),
             command: String::new(),
             ask: None,
-            specs: Tracked::new(Specs { row: 0.0 }),
-            doc,
+            trace_request: None,
+            padding_gesture: None,
+            specs: Tracked::new(Specs { row: 0.0, preview: false }),
+            doc: Doc::default(),
             view: View::default(),
             tool: Tool::Select,
             mat: JobMat::M12x12,
@@ -272,7 +318,8 @@ impl Studio {
             paused: false,
             progress: None,
             confirm: None,
-            note: "Not connected".into(),
+            mark_read: None,
+            note: String::new(),
             dialogs: None,
             auto_connect: std::env::args().any(|a| a == "--connect"),
             font_entries: {
@@ -293,6 +340,7 @@ impl Studio {
             stipple_spacing: Some(3.0),
             stipple_radius: Some(0.5),
             marks: regmarks::RegMarks::default(),
+            marks_in_inches: false,
             print_cut_lines: false,
             channel: doc::Channel::Fill,
             hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
@@ -302,6 +350,71 @@ impl Studio {
 
     fn mat_area(&self) -> (f64, f64) {
         self.mat.area_mm()
+    }
+
+    /// Swap workspaces, not documents. Each keeps its own dock, grid and camera.
+    fn set_preview(&mut self, preview: bool) {
+        if preview == self.preview || self.cutting {
+            return;
+        }
+        self.preview = preview;
+        self.confirm = None;
+        self.mark_read = None;
+        self.note.clear();
+        self.reveal = None;
+        self.view.cancel_gesture();
+        self.rep.armed = false;
+        self.rep_key = None;
+        std::mem::swap(&mut self.dock, &mut self.other_dock);
+        std::mem::swap(&mut self.view, &mut self.other_view);
+    }
+
+    fn page_guides(&self) -> Option<regmarks::Guides> {
+        let (w, h) = self.paper.area();
+        self.marks.validate(w, h).ok()?;
+        self.marks.guides((w, h))
+    }
+
+    fn report_sheet_problem(&mut self, message: String) {
+        self.note = message.clone();
+        self.sheet_problem = Some(message);
+    }
+
+    /// Always use page coordinates for both the print dialog and PDF export.
+    fn output_sheet(&mut self, save: bool) {
+        if self.print_job.is_some() {
+            self.note = "Finish the open print or save dialog first.".into();
+            return;
+        }
+        let (w, h) = self.paper.area();
+        if let Err(why) = print_sheet::check_artwork(&self.doc, &self.marks, w, h, self.print_cut_lines) {
+            self.report_sheet_problem(why);
+            return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        if save {
+            self.ask = Some(Ask::SaveSheet);
+            return;
+        }
+        if !save && !self.marks.enabled && !self.doc.shapes.iter().any(|s| {
+            let visible = |((x, y), (r, b)): (doc::Pt, doc::Pt)| x <= w && y <= h && r >= 0. && b >= 0.;
+            (s.has_artwork() && visible(s.world_bounds()))
+                || (self.print_cut_lines && s.is_cut() && s.cut_paths().ok().and_then(|cs| doc::bounds(&cs)).is_some_and(visible))
+        }) {
+            self.report_sheet_problem("Add artwork on the page or choose a fill or line colour before printing.".into());
+            return;
+        }
+        let snapshot = self.doc.scratch();
+        let (marks, cuts) = (self.marks, self.print_cut_lines);
+        self.note = if save { "Preparing PDF…" } else { "Preparing to print…" }.into();
+        self.print_job = Some(std::thread::spawn(move || {
+            let bytes = print_sheet::sheet_pdf(&snapshot, &marks, w, h, cuts);
+            #[cfg(target_os = "macos")]
+            if save {
+                return printing::save_pdf(&bytes);
+            }
+            printing::print_pdf(&bytes, w, h)
+        }));
     }
 
     fn settings(&self) -> Settings {
@@ -320,6 +433,7 @@ impl Studio {
         let once = match job {
             Job::Design => self.doc.cut_contours(),
             Job::Test => test_cut(),
+            Job::ReadMarks => return vec![],
         };
         let n = if job == Job::Test { 1 } else { self.passes.round().max(1.0) as usize };
         (0..n).flat_map(|_| once.clone()).collect()
@@ -327,22 +441,55 @@ impl Studio {
 
     /// Why a cut can't start now, if it can't.
     fn blocked(&self, job: Job) -> Option<String> {
-        let Conn::On { holders, .. } = &self.conn else { return Some("Connect to the machine first.".into()) };
-        if holders.first() != Some(&2) {
-            return Some("Put the AutoBlade in holder 1.".into());
+        self.prepare(job).err()
+    }
+
+    /// Check again at confirmation and send exactly what was checked.
+    fn prepare(&self, job: Job) -> Result<Cmd, String> {
+        if self.cutting {
+            return Err("Wait for the current job to finish.".into());
+        }
+        let Conn::On { model, holders } = &self.conn else { return Err("Connect to the machine first.".into()) };
+        if self.marks.enabled && !supports_registration(model) {
+            return Err("Reading registration marks requires a CAMEO 5 Alpha.".into());
         }
         match self.status {
             Some(Status::Ready) => {}
-            Some(Status::NoMat) => return Some("Load the mat on the machine.".into()),
-            Some(s) => return Some(format!("The machine isn't ready ({s:?}).")),
-            None => return Some("Reading the machine's status…".into()),
+            Some(Status::NoMat) => return Err("Load the mat on the machine.".into()),
+            Some(s) => return Err(format!("The machine isn't ready ({s:?}).")),
+            None => return Err("Reading the machine's status…".into()),
         }
-        if job == Job::Design && self.doc.shapes.iter().any(|x| x.output == doc::Output::Sketch) {
-            return Some("Sketching with a pen isn't supported yet. Set sketch shapes to Cut or Skip.".into());
+        let registration = self.marks.registration(self.paper.area(), self.mat)?;
+        if job == Job::ReadMarks {
+            return registration.map(Cmd::ReadMarks).ok_or_else(|| "Enable registration marks in Page Setup.".into());
         }
-        let cs = self.job_contours(job);
+        if job == Job::Test && registration.is_some() {
+            return Err("Use Read marks to check a printed sheet.".into());
+        }
+        if holders.first() != Some(&2) {
+            return Err("Put the AutoBlade in holder 1.".into());
+        }
+        if job == Job::Design && self.doc.shapes.iter().any(|x| !matches!(x.kind, Kind::Picture(_)) && x.output == doc::Output::Sketch) {
+            return Err("Sketching with a pen isn't supported yet. Set sketch shapes to Cut or Skip.".into());
+        }
+        let contours = self.job_contours(job);
+        if let Some(reason) = self.path_problem(&contours) {
+            return Err(reason);
+        }
+        if let Some(guides) = self.marks.guides(self.paper.area())
+            && contours.iter().any(|path| !guides.allows(path))
+        {
+            return Err("Move cut paths inside the red border and clear of the hatched corners in Design.".into());
+        }
+        Ok(Cmd::Cut { contours, settings: self.settings(), registration })
+    }
+
+    fn path_problem(&self, cs: &[doc::Contour]) -> Option<String> {
         if cs.is_empty() {
-            return Some("Nothing to cut: every shape is set to Skip.".into());
+            if let Err(why) = self.doc.try_cut_contours() {
+                return Some(why);
+            }
+            return Some("No cut paths. Draw a shape or trace an image in Design.".into());
         }
         let (w, h) = self.mat_area();
         let margin = if self.overlap { 1.0 } else { 0.0 };
@@ -351,69 +498,115 @@ impl Studio {
     }
 
     fn start(&mut self, job: Job) {
-        // The Send tab may have been hidden while the mat, design or connection changed.
-        if let Some(reason) = self.blocked(job) {
-            self.note = reason;
-            return;
-        }
+        let command = match self.prepare(job) {
+            Ok(cmd) => cmd,
+            Err(reason) => {
+                self.note = reason;
+                return;
+            }
+        };
         let Some(link) = &self.link else { return };
         self.cutting = true;
         self.paused = false;
         self.progress = None;
-        self.note = if job == Job::Test { "Test cut…".into() } else { "Cutting…".into() };
-        link.send(Cmd::Cut { contours: self.job_contours(job), settings: self.settings() });
+        self.mark_read = self.marks.enabled.then_some(MarkRead::Preparing);
+        self.note = match job {
+            Job::Test => "Test cut…",
+            _ if self.marks.enabled => "Preparing to read registration marks…",
+            _ => "Cutting…",
+        }.into();
+        link.send(command);
     }
 
     fn events(&mut self) {
         let Some(link) = &mut self.link else { return };
         for e in link.drain() {
-            match e {
-                Event::Connecting => {
-                    self.conn = Conn::Connecting;
-                    self.note = "Looking for the CAMEO…".into();
-                }
-                Event::Connected { model, holders, .. } => {
-                    self.note = format!("Connected to {model}");
-                    self.conn = Conn::On { model, holders };
-                }
-                Event::Disconnected(why) => {
-                    self.conn = Conn::Off;
-                    self.confirm = None;
-                    self.status = None;
-                    self.cutting = false;
-                    self.note = why.unwrap_or_else(|| "Disconnected".into());
-                }
-                Event::Status(s) => self.status = Some(s),
-                Event::Progress { done, total } => self.progress = Some((done, total)),
-                Event::Paused(p) => {
-                    self.paused = p;
-                    self.note = if p { "Paused on the machine — resume there, or Stop".into() } else { "Cutting…".into() };
-                }
-                Event::JobDone(r) => {
-                    self.cutting = false;
-                    self.paused = false;
-                    self.note = match r {
-                        Ok(()) => "Cut finished".into(),
-                        Err(e) => e,
-                    };
-                }
-                Event::Note(n) => self.note = n,
-            }
+            self.machine_event(e);
         }
     }
 
-    /// A dropped or named file: SVG opens as cut lines, PDF is placed for
-    /// printing, other pictures are traced.
+    fn machine_event(&mut self, e: Event) {
+        let check_only = matches!(e, Event::ScanDone(_));
+        match e {
+            Event::Connecting => {
+                self.status = None;
+                self.confirm = None;
+                self.mark_read = None;
+                self.conn = Conn::Connecting;
+                self.note = "Looking for the CAMEO…".into();
+            }
+            Event::Connected { model, holders, .. } => {
+                self.note = format!("Connected to {model}");
+                self.conn = Conn::On { model, holders };
+            }
+            Event::Disconnected(why) => {
+                self.conn = Conn::Off;
+                self.confirm = None;
+                self.mark_read = None;
+                self.status = None;
+                self.cutting = false;
+                self.note = why.unwrap_or_else(|| "Disconnected".into());
+            }
+            Event::Status(s) => {
+                if s != Status::Ready && matches!(self.mark_read, Some(MarkRead::Checked)) {
+                    self.mark_read = None;
+                }
+                self.status = Some(s);
+            }
+            Event::Progress { done, total } => self.progress = Some((done, total)),
+            Event::ReadingMarks => {
+                self.mark_read = Some(MarkRead::Reading);
+                self.note = "Reading registration marks…".into();
+            }
+            Event::MarksRead => {
+                self.mark_read = None;
+                self.note = "All four marks read. Cutting…".into();
+            }
+            Event::Paused(p) => {
+                self.paused = p;
+                self.note = if p { "Paused on the machine — resume there, or Stop".into() } else { "Cutting…".into() };
+            }
+            Event::ScanDone(r) | Event::JobDone(r) => {
+                self.cutting = false;
+                self.paused = false;
+                self.progress = None;
+                // The worker requests fresh status immediately after every operation.
+                self.status = None;
+                self.note = match r {
+                    Ok(()) if check_only => {
+                        self.mark_read = Some(MarkRead::Checked);
+                        "All four marks read. No cut made.".into()
+                    }
+                    Err(e) if check_only || self.mark_read.is_some() => {
+                        self.mark_read = Some(MarkRead::Failed(e.clone()));
+                        e
+                    }
+                    Ok(()) => "Cut finished".into(),
+                    Err(e) => e,
+                };
+            }
+            Event::Note(n) => self.note = n,
+        }
+    }
+
+    /// Drop artwork at its print size. Trace stays available as an explicit tool.
     fn open_any(&mut self, p: PathBuf) {
         let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match ext.as_str() {
             "svg" => self.open_svg(p),
-            "pdf" => self.place_picture(p),
-            _ => self.trace_image(p),
+            _ => self.place_picture(p),
         }
     }
 
-    /// Places an image, or each page of a PDF, on the mat for printing.
+    /// Choose a clear strip between the marks for newly placed artwork.
+    fn placement_area(&self, size: doc::Pt) -> (doc::Pt, doc::Pt) {
+        let (lo, hi) = self.page_guides().map_or(((0.0, 0.0), self.paper.area()), |g| g.placement_area(size));
+        let x = ((hi.0 - lo.0 - size.0) / 2.0).clamp(0.0, 10.0);
+        let y = ((hi.1 - lo.1 - size.1) / 2.0).clamp(0.0, 10.0);
+        ((lo.0 + x, lo.1 + y), hi)
+    }
+
+    /// Places an image, or each page of a PDF, on the page for printing.
     fn place_picture(&mut self, path: PathBuf) {
         let is_pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
         let placed = if is_pdf { picture::load_pdf(&path) } else { picture::load_image(&path).map(|p| vec![p]) };
@@ -424,8 +617,6 @@ impl Studio {
                 return;
             }
         };
-        let (w, h) = self.mat_area();
-        let ((x0, y0), (x1, y1)) = if self.marks.enabled { self.marks.cut_area(w, h) } else { ((10.0, 10.0), (w - 10.0, h - 10.0)) };
         self.doc.checkpoint();
         let mut ids = vec![];
         let mut fitted = false;
@@ -434,10 +625,12 @@ impl Studio {
             let id = self.doc.next_id();
             let Some(mut s) = Shape::new(id, Kind::Picture(spec.clone()), spec.outline()) else { continue };
             // its paper size, shrunk to the printable area when larger
+            let ((x0, y0), (x1, y1)) = self.placement_area(p.size_mm);
             let k = ((x1 - x0) / p.size_mm.0).min((y1 - y0) / p.size_mm.1).min(1.0);
             fitted |= k < 1.0;
             (s.w, s.h) = (p.size_mm.0 * k, p.size_mm.1 * k);
-            (s.x, s.y) = (x0 + i as f64 * 5.0, y0 + i as f64 * 5.0);
+            let offset = i as f64 * 5.0;
+            (s.x, s.y) = ((x0 + offset).min(x1 - s.w), (y0 + offset).min(y1 - s.h));
             s.output = doc::Output::Skip;
             ids.push(s.id);
             self.doc.shapes.push(s);
@@ -453,11 +646,11 @@ impl Studio {
     }
 
     fn save_sheet(&mut self, path: PathBuf) {
-        let (w, h) = self.mat_area();
-        self.note = match print_sheet::write_pdf_opts(&self.doc, &self.marks, w, h, &path, self.print_cut_lines) {
-            Ok(()) => format!("Saved the print sheet to {}", path.display()),
-            Err(e) => format!("Couldn't save the print sheet: {e}"),
-        };
+        let (w, h) = self.paper.area();
+        match print_sheet::write_pdf_opts(&self.doc, &self.marks, w, h, &path, self.print_cut_lines) {
+            Ok(()) => self.note = format!("Saved the print sheet to {}", path.display()),
+            Err(e) => self.report_sheet_problem(format!("Couldn't save the print sheet. {e}")),
+        }
     }
 
     fn open_svg(&mut self, path: PathBuf) {
@@ -466,9 +659,8 @@ impl Studio {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let id = self.doc.next_id();
                 if let Some(mut s) = Shape::new(id, Kind::Imported(name.clone()), cs) {
-                    // land it at the top-left of the mat, inside the margin
-                    s.x = 10.0;
-                    s.y = 10.0;
+                    // Place at the top left of the page, inside the margin.
+                    (s.x, s.y) = self.placement_area((s.w, s.h)).0;
                     self.doc.add(s);
                     self.note = format!("Opened {name}");
                 }
@@ -478,18 +670,113 @@ impl Studio {
         }
     }
 
+    fn prompt_pending(&self) -> bool {
+        self.trace_request.is_some() || self.sheet_problem.is_some()
+    }
+
+    /// Keep the trace and print prompts separate even if a background print
+    /// job reports a problem while the user is choosing a trace mode.
+    fn show_prompt(&mut self, ctx: &egui::Context) {
+        if !self.prompt_pending() {
+            return;
+        }
+        let answer = WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
+            if let Some(result) = host.take::<StandardPrompt>() {
+                return Some(result);
+            }
+            if host.is_open::<StandardPrompt>() {
+                return None;
+            }
+            if self.trace_request.is_some() {
+                host.open(
+                    StandardPrompt::custom("What should the trace follow?")
+                        .title("Trace image")
+                        .paragraph("Image lines include interior details. Silhouettes trace only the outside of each separate object.")
+                        .button(PromptChoice::Cancel, "Cancel")
+                        .button(PromptChoice::Alternate, "Silhouettes")
+                        .button(PromptChoice::Proceed, "Image lines")
+                        .alternate_role(DialogRole::Alternative),
+                );
+            } else if let Some(reason) = &self.sheet_problem {
+                host.open(
+                    StandardPrompt::custom(reason.clone())
+                        .title("Check the print sheet")
+                        .button(PromptChoice::Proceed, "OK"),
+                );
+            }
+            None
+        });
+        if let Some(result) = answer {
+            if self.trace_request.is_none() {
+                self.sheet_problem = None;
+                return;
+            }
+            let mode = match result {
+                DialogResult::Ok(answer) => match answer.choice {
+                    PromptChoice::Proceed => Some(TraceMode::Lines),
+                    PromptChoice::Alternate => Some(TraceMode::Silhouettes),
+                    _ => None,
+                },
+                _ => None,
+            };
+            self.finish_trace_request(mode);
+        }
+    }
+
+    fn finish_trace_request(&mut self, mode: Option<TraceMode>) {
+        let (Some(source), Some(mode)) = (self.trace_request.take(), mode) else { return };
+        match source {
+            TraceSource::File => self.ask = Some(Ask::TraceImage(mode)),
+            TraceSource::Placed(id) => {
+                if self.selected_picture().is_some_and(|p| p.id == id) {
+                    self.trace_selected(mode);
+                }
+            }
+        }
+    }
+
+    fn selected_picture(&self) -> Option<&Shape> {
+        let [id] = self.doc.selected.as_slice() else { return None };
+        self.doc.shapes.iter().find(|s| s.id == *id && matches!(s.kind, Kind::Picture(_)))
+    }
+
+    /// Trace the placed art in document coordinates. The new outline is an
+    /// independent cut object with no ink, leaving the print sheet unchanged.
+    fn trace_selected(&mut self, mode: TraceMode) {
+        let Some(mut shape) = self.selected_picture().cloned() else { return };
+        let Kind::Picture(p) = &shape.kind else { return };
+        let spec = trace::TraceSpec::new(p.name.clone(), &p.picture.0, mode);
+        let contours = match trace::outline(&spec) {
+            Ok(cs) => cs,
+            Err(e) => {
+                self.note = format!("Could not trace this picture. {e:#}");
+                return;
+            }
+        };
+        let n = contours.len();
+        shape.retrace(spec, contours);
+        shape.id = self.doc.next_id();
+        shape.output = doc::Output::Cut;
+        shape.line = None;
+        shape.fill = None;
+        self.doc.add(shape);
+        self.reveal = Some(Panel::Design);
+        self.page = inspector::Page::Transform;
+        let paths = if n == 1 { "1 cut path".into() } else { format!("{n} cut paths") };
+        self.note = format!("Added {paths}. Group the trace and picture to move them together.");
+    }
+
     /// Traces a picture into a new shape, 100 mm on its longest side.
-    fn trace_image(&mut self, path: PathBuf) {
+    fn trace_image(&mut self, path: PathBuf, mode: TraceMode) {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let picture = match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| trace::load(&b)) {
+        let spec = match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| trace::TraceSpec::load(name.clone(), &b, mode)) {
             Ok(r) => r,
             Err(e) => {
                 self.note = format!("Couldn't open {name}: {e:#}");
                 return;
             }
         };
-        let (pw, ph) = (picture.width as f64, picture.height as f64);
-        let spec = trace::TraceSpec::new(name.clone(), picture);
+        let (pw, ph) = (spec.picture.0.width as f64, spec.picture.0.height as f64);
         match trace::outline(&spec) {
             Ok(cs) => {
                 let id = self.doc.next_id();
@@ -497,9 +784,11 @@ impl Studio {
                     // pixels → mm: the picture's longest side becomes 100 mm
                     let k = 100.0 / pw.max(ph).max(1.0);
                     (s.w, s.h) = (s.w * k, s.h * k);
-                    (s.x, s.y) = (10.0, 10.0);
+                    (s.x, s.y) = self.placement_area((s.w, s.h)).0;
                     self.doc.add(s);
-                    self.note = format!("Traced {name}. Adjust it in the Design panel.");
+                    self.reveal = Some(Panel::Design);
+                    self.page = inspector::Page::Transform;
+                    self.note = format!("Traced {name}. Adjust it in Properties.");
                 }
             }
             Err(e) => self.note = format!("Couldn't trace {name}: {e:#}"),
@@ -530,7 +819,7 @@ impl DockPanels<Panel> for Bodies<'_> {
             Panel::Objects => inspector::objects_panel(ui, s),
             Panel::Replicate => inspector::replicate_panel(ui, s),
             Panel::Send => send_panel(ui, s),
-            Panel::Mat => mat_panel(ui, s),
+            Panel::PageSetup => page_setup(ui, s),
             Panel::Canvas | Panel::Tools => {}
         });
     }
@@ -564,14 +853,21 @@ impl DockPanels<Panel> for Bodies<'_> {
         }
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
-        let mat = Mat { area: s.mat_area() };
-        s.view.marks = if s.marks.enabled { regmarks::all_marks(&s.marks, mat.area.0, mat.area.1) } else { vec![] };
-        s.view.show(ui, rect, &mut s.doc, &mat, &mut s.tool);
+        let surface = Mat {
+            page: s.paper.area(),
+            cut_area: s.preview.then(|| s.mat_area()),
+            inches: !s.preview && s.paper.inches(),
+            show_artwork: !s.preview || s.show_artwork,
+            guides: s.page_guides(),
+        };
+        s.view.show(ui, rect, &mut s.doc, &surface, &mut s.tool);
         if let Some(e) = s.view.error.take() {
             s.note = e;
         }
         if s.view.new_text.take().is_some() {
-            s.note = "Edit the text in the Design panel.".into();
+            s.reveal = Some(Panel::Design);
+            s.page = inspector::Page::Transform;
+            s.note = "Edit the text in Properties.".into();
         }
         Some(rect.height())
     }
@@ -597,7 +893,7 @@ fn machine_panel(ui: &mut Ui, s: &mut Studio) {
         Conn::On { model, holders } => {
             Text::new(model).show(ui);
             Text::new(format!("Holder 1: {}", machine::holder_name(&holders))).show(ui);
-            let (txt, tone) = status_words(s.status);
+            let (txt, tone) = status_words(s);
             Notice::new(tone, txt).show(ui);
             ui.add_enabled_ui(!s.cutting, |ui| {
                 if Button::new("Disconnect").show(ui).clicked()
@@ -610,8 +906,18 @@ fn machine_panel(ui: &mut Ui, s: &mut Studio) {
     }
 }
 
-fn status_words(st: Option<Status>) -> (String, Tone) {
-    match st {
+fn status_words(s: &Studio) -> (String, Tone) {
+    // The worker suspends idle polls while a job owns the reply stream.
+    // Do not show the previous Ready response as live during a scan.
+    if s.cutting {
+        return match s.mark_read {
+            Some(MarkRead::Preparing) => ("Preparing scan…".into(), Tone::Info),
+            Some(MarkRead::Reading) => ("Reading marks…".into(), Tone::Info),
+            _ if s.paused => ("Paused".into(), Tone::Warn),
+            _ => ("Cutting…".into(), Tone::Info),
+        };
+    }
+    match s.status {
         Some(Status::Ready) => ("Ready".into(), Tone::Good),
         Some(Status::Busy) => ("Busy".into(), Tone::Info),
         Some(Status::NoMat) => ("No mat loaded".into(), Tone::Warn),
@@ -635,22 +941,48 @@ fn num(ui: &mut Ui, label: &str, value: f64) -> Option<f64> {
 /// The settings of a traced picture.
 fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &mut Shape) {
     let mut t = spec.clone();
-    let mut threshold = t.threshold as f64;
-    SliderField::new("Threshold", Bind::bound(&mut threshold), 1.0..=254.0).step(1.0).show(ui);
-    t.threshold = threshold.round() as u8;
+    let modes = [Entry::new(TraceMode::Lines, "Image lines"), Entry::new(TraceMode::Silhouettes, "Silhouettes")];
+    Segmented::new("Trace mode", Bind::bound(&mut t.mode), &modes).show(ui);
+    if edited.is_cut() {
+        inspector::padding_field(ui, s, edited.id, spec.padding.mm);
+    }
+    let (label, target) = match t.mode {
+        TraceMode::Lines => ("Threshold", &mut t.threshold),
+        TraceMode::Silhouettes => ("Minimum contrast", &mut t.min_contrast),
+    };
+    let mut threshold = *target as f64;
     let mut noise = t.noise as f64;
-    SliderField::new("Ignore specks (px)", Bind::bound(&mut noise), 0.0..=500.0).step(5.0).show(ui);
+    FieldGroup::new("Trace settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        for (name, value, range, step) in [
+            (label, &mut threshold, 1.0..=254.0, 1.0),
+            ("Ignore specks (px)", &mut noise, 0.0..=500.0, 5.0),
+            ("Smoothness", &mut t.smooth, 0.0..=100.0, 5.0),
+        ] {
+            Field::new(name).show(ui, |ui, _| {
+                SliderField::new(name, Bind::bound(value), range.clone())
+                    .layout(SliderFieldLayout::Inline)
+                    .field_sizing(Sizing::Content)
+                    .step(step)
+                    .show(ui);
+            });
+        }
+    });
+    *target = threshold.round() as u8;
     t.noise = noise.round() as u32;
-    SliderField::new("Smoothness", Bind::bound(&mut t.smooth), 0.0..=100.0).step(5.0).show(ui);
-    Switch::new(Bind::bound(&mut t.invert)).label("Cut around the light parts").show(ui);
+    if t.mode == TraceMode::Lines {
+        Switch::new(Bind::bound(&mut t.invert)).label("Cut around the light parts").show(ui);
+    }
     if t != *spec {
         match trace::outline(&t) {
             Ok(cs) => {
-                edited.rebase(cs);
+                edited.retrace(t, cs);
+                s.note = match edited.cut_paths() {
+                    Ok(paths) => format!("{} cut {}", paths.len(), if paths.len() == 1 { "path" } else { "paths" }),
+                    Err(why) => why,
+                };
             }
             Err(e) => s.note = format!("{e:#}"),
         }
-        edited.kind = Kind::Trace(t);
     }
 }
 
@@ -695,6 +1027,7 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
+    Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
     Section::fixed("Machine").show(ui, |ui, _| machine_panel(ui, s));
     Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
     Section::fixed("Cut").show(ui, |ui, _| cut_controls(ui, s));
@@ -710,10 +1043,22 @@ fn cut_settings(ui: &mut Ui, s: &mut Studio) {
             (s.depth, s.force, s.speed, s.passes) = (m.depth as f64, m.force as f64, m.speed as f64, m.passes as f64);
         }
         let snapshot = (s.depth, s.force, s.speed, s.passes);
-        SliderField::new("Blade depth", Bind::bound(&mut s.depth), 0.0..=10.0).step(1.0).show(ui);
-        SliderField::new("Force", Bind::bound(&mut s.force), 1.0..=40.0).step(1.0).show(ui);
-        SliderField::new("Speed", Bind::bound(&mut s.speed), 1.0..=30.0).step(1.0).show(ui);
-        SliderField::new("Passes", Bind::bound(&mut s.passes), 1.0..=5.0).step(1.0).show(ui);
+        FieldGroup::new("Cut settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            for (label, value, range) in [
+                ("Blade depth", &mut s.depth, 0.0..=10.0),
+                ("Force", &mut s.force, 1.0..=40.0),
+                ("Speed", &mut s.speed, 1.0..=30.0),
+                ("Passes", &mut s.passes, 1.0..=5.0),
+            ] {
+                Field::new(label).show(ui, |ui, _| {
+                    SliderField::new(label, Bind::bound(value), range.clone())
+                        .layout(SliderFieldLayout::Inline)
+                        .field_sizing(Sizing::Content)
+                        .step(1.0)
+                        .show(ui);
+                });
+            }
+        });
         Section::new("More").initially_open(false).show(ui, |ui, _| {
             SliderField::new("Acceleration", Bind::bound(&mut s.accel), 1.0..=10.0).step(1.0).show(ui);
             Switch::new(Bind::bound(&mut s.overlap)).label("Overlap closed shapes by 1 mm").show(ui);
@@ -726,20 +1071,41 @@ fn cut_settings(ui: &mut Ui, s: &mut Studio) {
 
 fn cut_controls(ui: &mut Ui, s: &mut Studio) {
     if s.cutting {
-        let (done, total) = s.progress.unwrap_or((0, 1));
-        Progress::new(done as f32 / total.max(1) as f32).show(ui);
+        if let Some(MarkRead::Preparing | MarkRead::Reading) = s.mark_read {
+            let message = if matches!(s.mark_read, Some(MarkRead::Preparing)) {
+                "Preparing to read marks…"
+            } else {
+                "Reading the four registration marks…"
+            };
+            Notice::new(Tone::Info, message).announce(Politeness::Polite).show(ui);
+            Progress::indeterminate().label("Registration scan").show(ui);
+        } else {
+            let (done, total) = s.progress.unwrap_or((0, 1));
+            Progress::new(done as f32 / total.max(1) as f32).label("Cut progress").show(ui);
+        }
         if s.paused {
             Notice::new(Tone::Warn, "Paused on the machine. Resume there, or press Stop.").show(ui);
         }
     } else if let Some(job) = s.confirm {
-        let what = if job == Job::Test {
-            "a test cut (10 mm square)".to_string()
-        } else {
-            format!("{} shapes", s.doc.shapes.iter().filter(|x| x.output == doc::Output::Cut).count())
+        let question = match job {
+            Job::ReadMarks => "Read all four marks? The mat will move. Nothing will be cut.".to_owned(),
+            Job::Test => "Cut a 10 mm test square? Check that the mat with your material is loaded.".to_owned(),
+            Job::Design => {
+                let count = s.doc.shapes.iter().filter(|x| x.is_cut()).count();
+                let what = if count == 1 { "1 shape".into() } else { format!("{count} shapes") };
+                if s.marks.enabled {
+                    format!("Read all four marks, then cut {what}? If any mark is unreadable, the job stops before cutting.")
+                } else {
+                    format!("Cut {what}? Check that the mat with your material is loaded.")
+                }
+            }
         };
-        Notice::new(Tone::Info, format!("Cut {what}? Check that the mat with your material is loaded.")).show(ui);
+        let why = s.blocked(job);
+        let enabled = why.is_none();
+        Notice::new(if enabled { Tone::Info } else { Tone::Warn }, why.unwrap_or(question)).announce(Politeness::Polite).show(ui);
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Cut now").variant(Variant::PRIMARY).show(ui).clicked() {
+            let action = if job == Job::ReadMarks { "Read now" } else { "Cut now" };
+            if Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked() {
                 s.confirm = None;
                 s.start(job);
             }
@@ -748,6 +1114,15 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             }
         });
     } else {
+        match &s.mark_read {
+            Some(MarkRead::Checked) => {
+                Notice::new(Tone::Good, "All four marks read. Send will check again before cutting.").announce(Politeness::Polite).show(ui);
+            }
+            Some(MarkRead::Failed(reason)) => {
+                Notice::new(Tone::Bad, reason.clone()).title("No cut made").announce(Politeness::Assertive).show(ui);
+            }
+            _ => {}
+        }
         let why = s.blocked(Job::Design);
         if let Some(w) = &why {
             Text::new(w.clone()).show(ui);
@@ -756,8 +1131,9 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             if Button::new("Send to machine").variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
                 s.confirm = Some(Job::Design);
             }
-            if Button::new("Test cut").enabled(s.blocked(Job::Test).is_none()).show(ui).clicked() {
-                s.confirm = Some(Job::Test);
+            let (check, title) = if s.marks.enabled { (Job::ReadMarks, "Read marks") } else { (Job::Test, "Test cut") };
+            if Button::new(title).enabled(s.blocked(check).is_none()).show(ui).clicked() {
+                s.confirm = Some(check);
             }
         });
     }
@@ -782,17 +1158,79 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     });
     if s.mat != before {
         s.view.refit();
+        s.confirm = None;
+        s.mark_read = None;
     }
     let (w, h) = s.mat_area();
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
-    Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show grid").show(ui);
-    let mut snap = s.view.snap > 0.0;
-    Switch::new(Bind::bound(&mut snap)).label("Snap to 1 mm").show(ui);
-    s.view.snap = if snap { 1.0 } else { 0.0 };
-    let mut sides = s.view.sides as f64;
-    SliderField::new("Polygon and star points", Bind::bound(&mut sides), 3.0..=12.0).step(1.0).show(ui);
-    s.view.sides = sides.round() as u32;
+    // A lone trace is unambiguous even when grouped with its picture.
+    // With several traces, only offer the selected one and name it.
+    let traces: Vec<_> = s.doc.shapes.iter().filter_map(|shape| match &shape.kind {
+        Kind::Trace(t) if shape.is_cut() => Some((shape.id, t.padding.mm, &t.name)),
+        _ => None,
+    }).collect();
+    let mut targets = traces.iter().filter(|(id, _, _)| traces.len() == 1 || s.doc.selected.contains(id));
+    if let (Some(&(id, mm, name)), None) = (targets.next(), targets.next()) {
+        if traces.len() > 1 {
+            Text::new(format!("Trace · {name}")).show(ui);
+        }
+        inspector::padding_field(ui, s, id, mm);
+    }
+    let paths = s.doc.cut_contours();
+    let n = paths.len();
+    Text::new(format!("{n} cut {} in red", if n == 1 { "path" } else { "paths" })).show(ui);
+    Switch::new(Bind::bound(&mut s.show_artwork)).label("Show artwork").show(ui);
+    Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show mat grid").show(ui);
+    if !s.marks.enabled && let Some(reason) = s.path_problem(&paths) {
+        Notice::new(if n == 0 { Tone::Info } else { Tone::Warn }, reason).show(ui);
+    }
+    let (pw, ph) = s.paper.area();
+    if pw > w || ph > h {
+        Text::new("The page extends beyond the cut area. Paths stay at actual size.").show(ui);
+    }
+    if s.marks.enabled {
+        match s.marks.registration((pw, ph), s.mat) {
+            Err(reason) => { Notice::new(Tone::Warn, reason).show(ui); }
+            Ok(_) => { Text::new("Place the printed sheet at the top left of the mat. Send reads all four marks before cutting.").show(ui); }
+        }
+    }
+}
+
+fn page_setup(ui: &mut Ui, s: &mut Studio) {
+    let before = s.paper;
+    Section::fixed("Paper").show(ui, |ui, _| paper::controls(ui, &mut s.paper));
+    if s.paper != before {
+        if s.paper.area() != before.area() {
+            s.view.refit();
+            s.rep_key = None;
+        }
+        s.note.clear();
+    }
     Section::fixed("Registration marks").show(ui, |ui, _| inspector::marks_section(ui, s));
+    Section::fixed("Print").show(ui, |ui, _| {
+        let (w, h) = s.paper.area();
+        if !s.marks.enabled && s.doc.shapes.iter().any(|shape| {
+            let outside = |(x, y): doc::Pt| x < -1e-6 || y < -1e-6 || x > w + 1e-6 || y > h + 1e-6;
+            (shape.has_artwork() && shape.corners().into_iter().any(outside) && shape.world().into_iter().flatten().any(outside))
+                || (s.print_cut_lines && shape.is_cut() && shape.cut_paths().is_ok_and(|cs| cs.into_iter().flatten().any(outside)))
+        }) {
+            Notice::new(Tone::Warn, "Artwork beyond the paper edges will be cropped when printed.").show(ui);
+        }
+        Switch::new(Bind::bound(&mut s.print_cut_lines)).label("Print the cut lines too").show(ui);
+        Row::new().wrap(true).show(ui, |ui, _| {
+            Button::command(chrome::Action::Print).variant(Variant::PRIMARY).enabled(s.print_job.is_none()).show(ui);
+            Button::command(chrome::Action::SaveSheet).enabled(s.print_job.is_none()).show(ui);
+        });
+    });
+    Section::new("Drawing options").initially_open(false).show(ui, |ui, _| {
+        Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show grid").show(ui);
+        let mut snap = s.view.snap > 0.0;
+        Switch::new(Bind::bound(&mut snap)).label("Snap to 1 mm").show(ui);
+        s.view.snap = if snap { 1.0 } else { 0.0 };
+        let mut sides = s.view.sides as f64;
+        SliderField::new("Polygon and star points", Bind::bound(&mut sides), 3.0..=12.0).step(1.0).show(ui);
+        s.view.sides = sides.round() as u32;
+    });
 }
 
 impl ShellApp for Studio {
@@ -803,6 +1241,7 @@ impl ShellApp for Studio {
     /// Dispatch shortcuts, menu items and toolbar commands once, after Craft routes field edits.
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
+            if self.prompt_pending() { break; }
             if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
                 eprintln!("fired {:?}", fired.command);
             }
@@ -810,13 +1249,22 @@ impl ShellApp for Studio {
                 continue;
             }
             if let Some(t) = Tool::from_ref(&fired.command) {
-                self.tool = t;
+                if !self.preview {
+                    self.tool = t;
+                }
             } else if let Some(action) = chrome::Action::from_ref(&fired.command) {
                 self.run(action);
             }
+            if self.preview { continue; }
             match EditCommands::from_ref(&fired.command) {
-                Some(EditCommands::Undo) => self.doc.undo(),
-                Some(EditCommands::Redo) => self.doc.redo(),
+                Some(EditCommands::Undo) => {
+                    self.doc.undo();
+                    self.note.clear();
+                }
+                Some(EditCommands::Redo) => {
+                    self.doc.redo();
+                    self.note.clear();
+                }
                 Some(EditCommands::SelectAll) => self.doc.select_all(),
                 Some(EditCommands::Delete) => self.doc.delete_selected(),
                 Some(c @ (EditCommands::Cut | EditCommands::Copy | EditCommands::Paste)) => self.clip(c),
@@ -827,6 +1275,14 @@ impl ShellApp for Studio {
 
     fn ui(&mut self, ui: &mut Ui) {
         self.events();
+        if self.print_job.as_ref().is_some_and(|job| job.is_finished()) {
+            let job = self.print_job.take().unwrap();
+            match job.join() {
+                Ok(Ok(msg)) => self.note = msg,
+                Ok(Err(msg)) => self.report_sheet_problem(msg),
+                Err(_) => self.report_sheet_problem("The print dialog stopped unexpectedly.".into()),
+            }
+        }
         let ctx = ui.ctx().clone();
         if !self.open_args.is_empty() {
             for p in std::mem::take(&mut self.open_args) {
@@ -853,10 +1309,11 @@ impl ShellApp for Studio {
                 }
             });
         }
+        self.show_prompt(&ctx);
         if let Some(ask) = self.ask.take() {
             let dialog = match ask {
                 Ask::OpenSvg => FileDialog::open().title("Open SVG").filter("SVG", &["svg"]),
-                Ask::TraceImage => FileDialog::open()
+                Ask::TraceImage(_) => FileDialog::open()
                     .title("Trace an image")
                     .filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
                 Ask::PlacePicture => FileDialog::open()
@@ -870,6 +1327,11 @@ impl ShellApp for Studio {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
+            if self.prompt_pending() { break; }
+            if self.preview {
+                self.note = "Switch to Design to place artwork.".into();
+                break;
+            }
             self.open_any(p);
         }
 
@@ -879,15 +1341,20 @@ impl ShellApp for Studio {
             .options_bar(true, |_| None, |ui, _, s| chrome::options_bar(ui, s))
             .status(true, |_| None, |ui, _, s| chrome::status_bar(ui, s))
             .bottom(Slot::new("command").label("Command line").size(SlotSize::OptionsBar), |_| None, |ui, _, s| chrome::command_bar(ui, s))
-            .body_label("Design")
+            .body_label(if self.preview { "Cut Preview" } else { "Design" })
             .body(|ui, _, s| {
                 let sizes = DockSizes::of_scope(ui);
-                if s.specs.row != sizes.strip {
-                    s.specs.row = sizes.strip;
+                if s.specs.row != sizes.strip || s.specs.preview != s.preview {
+                    *s.specs = Specs { row: sizes.strip, preview: s.preview };
                 }
-                let mut dock = s.dock.clone().unwrap_or_else(|| workspace(&sizes));
+                let mut dock = s.dock.clone().unwrap_or_else(|| workspace(&sizes, s.preview));
                 let specs = s.specs.clone();
-                DockArea::new("Dock", Bind::bound(&mut dock), &specs, &mut Bodies(s), DockConfig::default().native_windows(false)).show(ui);
+                if let Some(panel) = s.reveal.take() {
+                    let model = Arc::make_mut(&mut dock);
+                    let _ = model.set_visible(panel, true, Some(Panel::Design), false, |p| specs.permissions(p));
+                    let _ = model.apply(craft::behavior::dock::Action::reveal(panel), false, |p| specs.permissions(p));
+                }
+                DockArea::new(if s.preview { "Preview dock" } else { "Design dock" }, Bind::bound(&mut dock), &specs, &mut Bodies(s), DockConfig::default().native_windows(false)).show(ui);
                 s.dock = Some(dock);
             })
             .show(ui, self);
@@ -907,7 +1374,7 @@ impl ShellApp for Studio {
                         if let Some(p) = paths.into_iter().next() {
                             match ask {
                                 Ask::OpenSvg => self.open_svg(p),
-                                Ask::TraceImage => self.trace_image(p),
+                                Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),
                                 Ask::SaveSheet => self.save_sheet(p),
                             }
@@ -918,15 +1385,21 @@ impl ShellApp for Studio {
                 }
             }
         }
-        if self.cutting || matches!(self.conn, Conn::Connecting) {
+        if self.print_job.is_some() || self.cutting || matches!(self.conn, Conn::Connecting) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
 }
 
-fn main() {
+fn window_spec() -> AppSpec {
     let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]));
-    if let Err(e) = craft::ui::shell::app::run(spec, |_| Studio::new()) {
+    // The native window and AppShell must agree on who draws and handles the title bar.
+    let frame = policy::decide_for(Prefix::new("CAMEO"), spec.shell_info.backend, policy::TitleBarPref::Integrated);
+    spec.frame(frame)
+}
+
+fn main() {
+    if let Err(e) = craft::ui::shell::app::run(window_spec(), |_| Studio::new()) {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -937,8 +1410,263 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_hidden_confirmation_rechecks_the_current_mat_before_sending() {
+    fn window_and_title_bar_share_one_frame() {
+        let spec = window_spec();
+        let decision = spec.frame.as_ref().expect("window needs an explicit frame policy");
+        let viewport = craft::ui::shell::app::native_options(&spec).viewport;
+        if decision.overridden.is_none() && decision.desktop.kind != policy::DesktopKind::Tiling {
+            assert!(!matches!(decision.frame, policy::Frame::Native));
+        }
+        match decision.frame {
+            policy::Frame::Integrated(_) => assert_eq!(viewport.decorations, Some(false)),
+            policy::Frame::Inset(_) => assert_eq!(viewport.fullsize_content_view, Some(true)),
+            policy::Frame::Native => assert_eq!(viewport.decorations, Some(true)),
+        }
+    }
+
+    fn with_rectangle() -> Studio {
         let mut s = Studio::new();
+        let id = s.doc.next_id();
+        s.doc.add(Shape::drawn(id, Kind::Rect, 40.0, 40.0, 20.0, 20.0));
+        s
+    }
+
+    fn ready_sheet() -> Studio {
+        let mut s = with_rectangle();
+        s.conn = Conn::On { model: "CAMEO 5 ALPHA V1.02".into(), holders: vec![2, 0] };
+        s.status = Some(Status::Ready);
+        s.marks.enabled = true;
+        s
+    }
+
+    #[test]
+    fn read_marks_alone_needs_a_ready_alpha_but_no_design_or_blade() {
+        let mut s = ready_sheet();
+        s.doc.shapes.clear();
+        s.conn = Conn::On { model: "CAMEO 5 ALPHA".into(), holders: vec![0, 0] };
+        assert!(matches!(s.prepare(Job::ReadMarks), Ok(Cmd::ReadMarks(_))));
+        assert!(s.prepare(Job::Design).is_err());
+        for status in [None, Some(Status::NoMat), Some(Status::Busy), Some(Status::Paused)] {
+            s.status = status;
+            assert!(s.prepare(Job::ReadMarks).is_err());
+        }
+        s.status = Some(Status::Ready);
+        s.conn = Conn::Off;
+        assert!(s.prepare(Job::ReadMarks).is_err());
+    }
+
+    #[test]
+    fn every_marked_design_job_carries_one_scan_even_after_a_successful_check() {
+        let mut s = ready_sheet();
+        s.passes = 2.;
+        let Cmd::ReadMarks(checked) = s.prepare(Job::ReadMarks).unwrap() else { panic!() };
+        s.machine_event(Event::ScanDone(Ok(())));
+        assert!(matches!(s.mark_read, Some(MarkRead::Checked)));
+        assert!(s.prepare(Job::Design).is_err(), "await fresh machine status");
+        s.machine_event(Event::Status(Status::Ready));
+        let Cmd::Cut { contours, registration, .. } = s.prepare(Job::Design).unwrap() else { panic!() };
+        assert_eq!(registration, Some(checked));
+        let first = s.doc.cut_contours();
+        assert_eq!(contours, [first.clone(), first].concat());
+        assert!(s.prepare(Job::Test).is_err());
+        s.set_preview(true);
+        assert!(s.mark_read.is_none());
+        s.marks.enabled = false;
+        assert!(s.prepare(Job::ReadMarks).is_err());
+        for job in [Job::Test, Job::Design] {
+            assert!(matches!(s.prepare(job), Ok(Cmd::Cut { registration: None, .. })));
+        }
+    }
+
+    #[test]
+    fn a_marked_job_never_falls_back_to_a_plain_cut() {
+        let mut s = ready_sheet();
+        s.marks.thickness_mm = s.marks.length_mm;
+        assert!(s.prepare(Job::ReadMarks).is_err());
+        assert!(s.prepare(Job::Design).is_err());
+        s.marks.thickness_mm = 0.5;
+        s.conn = Conn::On { model: "CAMEO 5".into(), holders: vec![2] };
+        assert!(s.prepare(Job::ReadMarks).is_err());
+        assert!(s.prepare(Job::Design).is_err());
+        s.marks.enabled = false;
+        assert!(s.prepare(Job::Design).is_ok());
+        let mut s = ready_sheet();
+        s.doc.shapes[0].x = 20.;
+        s.doc.shapes[0].y = 20.;
+        assert!(s.blocked(Job::Design).unwrap().contains("corners"));
+        assert!(s.prepare(Job::ReadMarks).is_ok());
+    }
+
+    #[test]
+    fn scan_failure_and_post_registration_cut_failure_are_distinct() {
+        let mut s = ready_sheet();
+        for done in [Event::ScanDone(Err("Unreadable".into())), Event::JobDone(Err("Unreadable".into()))] {
+            s.cutting = true;
+            s.machine_event(Event::ReadingMarks);
+            assert_eq!(status_words(&s).0, "Reading marks…");
+            assert!(s.prepare(Job::Design).is_err());
+            s.machine_event(done);
+            assert!(!s.cutting);
+            assert!(matches!(&s.mark_read, Some(MarkRead::Failed(reason)) if reason == "Unreadable"));
+        }
+        s.machine_event(Event::ReadingMarks);
+        s.machine_event(Event::MarksRead);
+        s.machine_event(Event::JobDone(Err("Stopped".into())));
+        assert!(s.mark_read.is_none());
+        assert_eq!(s.note, "Stopped");
+    }
+
+    #[test]
+    fn design_opens_blank_and_keeps_its_document_and_camera_across_preview() {
+        let mut s = Studio::new();
+        assert!(!s.preview && s.doc.shapes.is_empty() && !s.view.show_grid);
+        assert_eq!(s.paper.area(), (210.0, 297.0));
+        let id = s.doc.next_id();
+        s.doc.add(Shape::drawn(id, Kind::Star(5), 90., 80., 50., 60.));
+        let paths = s.doc.cut_contours();
+        s.view.zoom_by(1.5);
+        let zoom = s.view.zoom();
+        s.set_preview(true);
+        assert!(s.view.show_grid);
+        s.run(chrome::Action::Duplicate);
+        assert_eq!(s.doc.cut_contours(), paths);
+        s.mat = JobMat::M12x24;
+        s.set_preview(false);
+        assert_eq!(s.view.zoom(), zoom);
+        assert_eq!(s.paper.area(), (210.0, 297.0));
+        assert_eq!(s.doc.selected, [id]);
+        s.doc.undo();
+        assert!(s.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn trace_mode_is_requested_each_time_and_cancelling_does_not_edit() {
+        let mut s = with_rectangle();
+        let previous = (s.doc.selected.clone(), s.doc.undo_depth(), s.doc.revision);
+        s.run(chrome::Action::Trace);
+        assert!(s.ask.is_none());
+        assert_eq!(s.trace_request, Some(TraceSource::File));
+        s.finish_trace_request(None);
+        assert!(s.trace_request.is_none() && s.ask.is_none());
+        assert_eq!((s.doc.selected.clone(), s.doc.undo_depth(), s.doc.revision), previous);
+        for mode in [TraceMode::Lines, TraceMode::Silhouettes] {
+            s.run(chrome::Action::Trace);
+            assert_eq!(s.trace_request, Some(TraceSource::File));
+            s.finish_trace_request(Some(mode));
+            assert_eq!(s.ask.take(), Some(Ask::TraceImage(mode)));
+        }
+    }
+
+    #[test]
+    fn padding_is_shared_by_preview_send_and_optional_print_lines_only() {
+        let mut s = with_rectangle();
+        let image = craft::trace::Raster::from_fn(20, 20, |_, _| [0, 0, 0, 255]);
+        let mut spec = trace::TraceSpec::new("sticker".into(), &image, TraceMode::Silhouettes);
+        s.doc.shapes[0].kind = Kind::Trace(spec.clone());
+        let sheet = |s: &Studio, lines| print_sheet::sheet_pdf(&s.doc, &s.marks, 210., 297., lines);
+        let ink = sheet(&s, false);
+        let original = sheet(&s, true);
+        let unpadded = s.doc.cut_contours();
+        s.doc.checkpoint();
+        spec.padding.mm = 2.;
+        s.doc.shapes[0].kind = Kind::Trace(spec);
+        let paths = s.doc.cut_contours();
+        assert_eq!(doc::bounds(&paths), Some(((38., 38.), (62., 62.))));
+        assert_eq!(s.job_contours(Job::Design), paths);
+        assert_eq!(sheet(&s, false), ink);
+        assert_ne!(sheet(&s, true), original);
+        s.doc.shapes[0].output = doc::Output::Skip;
+        assert!(s.job_contours(Job::Design).is_empty());
+        s.doc.undo();
+        assert_eq!(s.doc.cut_contours(), unpadded);
+        s.doc.redo();
+        s.doc.shapes[0].output = doc::Output::Cut;
+        assert_eq!(s.doc.cut_contours(), paths);
+    }
+
+    #[test]
+    fn padding_is_included_in_mat_and_registration_limits() {
+        let mut s = with_rectangle();
+        let image = craft::trace::Raster::from_fn(20, 20, |_, _| [0, 0, 0, 255]);
+        let mut spec = trace::TraceSpec::new("edge".into(), &image, TraceMode::Lines);
+        spec.padding.mm = 2.;
+        s.doc.shapes[0].kind = Kind::Trace(spec);
+        s.doc.shapes[0].x = 1.;
+        assert!(s.path_problem(&s.job_contours(Job::Design)).unwrap().contains("outside"));
+        s.marks.enabled = true;
+        s.doc.shapes[0].x = s.marks.inset_mm + 1.;
+        assert!(print_sheet::check_artwork(&s.doc, &s.marks, 210., 297., false).unwrap_err().contains("edge"));
+        s.doc.shapes[0].x += 2.;
+        assert!(print_sheet::check_artwork(&s.doc, &s.marks, 210., 297., false).is_ok());
+    }
+
+    #[test]
+    fn tracing_placed_art_follows_its_margins_flips_and_rotation_without_adding_ink() {
+        let mut s = Studio::new();
+        let image = craft::trace::Raster::from_fn(100, 100, |x, y| {
+            if (10..40).contains(&x) && (20..60).contains(&y) { [0, 0, 0, 255] } else { [255; 4] }
+        });
+        let p = picture::PictureSpec::new("label".into(), image);
+        let mut art = Shape::new(s.doc.next_id(), Kind::Picture(p.clone()), p.outline()).unwrap();
+        (art.x, art.y, art.w, art.h) = (10., 20., 200., 100.);
+        art.flip_x = true;
+        art.rot = 90.;
+        let expected = art.turn((160., 60.));
+        s.doc.add(art);
+        assert!(s.doc.cut_contours().is_empty());
+        let sheet = |s: &Studio| print_sheet::sheet_pdf(&s.doc, &s.marks, 210., 297., false);
+        let before = sheet(&s);
+        let undo_steps = s.doc.undo_depth();
+        s.run(chrome::Action::TraceSelected);
+        s.finish_trace_request(None);
+        assert_eq!(s.doc.undo_depth(), undo_steps);
+        assert_eq!(s.doc.shapes.len(), 1);
+        s.run(chrome::Action::TraceSelected);
+        assert!(s.doc.cut_contours().is_empty());
+        s.finish_trace_request(Some(TraceMode::Silhouettes));
+        assert_eq!(s.doc.cut_contours().len(), 1);
+        let traced = &s.doc.shapes[1];
+        assert!(!traced.has_artwork());
+        let actual = traced.center();
+        assert!((expected.0 - actual.0).abs() < 2. && (expected.1 - actual.1).abs() < 2., "{actual:?}");
+        assert_eq!(before, sheet(&s));
+        s.doc.undo();
+        assert_eq!(s.doc.shapes.len(), 1);
+    }
+
+    #[test]
+    fn open_lines_with_only_a_fill_do_not_print_blank_pages() {
+        let mut line = Shape::drawn(1, Kind::Line, 0., 0., 50., 50.);
+        line.fill = line.line.take();
+        assert!(!line.has_artwork());
+        let mut s = with_rectangle();
+        s.doc.shapes[0].x = 211.;
+        s.run(chrome::Action::Print);
+        assert!(s.print_job.is_none());
+        assert!(s.note.contains("on the page"));
+        assert_eq!(s.sheet_problem.as_ref(), Some(&s.note));
+    }
+
+    #[test]
+    fn overlapping_artwork_is_reported_before_the_save_dialog() {
+        let mut s = with_rectangle();
+        s.marks.enabled = true;
+        s.doc.shapes[0].x = 0.0;
+        s.run(chrome::Action::SaveSheet);
+        assert!(s.ask.is_none());
+        assert!(s.note.contains(&s.doc.shapes[0].name()));
+        assert_eq!(s.sheet_problem.as_ref(), Some(&s.note));
+        #[cfg(not(target_os = "macos"))]
+        {
+            s.doc.shapes.clear();
+            s.run(chrome::Action::SaveSheet);
+            assert!(matches!(s.ask, Some(Ask::SaveSheet)));
+        }
+    }
+
+    #[test]
+    fn a_hidden_confirmation_rechecks_the_current_mat_before_sending() {
+        let mut s = with_rectangle();
         s.conn = Conn::On { model: String::new(), holders: vec![2] };
         s.status = Some(Status::Ready);
         s.mat = JobMat::M12x24;

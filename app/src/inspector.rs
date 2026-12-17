@@ -15,7 +15,7 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, SelectMode, ShowCollection as _, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Shade, Text};
-use craft::ui::form::{Field, FieldGroup, SliderField};
+use craft::ui::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
 use craft::ui::pickers::Select;
@@ -32,7 +32,7 @@ use craft::behavior::Mixed;
 use craft::theme::{Rgba, Srgba};
 use craft::ui::choice::Swatch;
 use craft::ui::text::HexField;
-use crate::regmarks::RegStyle;
+use crate::regmarks::RegMarks;
 use crate::replicate::Side;
 use crate::ops;
 
@@ -82,6 +82,46 @@ impl Studio {
         f(&mut self.doc);
         if !new_step && depth > 0 {
             self.doc.merge_undo_to(depth);
+        }
+    }
+}
+
+/// The same physical clearance control in Properties and Cut Preview.
+/// Padding is downstream of tracing, so changing it never reprocesses pixels.
+pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
+    let mut value = mm;
+    let mut gesture = None;
+    FieldGroup::new("Trace clearance").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Cut padding").show(ui, |ui, _| {
+            let out = SliderField::new("Cut padding", Bind::bound(&mut value), 0.0..=10.0)
+                .layout(SliderFieldLayout::Inline)
+                .field_sizing(Sizing::Content)
+                .unit("mm")
+                .step(0.1)
+                .typed_decimals(2)
+                .field_decimals(FieldDecimals::AtMost(2))
+                .enabled(!s.cutting)
+                .show(ui);
+            gesture = out.edit.events.iter().find_map(EditEvent::id);
+        });
+    });
+    if value != mm && value.is_finite() {
+        // Begin can precede the first changed value. Only coalesce updates
+        // of the same gesture, never the preceding Trace command.
+        let new_step = gesture.is_none() || gesture != s.padding_gesture;
+        s.padding_gesture = gesture;
+        s.edit_step(new_step, |doc| {
+            doc.checkpoint();
+            if let Some(Shape { kind: Kind::Trace(t), .. }) = doc.shapes.iter_mut().find(|sh| sh.id == id) {
+                t.padding.mm = value;
+            }
+        });
+        s.confirm = None;
+        if let Some(sh) = s.doc.shapes.iter().find(|sh| sh.id == id) {
+            s.note = match sh.cut_paths() {
+                Ok(cs) => format!("{} cut {} · {value} mm padding", cs.len(), if cs.len() == 1 { "path" } else { "paths" }),
+                Err(why) => why,
+            };
         }
     }
 }
@@ -178,7 +218,7 @@ impl ItemSource<u64> for Rows {}
 
 pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     if s.doc.shapes.is_empty() {
-        Text::new("No shapes yet. Draw one with the tools, or open an SVG.").shade(Shade::Muted).show(ui);
+        Text::new("Draw a shape or drop an image, PDF or SVG onto the page.").shade(Shade::Muted).show(ui);
         return;
     }
     let units = units_front_first(s);
@@ -314,6 +354,12 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     };
     Text::new(title).role(TypeRole::Title).elide(Elide::Middle).show(ui);
 
+    // The trace choice should be reachable without scrolling past all transforms.
+    let mut edited = single.clone();
+    if let (Some(Shape { kind: Kind::Trace(spec), .. }), Some(shape)) = (&single, &mut edited) {
+        super::trace_fields(ui, s, spec, shape);
+    }
+
     let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
     FieldGroup::new("Position and size").labels(LabelScheme::Inspector).show(ui, |ui, _| {
         if let Some(e) = number(ui, "X", lo.0, "mm", 0.1, true) {
@@ -367,15 +413,11 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
 
     output_select(ui, s);
 
-    if let Some(sh) = single {
-        let mut edited = sh.clone();
+    if let (Some(sh), Some(mut edited)) = (single, edited) {
         if let Kind::Text(spec) = &sh.kind {
             FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 super::text_fields(ui, s, spec, &mut edited);
             });
-        }
-        if let Kind::Trace(spec) = &sh.kind {
-            super::trace_fields(ui, s, spec, &mut edited);
         }
         if edited != sh {
             s.doc.checkpoint();
@@ -389,7 +431,11 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
 /// What the machine does with the selection; a mixed selection shows "Mixed"
 /// until one is picked.
 fn output_select(ui: &mut Ui, s: &mut Studio) {
-    let outs: Vec<Output> = s.doc.selection().map(|x| x.output).collect();
+    let outs: Vec<Output> = s.doc.selection().filter(|x| !matches!(x.kind, Kind::Picture(_))).map(|x| x.output).collect();
+    if outs.is_empty() {
+        Text::new("Pictures print only. Select one picture and use Trace for cutting.").shade(Shade::Muted).show(ui);
+        return;
+    }
     let first = outs.first().copied();
     let now = if outs.iter().all(|o| Some(*o) == first) { first } else { None };
     let mut pick = now;
@@ -408,7 +454,7 @@ fn output_select(ui: &mut Ui, s: &mut Studio) {
         && pick != now
     {
         s.doc.checkpoint();
-        for x in s.doc.selection_mut() {
+        for x in s.doc.selection_mut().filter(|x| !matches!(x.kind, Kind::Picture(_))) {
             x.output = o;
         }
         s.doc.touched();
@@ -426,7 +472,7 @@ fn align_page(ui: &mut Ui, s: &mut Studio) {
     }
     let refs = [Entry::new(false, "Selection"), Entry::new(true, "Page")];
     Segmented::new("Align to", Bind::bound(&mut s.align_to_page), &refs).show(ui);
-    let (w, h) = s.mat_area();
+    let (w, h) = s.paper.area();
     let page = ((0.0, 0.0), (w, h));
     let to = s.align_to_page.then_some(page);
     let can = to.is_some() || units >= 2;
@@ -544,7 +590,7 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
 
 /// Colours offered before the document has its own.
 const PALETTE: [(Rgb, &str); 8] = [
-    ([0x1F, 0x1F, 0x1F], "Black"),
+    (crate::doc::INK, "Black"),
     ([0xFF, 0xFF, 0xFF], "White"),
     ([0xD9, 0x3B, 0x3B], "Red"),
     ([0xF2, 0x99, 0x2E], "Orange"),
@@ -705,7 +751,7 @@ pub(super) struct Replicate {
     same_gaps: bool,
     fill: bool,
     /// a preview is showing
-    armed: bool,
+    pub(super) armed: bool,
 }
 
 impl Default for Replicate {
@@ -814,7 +860,7 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
             });
         }
         RepMode::Grid => {
-            Switch::new(Bind::bound(&mut r.fill)).label("Fill the mat").show(ui);
+            Switch::new(Bind::bound(&mut r.fill)).label("Fill the page").show(ui);
             FieldGroup::new("Grid").labels(LabelScheme::Inspector).show(ui, |ui, _| {
                 if !r.fill {
                     setting(ui, "Rows", &mut r.rows, "", 1.0..=50.0, 1.0);
@@ -834,7 +880,7 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
     if changed {
         s.rep.armed = true;
     }
-    let (w, h) = s.mat_area();
+    let (w, h) = s.paper.area();
     let page = ((0.0, 0.0), (w, h));
     // the preview: the same operation on a scratch copy (counted always,
     // drawn once a setting is touched)
@@ -873,9 +919,9 @@ pub(super) fn replicate_panel(ui: &mut Ui, s: &mut Studio) {
         }
     });
     if s.rep.armed && n == 0 {
-        Text::new("Nothing fits with these settings.").shade(Shade::Muted).show(ui);
+        Text::new("No copies fit or the grid is too large. Try fewer copies or adjust the spacing.").shade(Shade::Muted).show(ui);
     } else if !s.rep.armed {
-        Text::new("Change a setting to preview the copies on the mat. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
+        Text::new("Change a setting to preview the copies on the page. Nothing is added until you confirm.").shade(Shade::Muted).show(ui);
     }
     s.view.ghosts = if s.rep.armed { s.rep_ghosts.clone() } else { vec![] };
     if changed {
@@ -911,28 +957,59 @@ mod tests {
     }
 }
 
-// ---------------------------------------------------------------- Mat
+// ---------------------------------------------------------------- Page Setup
 
-/// The Mat tab's registration marks: printed with the sheet so the machine
-/// can line the cut up with the print.
+/// Keep the document in mm when switching display units. Reading a rounded
+/// inch value back into the document on every frame would move the marks.
+fn mark_field(ui: &mut Ui, label: &'static str, mm: &mut f64, min: f64, max: f64, step: f64, inches: bool) {
+    let (scale, unit) = if inches { (25.4, "in") } else { (1.0, "mm") };
+    let initial = *mm / scale;
+    let mut shown = initial;
+    Field::new(label).show(ui, |ui, _| {
+        SliderField::new(label, Bind::bound(&mut shown), min / scale..=max / scale)
+            .layout(SliderFieldLayout::Inline)
+            .field_sizing(Sizing::Content)
+            .unit(unit)
+            .step(if inches { 0.001 } else { step })
+            .typed_decimals(3)
+            .field_decimals(if inches { FieldDecimals::Fixed(3) } else { FieldDecimals::AtMost(3) })
+            .show(ui);
+    });
+    if shown.is_finite() && shown != initial {
+        *mm = (shown * scale).clamp(min, max);
+    }
+}
+
 pub(super) fn marks_section(ui: &mut Ui, s: &mut Studio) {
+    let sheet = s.paper.area();
     let m = &mut s.marks;
     Switch::new(Bind::bound(&mut m.enabled)).label("Print registration marks").show(ui);
     if m.enabled {
-        // one style: the square with a cross that cutters read
-        m.style = RegStyle::Type1;
-        let (mut inset, mut length, mut thick) = (Some(m.inset_mm), Some(m.length_mm), Some(m.thickness_mm));
-        FieldGroup::new("Marks").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            setting(ui, "Inset", &mut inset, "mm", 2.0..=40.0, 0.5);
-            setting(ui, "Length", &mut length, "mm", 3.0..=40.0, 0.5);
-            setting(ui, "Thickness", &mut thick, "mm", 0.1..=3.0, 0.1);
+        Row::new().wrap(true).show(ui, |ui, _| {
+            let units = [Entry::new(false, "mm"), Entry::new(true, "in")];
+            Segmented::new("Mark units", Bind::bound(&mut s.marks_in_inches), &units).show(ui);
+            if Button::new("Restore defaults").show(ui).clicked() {
+                *m = RegMarks { enabled: true, ..RegMarks::default() };
+            }
         });
-        (m.inset_mm, m.length_mm, m.thickness_mm) = (inset.unwrap_or(m.inset_mm), length.unwrap_or(m.length_mm), thick.unwrap_or(m.thickness_mm));
-        let (w, h) = s.mat_area();
-        let ((x0, y0), (x1, y1)) = s.marks.cut_area(w, h);
-        Text::new(format!("Keep the design inside {:.0} × {:.0} mm, clear of the marks.", x1 - x0, y1 - y0)).shade(Shade::Muted).show(ui);
-        Text::new("Lining a cut up with printed marks isn't supported yet; this prints the sheet only.").shade(Shade::Muted).show(ui);
+        let inches = s.marks_in_inches;
+        FieldGroup::new("Marks").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            mark_field(ui, "Length", &mut m.length_mm, 3.0, 40.0, 0.5, inches);
+            mark_field(ui, "Thickness", &mut m.thickness_mm, 0.1, 3.0, 0.1, inches);
+            mark_field(ui, "Inset", &mut m.inset_mm, 2.0, 40.0, 0.125, inches);
+        });
+        if let Err(reason) = m.validate(sheet.0, sheet.1) {
+            Text::new(reason).show(ui);
+        } else if let Some(guides) = m.guides(sheet) {
+            let ((x, y), (r, b)) = guides.border();
+            let size = if inches {
+                format!("{:.3} × {:.3} in", (r - x) / 25.4, (b - y) / 25.4)
+            } else {
+                format!("{:.1} × {:.1} mm", r - x, b - y)
+            };
+            Text::new(format!("Inside border  {size}")).show(ui);
+            Text::new("Keep artwork inside the red border and out of the hatched areas.").shade(Shade::Muted).show(ui);
+        }
+        Text::new("Print at actual size. The cutter reads all four marks before cutting.").shade(Shade::Muted).show(ui);
     }
-    Switch::new(Bind::bound(&mut s.print_cut_lines)).label("Print the cut lines too").show(ui);
-    Button::command(Action::SaveSheet).show(ui);
 }

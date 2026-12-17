@@ -149,61 +149,33 @@ mod tests {
     }
 
     #[test]
-    fn print_marks_keep_their_crosshair_and_do_not_erase_artwork() {
-        use crate::doc::Doc;
-        use crate::print_sheet::{SheetImage, sheet_pdf_with};
+    fn printed_marks_are_four_open_elbows_over_the_artwork() {
+        use crate::doc::{Doc, Kind, Shape};
         use crate::regmarks::RegMarks;
-        let marks = RegMarks {
-            enabled: true,
-            ..RegMarks::default()
-        };
-        // Intentionally overlap the first mark, so clipping against white paper can't hide a failure.
-        let red = SheetImage {
-            rgb: vec![255, 0, 0],
-            width: 1,
-            height: 1,
-            tl: (0.0, 0.0),
-            tr: (25.0, 0.0),
-            bl: (0.0, 25.0),
-            has_alpha: false,
-            alpha: vec![],
-        };
+        let marks = RegMarks { enabled: true, inset_mm: 16.0, length_mm: 20.0, thickness_mm: 1.0 };
+        // A picture deliberately under the first mark exposes any white overpainting.
+        let spec = PictureSpec::new("red".into(), Raster::from_fn(1, 1, |_, _| [255, 0, 0, 255]));
+        let outline = spec.outline();
         let mut d = Doc::default();
-        let pic_id = d.next_id();
-        let outline = vec![vec![(0.0, 0.0), (25.0, 0.0), (25.0, 25.0), (0.0, 25.0), (0.0, 0.0)]];
-        let mut sh = crate::doc::Shape::new(pic_id, crate::doc::Kind::Picture(crate::picture::PictureSpec::new("red".into(), craft::trace::Raster::new(1, 1, vec![255, 0, 0, 255]).unwrap())), outline).unwrap();
-        sh.output = crate::doc::Output::Skip;
-        d.shapes.push(sh);
-        let bytes = sheet_pdf_with(&d, &marks, 60.0, 60.0, &[red], false);
-        if std::env::var_os("DUMP_PDF").is_some() {
-            std::fs::write("/tmp/sil-prep/mark-test.pdf", &bytes).unwrap();
-        }
-        let pages = pdf_pages(bytes).unwrap();
+        let mut pic = Shape::new(d.next_id(), Kind::Picture(spec), outline).unwrap();
+        (pic.x, pic.y, pic.w, pic.h) = (0.0, 0.0, 45.0, 45.0);
+        d.shapes.push(pic);
+        let pages = pdf_pages(crate::print_sheet::sheet_pdf(&d, &marks, 100.0, 120.0, false)).unwrap();
         let r = &pages[0].0;
         let px = |mm: f64| (mm * PDF_DPI / MM_PER_INCH) as u32;
         let sample = |x, y| r.pixel(px(x), px(y));
-        for (x, y) in marks.centres(60.0, 60.0) {
-            assert_eq!(sample(x - 2.0, y - 2.0), [0, 0, 0, 255], "black square");
-            assert_eq!(sample(x, y - 2.0), [255; 4], "vertical cross");
-            assert_eq!(sample(x - 2.0, y), [255; 4], "horizontal cross");
-        }
-        for point in [(3.0f64, 10.0), (17.0, 10.0), (10.0, 3.0), (10.0, 17.0)] {
-            let pxv = sample(point.0, point.1);
-            if pxv != [255, 0, 0, 255] {
-                eprintln!("artwork sample at {point:?} = {pxv:?}");
-                for y in [6.0f64, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0] {
-                    let row: Vec<String> = (0..26).step_by(2).map(|x| {
-                        let q = sample(x as f64, y);
-                        if q == [255, 0, 0, 255] { "R".into() }
-                        else if q == [255; 4] { "W".into() }
-                        else if q == [0, 0, 0, 255] { "B".into() }
-                        else { format!("{:02x}", q[0]) }
-                    }).collect();
-                    eprintln!("y={y}: {}", row.join(""));
-                }
+        for (x, dx) in [(16.0, 1.0), (84.0, -1.0)] {
+            for (y, dy) in [(16.0, 1.0), (104.0, -1.0)] {
+                let paper = if dx > 0.0 && dy > 0.0 { [255, 0, 0, 255] } else { [255; 4] };
+                assert_eq!(sample(x + dx * 19.0, y), [0, 0, 0, 255]);
+                assert_eq!(sample(x, y + dy * 19.0), [0, 0, 0, 255]);
+                assert_eq!(sample(x + dx * 3.0, y + dy * 3.0), paper);
+                assert_eq!(sample(x + dx * 22.0, y), paper);
+                assert_eq!(sample(x, y - dy * 2.0), paper);
             }
-            assert_eq!(pxv, [255, 0, 0, 255], "artwork immediately outside square");
         }
+        assert_eq!(sample(50.0, 16.0), [255; 4], "border stays on screen");
+        assert_eq!(sample(50.0, 8.0), [255; 4], "hatching stays on screen");
     }
 
     /// Prints one picture on a 100 mm sheet and draws the sheet back:

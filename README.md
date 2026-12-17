@@ -3,13 +3,78 @@
 A desktop design-and-cut app for the CAMEO 5 Alpha cutter over Bluetooth LE,
 built on the Craft UI kit (craft-libs).
 
-- `app/` — the desktop app: mat canvas, shapes, text (installed fonts),
-  image tracing, weld/subtract/intersect, offsets, and sending cuts.
+- `app/` contains the desktop app for drawing, printing, tracing and cutting.
 - `core/` — the `cameo5a` crate: BLE link, command allowlist, job building
   (overlap, mat bounds) and a CLI (`info`, `status`, `stop`, `cut`).
 
 Every cut goes through one path: `Doc::cut_contours` → `job::build` →
 `protocol::pack` (each command checked against the allowlist).
+
+## Design and print
+
+Design opens on a blank A4 page. In **Page Setup**, choose a paper size,
+orientation and units or enter a custom width and height. Resizing the paper
+preserves the size and position of your artwork. Anything outside the page
+will be cropped at print time.
+
+Draw on the page or drop an image, PDF or SVG onto it. Images and PDF pages
+are placed for printing. SVGs open as paths. Set vector fills and lines in
+**Properties → Style**. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)
+or **Save print sheet as PDF**. On macOS, choose the printer in the system
+print dialog. On other desktops, print from the PDF viewer. Use matching
+paper and actual size to preserve dimensions.
+
+For a full-page sticker sheet, place it first and then enable registration marks.
+White and transparent image margins can extend into the hatched areas. If the
+artwork itself overlaps a reserved area, the app tells you which object to move.
+
+## Check the cut
+
+Select a placed picture and choose **Trace for cutting** to add an aligned
+outline. For a standalone trace, use **File → Trace image**. Both offer two choices.
+
+- **Image lines** includes interior details, such as the centre of a flower.
+- **Silhouettes** follows the outside of each separate object and leaves holes
+  and interior details uncut. Use artwork with a transparent or plain background.
+  Touching objects can share an outline.
+
+To change the mode, select the trace in Objects and open **Properties → Transform**.
+In Silhouettes, lower **Minimum contrast** to include fainter colours or increase it
+to exclude background noise. Group the trace with the picture to move them together.
+
+Use **Cut padding** in either trace mode to leave a margin around the artwork.
+Drag the slider or type a distance from 0 to 10 mm. The red guide follows the
+cut and the printed artwork keeps its size. Set it to 0 for the original outline.
+Nearby outlines in the same trace can join when their margins overlap. In
+**Image lines**, padding also shrinks holes. You can adjust the margin again
+in **Cut Preview**. For multiple traces, select the one you want in Design first.
+
+Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
+**Show artwork** to inspect just the paths. Pictures and objects set to Skip
+stay out of the cut. **Design** returns to your page.
+
+Cut guides are excluded from prints unless you enable **Print the cut lines
+too**.
+
+## Print and cut on a CAMEO 5 Alpha
+
+1. In **Design → Page Setup**, choose the paper size and orientation and
+   enable **Print registration marks**. Keep all four corners clear.
+2. Print at actual size. Put the sheet at the top left of the mat in the
+   orientation shown in Cut Preview. Keep the mark settings and paper size
+   the same as when you printed.
+3. In **Cut Preview**, connect the machine and load the mat. **Read marks**
+   replaces the test square on marked sheets. Confirm **Read now** to check
+   the four corners without cutting. The mat and carriage will move.
+4. **Send to machine → Cut now** reads the marks afresh before cutting.
+   If registration fails, check that all four marks are visible, check
+   the page settings, reload the mat and try **Read marks** again.
+   No cut paths are sent when the scan fails.
+
+The four-point scan uses the printed mark spacing. The machine sets the
+upper-left mark as the origin for all passes. Unmarked jobs still use the
+mat origin. The [open-source driver’s four-point search](https://github.com/fablabnbg/inkscape-silhouette/blob/075ee760b5857189128c1e5ab25670167a6509ed/silhouette/Graphtec.py#L1547-L1591)
+documents the registration sequence.
 
 ## Build
 
@@ -19,5 +84,15 @@ Every cut goes through one path: `Doc::cut_contours` → `job::build` →
 On Linux the Bluetooth layer needs `libdbus-1-dev`. `nas-build.sh` and
 `shot.sh` are dev helpers for building and screenshotting in a container.
 
-Run `cameo-craft --connect [files…]` to connect on start and open SVGs or
-trace images given on the command line.
+Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
+to the cutter on startup.
+
+## Window controls
+
+Cameo Craft shares one title bar with the menus and window controls.
+Drag the space around the title to move the window. Double-click it for
+your desktop’s title-bar action. Drag an edge or corner to resize.
+
+To use the system title bar, launch with `CAMEO_TITLEBAR=system`.
+Tiling window managers use the system frame by default. Set
+`CAMEO_TITLEBAR=app` to request the integrated bar there.

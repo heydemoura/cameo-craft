@@ -104,12 +104,49 @@ fn in_range(v: i64, lo: i64, hi: i64) -> bool {
 
 /// Largest coordinate on either axis (12x24 mat feed length).
 pub const MAX_COORD: i64 = 12162;
+pub(crate) const MAX_CARRIAGE: i64 = 6066;
+
+// Match the limits in Page Setup. The search starts up to 10 mm before
+// the first elbow on each axis, never outside the mat.
+pub(crate) const MARK_INSET_MM: std::ops::RangeInclusive<f64> = 2.0..=40.0;
+pub(crate) const MARK_LENGTH_MM: std::ops::RangeInclusive<f64> = 3.0..=40.0;
+pub(crate) const MARK_THICKNESS_MM: std::ops::RangeInclusive<f64> = 0.1..=3.0;
+pub(crate) const SEARCH_MARGIN_MM: f64 = 10.0;
+
+fn scan_axis(span: i64, start: i64, limit: i64) -> bool {
+    let margin = mm_to_su(SEARCH_MARGIN_MM);
+    let origin = if start == 0 { mm_to_su(*MARK_INSET_MM.start()) } else { start + margin };
+    start <= mm_to_su(*MARK_INSET_MM.end()) - margin
+        && span > 2 * mm_to_su(*MARK_LENGTH_MM.start())
+        && origin + span <= limit
+}
+
+fn registration_command(cmd: &str) -> bool {
+    let Some((op, args)) = cmd.split_once(',') else { return false };
+    // Only canonical unsigned decimal fields. Bound length before parsing
+    // or adding scan dimensions, even on the raw query path.
+    if args.split(',').any(|n| n.is_empty() || n.len() > 5 || (n.len() > 1 && n.starts_with('0'))
+        || !n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    match op {
+        "TB51" => ints(args, 1).is_some_and(|v| MARK_LENGTH_MM.contains(&(v[0] as f64 / SU_PER_MM))),
+        "TB53" => ints(args, 1).is_some_and(|v| MARK_THICKNESS_MM.contains(&(v[0] as f64 / SU_PER_MM))),
+        "TB124" => ints(args, 4).is_some_and(|v| {
+            scan_axis(v[0], v[2], MAX_COORD) && scan_axis(v[1], v[3], MAX_CARRIAGE)
+        }),
+        _ => false,
+    }
+}
 
 /// Allowlist check for one ASCII command (without the trailing ETX).
 /// Everything not matched here is refused — see PROTOCOL.md's NEVER list.
 pub fn check_command(cmd: &str) -> Result<()> {
     let ok = match cmd {
         "FG" | "G" | "U" | "[" | "FN0" | "TB50,0" => true,
+        "TB99" | "TB52,2" | "TB55,1" => true,
+        _ if cmd.starts_with("TB") => registration_command(cmd),
         _ => {
             let (head, rest) = cmd.split_at(cmd.find(|c: char| c.is_ascii_digit()).unwrap_or(cmd.len()));
             match head {
@@ -191,6 +228,26 @@ mod tests {
             "TG3", "!31,1", "FX41,1", "TJ11", "TF11,1", "TF1,2", "M-1,0", "M0,99999", "M1,2,3",
             "M", "", "TB50,1", "FG\x03"] {
             assert!(check_command(bad).is_err(), "{bad:?} should be refused");
+        }
+    }
+
+    #[test]
+    fn only_the_four_corner_scan_and_bounded_setup_are_allowed() {
+        for ok in [
+            "TB99", "TB52,2", "TB51,60", "TB51,800", "TB53,2", "TB53,60", "TB55,1",
+            "TB124,5305,3565,118,118", "TB124,10000,5000,600,0",
+        ] {
+            check_command(ok).unwrap();
+        }
+        for bad in [
+            "TB", "TB99,0", "TB52,0", "TB52,02", "TB55,0", "TB51,59", "TB51,801", "TB51,400,1",
+            "TB53,1", "TB53,61", "TB53,+10", "TB53,010", "TB53, 10", "TB53,10\x03M0,0",
+            "TB23,5305,3565", "TB123,5305,3565,118,118", "TB124,5305,3565,118", "TB124,5305,3565,118,118,0",
+            "TB124,5305,3565,118,-1", "TB124,5305,3565,601,0", "TB124,120,5000,1,1",
+            "TB124,0,5000,1,1", "TB124,12000,5000,200,200", "TB124,5000,6000,0,10",
+            "TB124,9999999999999999999,5000,0,0", "TB124,5305,3565,,118", "TB124,5305,3565,0,0\x03",
+        ] {
+            assert!(check_command(bad).is_err(), "unexpectedly allowed {bad:?}");
         }
     }
 
