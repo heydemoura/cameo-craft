@@ -515,6 +515,26 @@ fn align_page(ui: &mut Ui, s: &mut Studio) {
     if Button::new("Centre on page").show(ui).clicked() {
         s.doc.center_in(page);
     }
+    Section::fixed("Nesting").show(ui, |ui, _| {
+        FieldGroup::new("Clearance").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            setting(ui, "Gap", &mut s.nesting.gap, "mm", 0.1..=100., 0.5);
+            setting(ui, "Margin", &mut s.nesting.margin, "mm", 1.0..=100., 0.5);
+        });
+        Switch::new(Bind::bound(&mut s.nesting.turn)).label("Allow 90° turns").show(ui);
+        let hint = if units < 2 {
+            "Select at least two objects to nest."
+        } else {
+            "Groups move together. Other objects stay in place."
+        };
+        Text::new(hint).shade(Shade::Muted).show(ui);
+        if Button::new("Nest on page").variant(Variant::PRIMARY).enabled(units >= 2).show(ui).clicked() {
+            s.note = match s.doc.nest((w, h), s.mat_area(), s.marks, s.nesting) {
+                Ok(0) => "Selection already nested".into(),
+                Ok(n) => format!("Nested {n} objects on the page"),
+                Err(reason) => reason,
+            };
+        }
+    });
 }
 
 fn modify_page(ui: &mut Ui, s: &mut Studio) {

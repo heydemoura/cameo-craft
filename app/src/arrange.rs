@@ -8,6 +8,8 @@
 
 use crate::doc::{Doc, Pt, rotate};
 
+pub mod nesting;
+
 /// Where `Doc::align` lines the units up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
