@@ -610,6 +610,29 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
             run(s, "Stipple", r);
         }
     });
+    Section::fixed("Rhinestones").show(ui, |ui, _| {
+        FieldGroup::new("Holes").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            setting(ui, "Diameter", &mut s.stone_diameter, "mm", crate::rhinestones::DIAMETER, 0.1);
+            setting(ui, "Gap", &mut s.stone_gap, "mm", crate::rhinestones::GAP, 0.1);
+        });
+        let one_shape = shapes.len() == 1 && !matches!(shapes[0].kind, Kind::Picture(_));
+        let hint = if one_shape {
+            "Cut holes along the outline. The original stays on the page, set to Skip."
+        } else {
+            "Select one shape or trace a picture first."
+        };
+        Text::new(hint).shade(Shade::Muted).show(ui);
+        if Button::new("Create template")
+            .enabled(one_shape && !s.cutting)
+            .tooltip("Space up to 2,000 holes along the edges. Gap is the minimum space between holes.")
+            .show(ui).clicked()
+        {
+            s.note = match s.add_rhinestones() {
+                Ok(n) => format!("Created {n} rhinestone holes · Original set to Skip"),
+                Err(reason) => reason,
+            };
+        }
+    });
     Section::fixed("Offset").show(ui, |ui, _| {
         SliderField::new("Distance (mm)", Bind::bound(&mut s.offset_mm), -10.0..=10.0).step(0.5).show(ui);
         Switch::new(Bind::bound(&mut s.offset_round)).label("Round corners").show(ui);

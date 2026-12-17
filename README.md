@@ -127,6 +127,21 @@ upper-left mark as the origin for all passes. Unmarked jobs still use the
 mat origin. The [open-source driver’s four-point search](https://github.com/fablabnbg/inkscape-silhouette/blob/075ee760b5857189128c1e5ab25670167a6509ed/silhouette/Graphtec.py#L1547-L1591)
 documents the registration sequence.
 
+## Make a rhinestone template
+
+Select one shape, text object or trace. In **Properties → Modify →
+Rhinestones**, set the hole **Diameter** and minimum edge-to-edge **Gap**
+in millimetres. **Create template** spaces circles along the visible
+outlines, including interior paths. It skips positions that would crowd
+corners or nearby holes. Allow room for at least two holes and up to
+2,000 positions per template.
+
+The original stays on the page with its output set to **Skip**. The new
+object shows the hole count in **Objects**. The holes cut without adding
+ink to your print. Check them in **Cut Preview** with **Show artwork**
+off. To try another size or spacing, **Undo** once and create the template
+again. Resizing the finished template also scales its holes.
+
 ## Nest designs on the page
 
 Select at least two objects and go to **Properties → Align → Nesting**.

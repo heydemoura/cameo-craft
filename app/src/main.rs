@@ -20,6 +20,7 @@ mod paper;
 mod printing;
 mod project;
 mod replicate;
+mod rhinestones;
 mod text;
 mod trace;
 mod weed;
@@ -282,6 +283,8 @@ struct Studio {
     color_open: bool,
     custom_colors: Vec<doc::Rgb>,
     stipple_radius: Option<f64>,
+    stone_diameter: Option<f64>,
+    stone_gap: Option<f64>,
 }
 
 /// An operation awaiting confirmation. Reading alone never includes a design.
@@ -371,6 +374,8 @@ impl Studio {
             rep_seen: false,
             stipple_spacing: Some(3.0),
             stipple_radius: Some(0.5),
+            stone_diameter: Some(3.2),
+            stone_gap: Some(0.8),
             marks: regmarks::RegMarks::default(),
             marks_in_inches: false,
             print_cut_lines: false,
