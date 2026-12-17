@@ -33,7 +33,9 @@ swatch. Shift-click another swatch to add matching objects.
 
 Draw on the page or drop an image, PDF or SVG onto it. Images and PDF pages
 are placed for printing. SVGs open as paths. Set vector fills and lines in
-**Properties → Style**. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)
+**Properties → Style**: click the colour well to open the colour picker
+(drag in the colour area or hue strip, set H S B, or type a hex code), or
+click a swatch. Colours you make join the swatches. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)
 or **Save print sheet as PDF**. On macOS, choose the printer in the system
 print dialog. On other desktops, print from the PDF viewer. Use matching
 paper and actual size to preserve dimensions.
@@ -97,6 +99,10 @@ documents the registration sequence.
 
 On Linux the Bluetooth layer needs `libdbus-1-dev`. `nas-build.sh` and
 `shot.sh` are dev helpers for building and screenshotting in a container.
+
+Every colour choice uses the one picker in `app/src/color.rs`
+(`color::color_well`, Craft's colour picker in a popover). New colour
+settings must use it too, so they all look and behave the same.
 
 Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
 to the cutter on startup.

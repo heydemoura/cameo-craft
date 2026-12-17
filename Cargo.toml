@@ -12,7 +12,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 cameo5a = { path = "core" }
-craft = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02", features = ["ui-app", "window", "theme-store", "dialogs", "geom", "pathops", "keymap", "font-catalog", "trace", "pdf-read", "pdf-raster"] }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "ebd422a5ca400e8dfd6d778df1043a4049f64e02", features = ["ui-app", "window", "theme-store", "dialogs", "geom", "pathops", "keymap", "font-catalog", "trace", "pdf-read", "pdf-raster", "color-ui"] }
 egui = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f" }
 eframe = { git = "https://github.com/storytold/egui.git", rev = "2bb73d8a200c75634e547460124e6ed1b280547f", default-features = false, features = ["accesskit"] }
 winit = { git = "https://github.com/storytold/winit.git", rev = "60d49bec0ab21a0f085dd0f89587771d42fdeda4" }

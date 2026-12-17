@@ -4,6 +4,7 @@
 mod canvas;
 mod chrome;
 mod clipboard;
+mod color;
 mod doc;
 mod files;
 mod inspector;
@@ -263,6 +264,8 @@ struct Studio {
     /// colours typed this session (offered to the next selection)
     channel: doc::Channel,
     hex_last: craft::theme::Rgba,
+    /// The Style colour picker was open last pass.
+    color_open: bool,
     custom_colors: Vec<doc::Rgb>,
     stipple_radius: Option<f64>,
 }
@@ -352,6 +355,7 @@ impl Studio {
             print_cut_lines: false,
             channel: doc::Channel::Fill,
             hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
+            color_open: false,
             custom_colors: vec![],
         }
     }

@@ -31,7 +31,7 @@ use crate::doc::{Channel, Doc, Kind, Output, Pt, Rgb, Shape};
 use craft::behavior::Mixed;
 use craft::theme::{Rgba, Srgba};
 use craft::ui::choice::Swatch;
-use craft::ui::text::HexField;
+use crate::color;
 use crate::regmarks::RegMarks;
 use crate::replicate::Side;
 use crate::ops;
@@ -601,7 +601,7 @@ const PALETTE: [(Rgb, &str); 8] = [
 ];
 
 fn srgba(c: Rgb) -> Srgba {
-    Rgba([c[0], c[1], c[2], 255]).into()
+    color::to_srgba(c)
 }
 
 fn hex(c: Rgb) -> String {
@@ -657,31 +657,26 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
             Mixed::Same(None) => "None".into(),
             Mixed::Mixed => "Mixed".into(),
         };
-        Row::new().show(ui, |ui, _| {
-            let shown: Mixed<Option<Srgba>> = match now {
-                Mixed::Same(v) => Mixed::Same(v.map(srgba)),
-                Mixed::Mixed => Mixed::Mixed,
-            };
-            Swatch::optional(if ch == Channel::Fill { "Fill colour" } else { "Line colour" }, shown).show(ui);
+        let label = if ch == Channel::Fill { "Fill colour" } else { "Line colour" };
+        let well = Row::new().show(ui, |ui, _| {
+            let well = color::color_well(ui, label, now, [s.hex_last.0[0], s.hex_last.0[1], s.hex_last.0[2]], true);
             Text::new(what.clone()).role(TypeRole::Mono).show(ui);
+            well
         });
-        // the hex field keeps the last valid value; a bad draft never applies
-        let mut v = match now {
-            Mixed::Same(Some(c)) => Rgba([c[0], c[1], c[2], 255]),
-            _ => s.hex_last,
-        };
-        let before = v;
-        Field::new("Hex").show(ui, |ui, _| {
-            HexField::hex("Hex", Bind::bound(&mut v)).show(ui);
-        });
-        if v != before {
-            let c = [v.0[0], v.0[1], v.0[2]];
-            s.hex_last = v;
-            s.doc.set_selection_color(ch, Some(c));
+        let well = well.inner.unwrap_or_default();
+        if let Some(edit) = well.edit {
+            let c = edit.color;
+            s.hex_last = Rgba([c[0], c[1], c[2], 255]);
+            s.edit_step(edit.new_step, |d| d.set_selection_color(ch, Some(c)));
+        }
+        // a colour made in the picker joins the custom swatches once the picker closes
+        if s.color_open && !well.open {
+            let c = [s.hex_last.0[0], s.hex_last.0[1], s.hex_last.0[2]];
             if !s.custom_colors.contains(&c) && !PALETTE.iter().any(|p| p.0 == c) {
                 s.custom_colors.push(c);
             }
         }
+        s.color_open = well.open;
     } else {
         Text::new("Select shapes to colour them. Colour only changes how a shape looks, never what the machine does.")
             .shade(Shade::Muted)
