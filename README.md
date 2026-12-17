@@ -211,6 +211,35 @@ settings must use it too, so they all look and behave the same.
 Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
 to the cutter on startup.
 
+## Desktop releases
+
+Set the app version in `app/Cargo.toml` and update the matching package in
+`Cargo.lock` before tagging. In GitHub, publish a release or prerelease
+for that commit. The [Desktop releases](.github/workflows/release.yml)
+workflow builds the tagged source. Drafts and tag pushes alone do not
+start builds.
+
+Once all four packages pass their startup checks, the workflow attaches
+the following files and `SHA256SUMS.txt` to that release.
+
+| Download | Contents |
+| --- | --- |
+| `Cameo-Craft-linux-x86_64.tar.gz` | Linux x64 executable built on Ubuntu 24.04 |
+| `Cameo-Craft-windows-x86_64.zip` | Windows x64 executable |
+| `Cameo-Craft-macos-arm64.zip` | macOS app for Apple Silicon |
+| `Cameo-Craft-macos-x86_64.zip` | macOS app for Intel |
+
+Each archive includes the licences and this README. The macOS bundles
+use ad-hoc signing without notarization. The Windows executable is
+unsigned. The desktop packages omit the separate `core` CLI.
+
+To test a commit, choose **Actions → Desktop releases → Run workflow**
+and select its branch or tag. Download the packages from that run for
+seven days. A manual run never changes a release. To retry publication,
+rerun the original release workflow. It replaces only the five named
+assets. Keep release assets mutable so GitHub can attach them after
+publication.
+
 ## Window controls
 
 On macOS, use the menu bar at the top of the screen. **About Cameo Craft**
