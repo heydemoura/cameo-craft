@@ -3,6 +3,7 @@
 //! Each shared raster is stored once. The gzip trailer checks both sections.
 //! The v1 records are positional, so changes to their fields or enum order
 //! require a version bump and a reader for the previous layout.
+//! v2 appends CurvedText to Source. Other projects still use v1.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -24,7 +25,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -70,6 +71,7 @@ enum Source {
         name: String, image: usize, mode: TraceMode, padding_mm: f64, min_contrast: u8,
         threshold: u8, noise: u32, smooth: f64, invert: bool,
     },
+    CurvedText { spec: TextSpec, curve: f64 },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +105,7 @@ impl Object {
             Kind::Star(n) => Source::Star(*n),
             Kind::Imported(name) => Source::Imported(name.clone()),
             Kind::Path(name) => Source::Path(name.clone()),
+            Kind::Text(t) if t.curve != 0.0 => Source::CurvedText { spec: t.clone(), curve: t.curve },
             Kind::Text(t) => Source::Text(t.clone()),
             Kind::Picture(p) => Source::Picture { name: p.name.clone(), image: index(&p.picture, None) },
             Kind::Trace(t) => Source::Trace {
@@ -127,6 +130,7 @@ impl Object {
             Source::Imported(name) => Kind::Imported(name),
             Source::Path(name) => Kind::Path(name),
             Source::Text(t) => Kind::Text(t),
+            Source::CurvedText { spec, curve } => Kind::Text(TextSpec { curve, ..spec }),
             Source::Picture { name, image } => {
                 let p = images.get(image).context("Missing picture")?;
                 Kind::Picture(PictureSpec { name, picture: p.picture.clone() })
@@ -158,6 +162,10 @@ impl Object {
 }
 
 impl Project {
+    fn version(&self) -> u8 {
+        if self.shapes.iter().any(|s| matches!(s.kind, Source::CurvedText { .. })) { 2 } else { 1 }
+    }
+
     // Check before allocating pixel buffers and before replacing a previous
     // save. An unfinished print layout may be saved even if marks don't fit.
     fn validate(&self) -> Result<Paper> {
@@ -186,7 +194,12 @@ impl Project {
             ensure!(!s.base.is_empty() && s.base.iter().all(|c| c.len() >= 2 && c.iter().all(point_ok)), "Invalid object outline");
             match &s.kind {
                 Source::Star(n) | Source::Polygon(n) => ensure!((3..=10000).contains(n), "Invalid shape"),
-                Source::Text(t) => ensure!(t.size_mm > 0. && t.size_mm.is_finite() && t.line.is_finite() && t.spacing_mm.is_finite(), "Invalid text settings"),
+                Source::Text(t) | Source::CurvedText { spec: t, .. } => {
+                    ensure!(t.size_mm > 0. && t.size_mm.is_finite() && t.line.is_finite() && t.spacing_mm.is_finite(), "Invalid text settings");
+                    if let Source::CurvedText { curve, .. } = &s.kind {
+                        ensure!(curve.abs() <= 360. && !t.text.contains(['\n', '\r']), "Invalid text curve");
+                    }
+                }
                 Source::Trace { image, padding_mm, smooth, .. } => {
                     ensure!(self.images.get(*image).is_some_and(|i| i.has_contrast), "Invalid trace source");
                     ensure!((0.0..=10.0).contains(padding_mm) && (0.0..=100.0).contains(smooth), "Invalid trace settings");
@@ -218,7 +231,7 @@ pub fn write(path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_li
     }
     craft::atomic::atomic_write_with(path, |file| {
         file.write_all(MAGIC)?;
-        file.write_all(&[VERSION])?;
+        file.write_all(&[project.version()])?;
         let mut stream = GzEncoder::new(file, Compression::fast());
         stream.write_all(&(manifest.len() as u32).to_le_bytes())?;
         stream.write_all(&manifest)?;
@@ -244,7 +257,7 @@ fn decode(input: impl Read) -> Result<(Doc, Paper, RegMarks, bool)> {
     ensure!(&magic == MAGIC, "This is not a Cameo Craft project.");
     let mut version = [0];
     file.read_exact(&mut version)?;
-    ensure!(version[0] == VERSION, "Unsupported Cameo Craft project version {}", version[0]);
+    ensure!((1..=VERSION).contains(&version[0]), "Unsupported Cameo Craft project version {}", version[0]);
 
     let mut stream = GzDecoder::new(file);
     let mut len = [0; 4];
@@ -255,6 +268,7 @@ fn decode(input: impl Read) -> Result<(Doc, Paper, RegMarks, bool)> {
     stream.read_exact(&mut manifest)?;
     let (project, rest) = postcard::take_from_bytes::<Project>(&manifest).map_err(|_| anyhow::anyhow!("Invalid project manifest"))?;
     ensure!(rest.is_empty(), "Unexpected data in project manifest");
+    ensure!(version[0] >= project.version(), "Unsupported content in a v1 project");
     let paper = project.validate()?;
     let mut images = vec![];
     for image in project.images {
@@ -296,7 +310,7 @@ mod tests {
         d.add(star);
         let spec = TextSpec {
             text: "Málaga".into(), family: "Missing font".into(), style: "Italic".into(),
-            size_mm: 16., spacing_mm: 0.8, line: 1.2,
+            size_mm: 16., spacing_mm: 0.8, line: 1.2, curve: 0.,
         };
         let text = Shape::new(d.next_id(), Kind::Text(spec), Kind::Ellipse.outline()).unwrap();
         d.add(text);
@@ -305,6 +319,7 @@ mod tests {
         let paper = Paper::restore("US Letter", (279.4, 215.9), true).unwrap();
         let marks = RegMarks { enabled: true, length_mm: 13.5, ..Default::default() };
         write(&file, &d, paper, marks, true).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap()[MAGIC.len()], 1);
         let (mut loaded, sheet, corners, lines) = read(&file).unwrap();
         assert_eq!((sheet, corners, lines), (paper, marks, true));
         assert_eq!(loaded.shapes, d.shapes);
@@ -313,6 +328,29 @@ mod tests {
         assert_eq!(loaded.next_id(), 4, "the group used ID 3");
         loaded.select_unit(1, false);
         assert_eq!(loaded.selected, [1, 2]);
+    }
+
+    #[test]
+    fn curved_text_round_trips_in_v2_without_reshaping_or_losing_its_angle() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Curve.cameo");
+        let spec = TextSpec {
+            text: "Half moon".into(), family: "Missing".into(), style: "Book".into(),
+            size_mm: 14., spacing_mm: 0.5, line: 1.2, curve: -135.,
+        };
+        let shape = Shape::new(1, Kind::Text(spec), Kind::Star(5).outline()).unwrap();
+        let mut doc = Doc::from_shapes(vec![shape]);
+        write(&file, &doc, Paper::default(), RegMarks::default(), false).unwrap();
+        let mut bytes = std::fs::read(&file).unwrap();
+        assert_eq!(bytes[MAGIC.len()], 2);
+        let loaded = read(&file).unwrap().0;
+        assert_eq!(loaded.shapes, doc.shapes);
+        assert_eq!(loaded.cut_contours(), doc.shapes[0].world());
+        bytes[MAGIC.len()] = 1;
+        assert!(decode(&bytes[..]).is_err());
+        let Kind::Text(t) = &mut doc.shapes[0].kind else { panic!() };
+        t.curve = f64::NAN;
+        assert!(write(&file, &doc, Paper::default(), RegMarks::default(), false).is_err());
     }
 
     #[test]
@@ -367,7 +405,7 @@ mod tests {
         let crc = bytes.len() - 8;
         bytes[crc] ^= 1;
         assert!(decode(&bytes[..]).is_err());
-        bytes[MAGIC.len()] += 1;
+        bytes[MAGIC.len()] = VERSION + 1;
         assert!(decode(&bytes[..]).is_err());
         assert!(decode(&b"not a design"[..]).is_err());
     }

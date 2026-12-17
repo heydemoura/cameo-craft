@@ -46,6 +46,18 @@ For a full-page sticker sheet, place it first and then enable registration marks
 White and transparent image margins can extend into the hatched areas. If the
 artwork itself overlaps a reserved area, the app tells you which object to move.
 
+## Curve text
+
+Select a single line of text. Under **Properties → Transform**, scroll to
+**Curve** below letter spacing. Use **Curve up** or **Curve down** for a
+120° arc, drag the slider or type an angle from −360° to 360°. **Straight**
+resets the curve. Increase letter spacing if characters touch.
+
+Curves keep the text, font and spacing editable. Printing and cutting use
+the same outlines. Projects with curved text use the new v2 format and
+need a version of Cameo Craft with this feature. Existing v1 files open
+as before, and designs without curves still save as v1.
+
 ## Check the cut
 
 Select a placed picture and choose **Trace for cutting** to add an aligned

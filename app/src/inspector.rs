@@ -414,13 +414,18 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     output_select(ui, s);
 
     if let (Some(sh), Some(mut edited)) = (single, edited) {
+        let mut new_step = true;
         if let Kind::Text(spec) = &sh.kind {
             FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                super::text_fields(ui, s, spec, &mut edited);
+                new_step = super::text_fields(ui, s, spec, &mut edited);
             });
         }
         if edited != sh {
-            s.doc.checkpoint();
+            if new_step {
+                s.doc.checkpoint();
+            } else {
+                s.doc.touched();
+            }
             if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
                 *t = edited;
             }

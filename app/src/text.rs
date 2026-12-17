@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use cameo5a::job::Contour;
 use craft::font_catalog::{Catalog, FontOutline, Generic};
 use craft::geom::{flatten, Affine, PathEl};
@@ -24,6 +24,10 @@ pub struct TextSpec {
     pub spacing_mm: f64,
     /// Line distance as a multiple of the size.
     pub line: f64,
+    /// Signed arc sweep in degrees. Stored separately in Source::CurvedText
+    /// to preserve the positional layout of straight text in v1 projects.
+    #[serde(skip)]
+    pub curve: f64,
 }
 
 impl TextSpec {
@@ -37,6 +41,7 @@ impl TextSpec {
             size_mm: 20.0,
             spacing_mm: 0.0,
             line: 1.2,
+            curve: 0.0,
         }
     }
 }
@@ -77,8 +82,26 @@ pub fn default_family() -> String {
         .unwrap_or_else(|| "Sans".into())
 }
 
+/// Rotate a shaped cluster rigidly, positioning its midpoint on the arc.
+/// The inner edge runs along the baseline for an arch, or along the
+/// ascender line for a bowl. This leaves room for upright letterforms.
+fn on_arc(width: f64, midpoint: f64, baseline: f64, sweep: f64) -> Affine {
+    if sweep.abs() < 1e-12 {
+        return Affine::IDENTITY;
+    }
+    let radius = width / sweep;
+    let angle = (midpoint - width / 2.0) / radius;
+    let anchor = if sweep > 0.0 { baseline } else { 0.0 };
+    let x = width / 2.0 + radius * angle.sin();
+    let y = anchor + radius * (1.0 - angle.cos());
+    Affine::translate((x, y)) * Affine::rotate(angle) * Affine::translate((-midpoint, -anchor))
+}
+
 /// The outline of `spec` in mm, y down, the first baseline at the font's ascent.
 pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
+    ensure!(spec.curve.abs() <= 360., "Curve must be between −360° and 360°.");
+    let sweep = spec.curve.to_radians();
+    ensure!(sweep == 0.0 || !spec.text.contains(['\n', '\r']), "Curve needs a single line of text.");
     let c = catalog();
     let (face, _) = c
         .resolve(&spec.family, &spec.style)
@@ -99,16 +122,44 @@ pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
         buf.push_str(line);
         buf.guess_segment_properties();
         let shaped = shaper.shape(buf, ShapeOptions::new());
+        let positions = shaped.glyph_positions();
+        let advance = |p: &harfrust::GlyphPosition| p.x_advance as f64 * s;
+        // Keep marks attached and ligatures whole. Curve spacing goes
+        // between clusters, with no extra spacing at the end of the line.
+        let clusters = shaped.glyph_infos().chunk_by(|a, b| a.cluster == b.cluster);
+        let width = if sweep != 0.0 {
+            let gaps = clusters.clone().count().saturating_sub(1);
+            let w = positions.iter().map(advance).sum::<f64>() + gaps as f64 * spec.spacing_mm;
+            ensure!(w > 0.0 && w.is_finite(), "Increase letter spacing to curve this text.");
+            w
+        } else {
+            0.0
+        };
         let mut pen = 0.0;
-        for (info, pos) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            let x = pen + pos.x_offset as f64 * s;
-            let y = base - pos.y_offset as f64 * s;
-            if let Ok(path) = glyphs.outline(info.glyph_id) {
-                // font units, y up → mm, y down
-                let t = Affine::new([s, 0.0, 0.0, -s, x, y]);
-                push_flat(&mut out, t * path);
+        let mut start = 0;
+        for cluster in clusters {
+            let group = &positions[start..start + cluster.len()];
+            start += cluster.len();
+            let arc = if sweep != 0.0 {
+                let midpoint = pen + group.iter().map(advance).sum::<f64>() / 2.0;
+                on_arc(width, midpoint, base, sweep)
+            } else {
+                Affine::IDENTITY
+            };
+            for (info, pos) in cluster.iter().zip(group) {
+                let x = pen + pos.x_offset as f64 * s;
+                let y = base - pos.y_offset as f64 * s;
+                if let Ok(path) = glyphs.outline(info.glyph_id) {
+                    // font units, y up → mm, y down
+                    let t = Affine::new([s, 0.0, 0.0, -s, x, y]);
+                    push_flat(&mut out, arc * t * path);
+                }
+                // Preserve v1's per-glyph spacing for straight text.
+                pen += advance(pos) + if sweep == 0.0 { spec.spacing_mm } else { 0.0 };
             }
-            pen += pos.x_advance as f64 * s + spec.spacing_mm;
+            if sweep != 0.0 {
+                pen += spec.spacing_mm;
+            }
         }
     }
     if out.is_empty() {
@@ -146,6 +197,53 @@ fn push_flat(out: &mut Vec<Contour>, path: craft::geom::BezPath) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opposite_sweeps_keep_the_centre_upright_and_turn_each_end() {
+        use craft::geom::Point;
+        use std::f64::consts::PI;
+
+        for sign in [-1.0, 1.0] {
+            let map = |x| on_arc(100., x, 15., sign * PI);
+            let anchor = if sign > 0.0 { 15.0 } else { 0.0 };
+            let middle = map(50.) * Point::new(50., anchor);
+            assert_eq!(middle, Point::new(50., anchor));
+            let left = map(0.) * Point::new(0., anchor);
+            let right = map(100.) * Point::new(100., anchor);
+            assert!((left.y - right.y).abs() < 1e-8);
+            assert!(((left.y - middle.y) * sign - 100. / PI).abs() < 1e-8);
+            assert!((right.x - left.x - 200. / PI).abs() < 1e-8);
+            let top = map(0.) * Point::new(0., anchor - 10.);
+            assert!((top.y - left.y).abs() < 1e-8);
+            assert!((top.x - left.x + 10. * sign).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn curved_text_has_closed_cut_paths_and_resets_exactly() {
+        if families().is_empty() {
+            return;
+        }
+        let mut spec = TextSpec::new("Café 123");
+        spec.spacing_mm = 1.5;
+        let straight = outline(&spec).unwrap();
+        for angle in [-360., -120., 120., 360.] {
+            spec.curve = angle;
+            let curved = outline(&spec).unwrap();
+            assert_ne!(curved, straight);
+            assert_eq!(curved.len(), straight.len());
+            assert!(curved.iter().all(|c| c.first() == c.last()));
+            assert!(curved.iter().flatten().all(|p| p.0.is_finite() && p.1.is_finite()));
+        }
+        spec.curve = 0.;
+        assert_eq!(outline(&spec).unwrap(), straight);
+        spec.curve = 120.;
+        spec.spacing_mm = -500.;
+        assert!(outline(&spec).is_err());
+        spec.spacing_mm = 1.;
+        spec.text.push_str("\n123");
+        assert!(outline(&spec).is_err());
+    }
 
     #[test]
     fn regular_style_is_picked() {
