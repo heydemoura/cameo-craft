@@ -5,6 +5,7 @@ mod canvas;
 mod chrome;
 mod clipboard;
 mod doc;
+mod files;
 mod inspector;
 mod machine;
 mod arrange;
@@ -14,6 +15,7 @@ mod regmarks;
 mod print_sheet;
 mod paper;
 mod printing;
+mod project;
 mod replicate;
 mod text;
 mod trace;
@@ -43,11 +45,12 @@ use craft::ui::notices::Notice;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::pickers::{ComboBox, Select};
 use craft::ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
-use craft::ui::runtime::commands::EditCommands;
+use craft::ui::runtime::commands::{CommandStates, EditCommands};
 use craft::ui::runtime::env::{RootEnv, WindowKey};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::sections::{DialogRole, Section};
 use craft::ui::shell::app::{AppSpec, ShellApp};
+use craft::ui::shell::embed::CloseDecision;
 use craft::ui::shell::{AppShell, Slot, SlotSize, WindowDialogs};
 use craft::ui::text::TextField;
 use craft::window::{Prefix, policy};
@@ -173,7 +176,8 @@ enum Conn {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
-    OpenSvg,
+    Open,
+    SaveProject,
     TraceImage(TraceMode),
     PlacePicture,
     SaveSheet,
@@ -204,6 +208,8 @@ struct Studio {
     padding_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
     doc: Doc,
+    files: files::Files,
+    edit_states: Tracked<CommandStates>,
     view: View,
     tool: Tool,
     mat: JobMat,
@@ -299,6 +305,8 @@ impl Studio {
             padding_gesture: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
             doc: Doc::default(),
+            files: files::Files::default(),
+            edit_states: Tracked::new(CommandStates::new()),
             view: View::default(),
             tool: Tool::Select,
             mat: JobMat::M12x12,
@@ -591,6 +599,9 @@ impl Studio {
 
     /// Drop artwork at its print size. Trace stays available as an explicit tool.
     fn open_any(&mut self, p: PathBuf) {
+        if files::is_project(&p) {
+            return self.open_project(p);
+        }
         let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match ext.as_str() {
             "svg" => self.open_svg(p),
@@ -671,7 +682,7 @@ impl Studio {
     }
 
     fn prompt_pending(&self) -> bool {
-        self.trace_request.is_some() || self.sheet_problem.is_some()
+        self.trace_request.is_some() || self.sheet_problem.is_some() || self.file_prompt_pending()
     }
 
     /// Keep the trace and print prompts separate even if a background print
@@ -687,7 +698,9 @@ impl Studio {
             if host.is_open::<StandardPrompt>() {
                 return None;
             }
-            if self.trace_request.is_some() {
+            if let Some(prompt) = self.file_prompt() {
+                host.open(prompt);
+            } else if self.trace_request.is_some() {
                 host.open(
                     StandardPrompt::custom("What should the trace follow?")
                         .title("Trace image")
@@ -707,6 +720,13 @@ impl Studio {
             None
         });
         if let Some(result) = answer {
+            if self.file_prompt_pending() {
+                self.answer_file_prompt(match result {
+                    DialogResult::Ok(answer) => answer.choice,
+                    _ => PromptChoice::Cancel,
+                });
+                return;
+            }
             if self.trace_request.is_none() {
                 self.sheet_problem = None;
                 return;
@@ -1235,13 +1255,17 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
 
 impl ShellApp for Studio {
     fn frame_input(&mut self) -> FrameInput {
-        FrameInput::new(self.env.clone())
+        FrameInput::new(self.env.clone()).commands(self.edit_commands()).external_modal(self.file_busy())
+    }
+
+    fn close_requested(&mut self) -> CloseDecision {
+        if self.allow_close() { CloseDecision::Close } else { CloseDecision::Hold }
     }
 
     /// Dispatch shortcuts, menu items and toolbar commands once, after Craft routes field edits.
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
-            if self.prompt_pending() { break; }
+            if self.prompt_pending() || self.file_busy() { break; }
             if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
                 eprintln!("fired {:?}", fired.command);
             }
@@ -1265,8 +1289,14 @@ impl ShellApp for Studio {
                     self.doc.redo();
                     self.note.clear();
                 }
-                Some(EditCommands::SelectAll) => self.doc.select_all(),
-                Some(EditCommands::Delete) => self.doc.delete_selected(),
+                Some(EditCommands::SelectAll) => {
+                    self.doc.select_all();
+                    self.note.clear();
+                }
+                Some(EditCommands::Delete) => {
+                    self.doc.delete_selected();
+                    self.note.clear();
+                }
                 Some(c @ (EditCommands::Cut | EditCommands::Copy | EditCommands::Paste)) => self.clip(c),
                 _ => {}
             }
@@ -1284,10 +1314,9 @@ impl ShellApp for Studio {
             }
         }
         let ctx = ui.ctx().clone();
-        if !self.open_args.is_empty() {
-            for p in std::mem::take(&mut self.open_args) {
-                self.open_any(p);
-            }
+        while !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() {
+            let p = self.open_args.remove(0);
+            self.open_any(p);
         }
         if std::mem::take(&mut self.auto_connect) {
             self.conn = Conn::Connecting;
@@ -1310,9 +1339,12 @@ impl ShellApp for Studio {
             });
         }
         self.show_prompt(&ctx);
+        #[cfg(target_os = "macos")]
+        self.mac_save_picker(&ctx);
         if let Some(ask) = self.ask.take() {
             let dialog = match ask {
-                Ask::OpenSvg => FileDialog::open().title("Open SVG").filter("SVG", &["svg"]),
+                Ask::Open => FileDialog::open().title("Open a project or SVG").filter("Cameo Craft projects and SVGs", &[project::EXT, "svg"]),
+                Ask::SaveProject => FileDialog::save().title("Save Cameo Craft project").filter("Cameo Craft project", &[project::EXT]).file_name(self.save_name()),
                 Ask::TraceImage(_) => FileDialog::open()
                     .title("Trace an image")
                     .filter("Images", &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"]),
@@ -1327,7 +1359,7 @@ impl ShellApp for Studio {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
-            if self.prompt_pending() { break; }
+            if self.prompt_pending() || self.file_busy() { break; }
             if self.preview {
                 self.note = "Switch to Design to place artwork.".into();
                 break;
@@ -1368,12 +1400,15 @@ impl ShellApp for Studio {
             d.show_pending(None::<&winit::window::Window>);
             let answers = d.take_answers();
             for (ask, answer) in answers {
+                ctx.request_repaint();
                 match (ask, answer) {
+                    (Ask::SaveProject, answer) => self.save_answer(answer),
                     (Ask::SaveSheet, Answer::Saved { path, .. }) => self.save_sheet(path),
                     (ask, Answer::Paths(paths)) => {
                         if let Some(p) = paths.into_iter().next() {
                             match ask {
-                                Ask::OpenSvg => self.open_svg(p),
+                                Ask::Open => self.open_any(p),
+                                Ask::SaveProject => unreachable!(),
                                 Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),
                                 Ask::SaveSheet => self.save_sheet(p),
@@ -1384,6 +1419,9 @@ impl ShellApp for Studio {
                     _ => {}
                 }
             }
+        }
+        if self.files.close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.print_job.is_some() || self.cutting || matches!(self.conn, Conn::Connecting) {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -1399,6 +1437,7 @@ fn window_spec() -> AppSpec {
 }
 
 fn main() {
+    chrome::register_icons();
     if let Err(e) = craft::ui::shell::app::run(window_spec(), |_| Studio::new()) {
         eprintln!("{e}");
         std::process::exit(1);

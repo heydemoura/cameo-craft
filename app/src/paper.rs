@@ -91,6 +91,18 @@ impl Paper {
         format!("{} × {} {unit}", fmt(w), fmt(h))
     }
 
+    /// Preserve the exact saved dimensions even if a preset changes or disappears.
+    pub fn restore(label: &str, (w, h): Pt, inches: bool) -> Option<Self> {
+        if ![w, h].iter().all(|mm| (1.0..=5080.0).contains(mm)) {
+            return None;
+        }
+        let (short, long) = (w.min(h), w.max(h));
+        let size = SIZES.iter().flat_map(|(_, sizes)| *sizes)
+            .find(|s| s.0 == label && s.1 == short && s.2 == long)
+            .copied().unwrap_or(Size("Custom", short, long));
+        Some(Self { size, landscape: w > h, inches })
+    }
+
     fn resize(&mut self, (w, h): Pt) {
         if (w, h) != self.area() {
             self.size = Size("Custom", w.min(h), w.max(h));
