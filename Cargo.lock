@@ -838,7 +838,11 @@ dependencies = [
  "craft",
  "eframe",
  "egui",
+ "flate2",
  "harfrust 0.13.3",
+ "postcard",
+ "serde",
+ "tempfile",
  "tokio",
  "winit",
 ]
@@ -1179,6 +1183,7 @@ name = "craft"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=ebd422a5ca400e8dfd6d778df1043a4049f64e02#ebd422a5ca400e8dfd6d778df1043a4049f64e02"
 dependencies = [
+ "craft-atomic",
  "craft-audio",
  "craft-automation",
  "craft-behavior",

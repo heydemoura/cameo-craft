@@ -612,6 +612,42 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
     let channels = [Entry::new(Channel::Fill, "Fill"), Entry::new(Channel::Line, "Line")];
     Segmented::new("Colour of", Bind::bound(&mut s.channel), &channels).show(ui);
     let ch = s.channel;
+    let doc_colors = s.doc.colors(ch);
+    // Select by colour: works with or without a selection
+    Section::fixed("Select by colour").show(ui, |ui, _| {
+        let mut pick = None;
+        let mut totals = HashMap::new();
+        let selected: std::collections::HashSet<_> = s.doc.selected.iter().copied().collect();
+        for shape in &s.doc.shapes {
+            let (count, all_selected) = totals.entry(shape.color(ch)).or_insert((0usize, true));
+            *count += 1;
+            *all_selected &= selected.contains(&shape.id);
+        }
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for color in std::iter::once(None).chain(doc_colors.iter().copied().map(Some)) {
+                let Some(&(n, all_selected)) = totals.get(&color) else { continue };
+                let label = match color {
+                    Some(c) => format!("Select {} {} ({n})", ch_word(ch), hex(c)),
+                    None => format!("Select shapes with no {} ({n})", ch_word(ch)),
+                };
+                let swatch = Swatch::optional(label, color.map(srgba)).selected(all_selected).show(ui);
+                if let Some(click) = swatch.activation {
+                    pick = Some((color, click.mods.shift));
+                }
+            }
+        });
+        if doc_colors.is_empty() {
+            Text::new(format!("No shape has a {} colour yet.", ch_word(ch))).shade(Shade::Muted).show(ui);
+        } else {
+            Text::new("Click a colour to select its shapes. Shift adds to the selection.").shade(Shade::Muted).show(ui);
+        }
+        if let Some((v, add)) = pick {
+            s.doc.select_by_color(ch, v, add);
+            let count = s.doc.selected.len();
+            s.note = if count == 1 { "Selected 1 shape".into() } else { format!("Selected {count} shapes") };
+        }
+    });
+    Text::new("Apply colour").role(TypeRole::BodyStrong).show(ui);
     let any = !s.doc.selected.is_empty();
     if any {
         let vals: Vec<Option<Rgb>> = s.doc.selection().map(|x| x.color(ch)).collect();
@@ -652,7 +688,6 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
             .show(ui);
     }
     // swatches: none, the document's colours, then the palette and custom colours
-    let doc_colors = s.doc.colors(ch);
     let mut offered: Vec<(Rgb, String)> = doc_colors.iter().map(|c| (*c, format!("In use {}", hex(*c)))).collect();
     for (c, name) in PALETTE {
         if !offered.iter().any(|o| o.0 == c) {
@@ -683,38 +718,6 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
             s.hex_last = Rgba([c[0], c[1], c[2], 255]);
         }
     }
-
-    // Select by colour: works with or without a selection
-    Section::fixed("Select by colour").show(ui, |ui, _| {
-        let mut pick: Option<Option<Rgb>> = None;
-        Row::new().wrap(true).show(ui, |ui, _| {
-            let none_count = s.doc.shapes.iter().filter(|x| x.color(ch).is_none()).count();
-            if none_count > 0 && Swatch::optional(format!("Select shapes with no {} ({none_count})", ch_word(ch)), None::<Srgba>).show(ui).clicked {
-                pick = Some(None);
-            }
-            for c in &doc_colors {
-                let n = s.doc.shapes.iter().filter(|x| x.color(ch) == Some(*c)).count();
-                if Swatch::new(format!("Select {} {} ({n})", ch_word(ch), hex(*c)), srgba(*c)).show(ui).clicked {
-                    pick = Some(Some(*c));
-                }
-            }
-        });
-        if doc_colors.is_empty() {
-            Text::new(format!("No shape has a {} colour yet.", ch_word(ch))).shade(Shade::Muted).show(ui);
-        } else {
-            Text::new("Click a colour to select its shapes. Shift adds to the selection.").shade(Shade::Muted).show(ui);
-        }
-        if let Some(v) = pick {
-            let add = ui.input(|i| i.modifiers.shift);
-            let n = s.doc.select_by_color(ch, v, add);
-            let groups = s.doc.units().iter().filter(|u| u.len() > 1).count();
-            s.note = match (n, groups) {
-                (0, _) => "No shape has that colour.".into(),
-                (n, 0) => format!("Selected {n} shapes"),
-                (n, g) => format!("Selected {n} shapes in {g} groups and their groups' other members"),
-            };
-        }
-    });
 }
 
 fn ch_word(c: Channel) -> &'static str {

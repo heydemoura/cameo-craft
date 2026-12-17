@@ -21,7 +21,7 @@ impl PartialEq for Picture {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TraceMode {
     Lines,
     Silhouettes,
@@ -73,7 +73,7 @@ pub struct TraceSpec {
     pub mode: TraceMode,
     pub padding: Padding,
     /// Per-pixel distance from the background, shared across edits and undo.
-    contrast: Arc<[u8]>,
+    pub(crate) contrast: Arc<[u8]>,
     pub min_contrast: u8,
     /// Pixels darker than this (0–255) are cut around.
     pub threshold: u8,

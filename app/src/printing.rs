@@ -23,7 +23,7 @@ pub fn print_pdf(bytes: &[u8], w_mm: f64, h_mm: f64) -> Result<String, String> {
 // Run AppKit's modal loop on the helper's main thread. PDF data is passed
 // as bytes via stdin so even large sheets require no persistent scratch file.
 #[cfg(target_os = "macos")]
-fn mac_dialog(bytes: &[u8], action: &str, args: &[String]) -> Result<String, String> {
+pub(super) fn mac_dialog(bytes: &[u8], action: &str, args: &[String]) -> Result<String, String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 

@@ -1,0 +1,374 @@
+//! Editable Cameo Craft projects. After the signature and version, one gzip
+//! stream holds a length-prefixed postcard manifest followed by the pixels.
+//! Each shared raster is stored once. The gzip trailer checks both sections.
+//! The v1 records are positional, so changes to their fields or enum order
+//! require a version bump and a reader for the previous layout.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use craft::trace::Raster;
+use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
+use serde::{Deserialize, Serialize};
+
+use crate::doc::{Contour, Doc, Kind, Output, Pt, Rgb, Shape};
+use crate::paper::Paper;
+use crate::picture::PictureSpec;
+use crate::regmarks::RegMarks;
+use crate::text::TextSpec;
+use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
+
+pub const EXT: &str = "cameo";
+const MAGIC: &[u8; 6] = b"CAMEO\0";
+const VERSION: u8 = 1;
+const MAX_MANIFEST: usize = 64 << 20;
+const MAX_IMAGE_BYTES: u64 = 2 << 30;
+
+#[derive(Serialize, Deserialize)]
+struct Project {
+    paper: String,
+    size_mm: Pt,
+    inches: bool,
+    marks: RegMarks,
+    print_cut_lines: bool,
+    shapes: Vec<Object>,
+    images: Vec<Image>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Object {
+    id: u64,
+    kind: Source,
+    base: Vec<Contour>,
+    position: Pt,
+    size: Pt,
+    rotation: f64,
+    flip_x: bool,
+    flip_y: bool,
+    output: Output,
+    fill: Option<Rgb>,
+    line: Option<Rgb>,
+    group: Vec<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Source {
+    Rect,
+    Ellipse,
+    Line,
+    Polygon(u32),
+    Star(u32),
+    Imported(String),
+    Path(String),
+    Text(TextSpec),
+    Picture { name: String, image: usize },
+    Trace {
+        name: String, image: usize, mode: TraceMode, padding_mm: f64, min_contrast: u8,
+        threshold: u8, noise: u32, smooth: f64, invert: bool,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Image {
+    width: u32,
+    height: u32,
+    // Traces retain separation from the original alpha channel, which
+    // cannot be recovered from the white-paper composite used for lines.
+    has_contrast: bool,
+}
+
+struct Pixels {
+    picture: Picture,
+    contrast: Option<Arc<[u8]>>,
+}
+
+impl Object {
+    fn capture(s: &Shape, images: &mut Vec<Pixels>) -> Self {
+        let mut index = |picture: &Picture, contrast: Option<&Arc<[u8]>>| {
+            if let Some(i) = images.iter().position(|p| p.picture == *picture && p.contrast.is_some() == contrast.is_some()) {
+                return i;
+            }
+            images.push(Pixels { picture: picture.clone(), contrast: contrast.cloned() });
+            images.len() - 1
+        };
+        let kind = match &s.kind {
+            Kind::Rect => Source::Rect,
+            Kind::Ellipse => Source::Ellipse,
+            Kind::Line => Source::Line,
+            Kind::Polygon(n) => Source::Polygon(*n),
+            Kind::Star(n) => Source::Star(*n),
+            Kind::Imported(name) => Source::Imported(name.clone()),
+            Kind::Path(name) => Source::Path(name.clone()),
+            Kind::Text(t) => Source::Text(t.clone()),
+            Kind::Picture(p) => Source::Picture { name: p.name.clone(), image: index(&p.picture, None) },
+            Kind::Trace(t) => Source::Trace {
+                name: t.name.clone(), image: index(&t.picture, Some(&t.contrast)), mode: t.mode,
+                padding_mm: t.padding.mm, min_contrast: t.min_contrast, threshold: t.threshold,
+                noise: t.noise, smooth: t.smooth, invert: t.invert,
+            },
+        };
+        Self {
+            id: s.id, kind, base: s.base.clone(), position: (s.x, s.y), size: (s.w, s.h), rotation: s.rot,
+            flip_x: s.flip_x, flip_y: s.flip_y, output: s.output, fill: s.fill, line: s.line, group: s.group.clone(),
+        }
+    }
+
+    fn restore(self, images: &[Pixels]) -> Result<Shape> {
+        let kind = match self.kind {
+            Source::Rect => Kind::Rect,
+            Source::Ellipse => Kind::Ellipse,
+            Source::Line => Kind::Line,
+            Source::Polygon(n) => Kind::Polygon(n),
+            Source::Star(n) => Kind::Star(n),
+            Source::Imported(name) => Kind::Imported(name),
+            Source::Path(name) => Kind::Path(name),
+            Source::Text(t) => Kind::Text(t),
+            Source::Picture { name, image } => {
+                let p = images.get(image).context("Missing picture")?;
+                Kind::Picture(PictureSpec { name, picture: p.picture.clone() })
+            }
+            Source::Trace { name, image, mode, padding_mm, min_contrast, threshold, noise, smooth, invert } => {
+                let p = images.get(image).context("Missing trace image")?;
+                let contrast = p.contrast.clone().context("Missing trace contrast")?;
+                let mut padding = Padding::default();
+                padding.mm = padding_mm;
+                Kind::Trace(TraceSpec {
+                    name, picture: p.picture.clone(), mode, padding, contrast, min_contrast, threshold, noise, smooth, invert,
+                })
+            }
+        };
+        // Recalculate local bounds from the stored outline. Opening a project
+        // must not require its original image files or installed fonts.
+        let mut shape = Shape::new(self.id, kind, self.base).context("Missing outline")?;
+        (shape.x, shape.y) = self.position;
+        (shape.w, shape.h) = self.size;
+        shape.rot = self.rotation;
+        shape.flip_x = self.flip_x;
+        shape.flip_y = self.flip_y;
+        shape.output = self.output;
+        shape.fill = self.fill;
+        shape.line = self.line;
+        shape.group = self.group;
+        Ok(shape)
+    }
+}
+
+impl Project {
+    // Check before allocating pixel buffers and before replacing a previous
+    // save. An unfinished print layout may be saved even if marks don't fit.
+    fn validate(&self) -> Result<Paper> {
+        let paper = Paper::restore(&self.paper, self.size_mm, self.inches).context("Invalid paper size")?;
+        let m = self.marks;
+        ensure!([m.length_mm, m.inset_mm, m.thickness_mm].iter().all(|v| v.is_finite() && *v > 0.), "Invalid registration marks");
+        let mut bytes = 0;
+        for image in &self.images {
+            let pixels = image.width as u64 * image.height as u64;
+            ensure!((1..=craft::trace::MAX_PIXELS).contains(&pixels), "Invalid image dimensions");
+            bytes += pixels * if image.has_contrast { 5 } else { 4 };
+            ensure!(bytes <= MAX_IMAGE_BYTES, "Project has more than 2 GiB of image data");
+        }
+        let mut ids = HashSet::new();
+        let mut parents = HashMap::new();
+        let id_ok = |id: u64| id > 0 && id <= i64::MAX as u64;
+        let point_ok = |&(x, y): &Pt| x.abs() <= 1e9 && y.abs() <= 1e9;
+        for s in &self.shapes {
+            ensure!(id_ok(s.id) && ids.insert(s.id), "Invalid or repeated object ID");
+            let mut parent = None;
+            for &g in &s.group {
+                ensure!(id_ok(g) && *parents.entry(g).or_insert(parent) == parent, "Invalid group");
+                parent = Some(g);
+            }
+            ensure!(point_ok(&s.position) && point_ok(&s.size) && s.size.0 >= 0. && s.size.1 >= 0. && s.rotation.is_finite(), "Invalid object placement");
+            ensure!(!s.base.is_empty() && s.base.iter().all(|c| c.len() >= 2 && c.iter().all(point_ok)), "Invalid object outline");
+            match &s.kind {
+                Source::Star(n) | Source::Polygon(n) => ensure!((3..=10000).contains(n), "Invalid shape"),
+                Source::Text(t) => ensure!(t.size_mm > 0. && t.size_mm.is_finite() && t.line.is_finite() && t.spacing_mm.is_finite(), "Invalid text settings"),
+                Source::Trace { image, padding_mm, smooth, .. } => {
+                    ensure!(self.images.get(*image).is_some_and(|i| i.has_contrast), "Invalid trace source");
+                    ensure!((0.0..=10.0).contains(padding_mm) && (0.0..=100.0).contains(smooth), "Invalid trace settings");
+                    let (lo, hi) = crate::doc::bounds(&s.base).context("Missing trace outline")?;
+                    ensure!(lo.0 < hi.0 && lo.1 < hi.1, "Invalid trace bounds");
+                }
+                Source::Picture { image, .. } => ensure!(*image < self.images.len(), "Invalid picture source"),
+                _ => {}
+            }
+        }
+        ensure!(parents.keys().all(|g| !ids.contains(g)), "An object and group share an ID");
+        Ok(paper)
+    }
+}
+
+pub fn write(path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_lines: bool) -> Result<(), String> {
+    let mut pixels = vec![];
+    let project = Project {
+        paper: paper.label(), size_mm: paper.area(), inches: paper.inches(), marks, print_cut_lines,
+        shapes: doc.shapes.iter().map(|s| Object::capture(s, &mut pixels)).collect(),
+        images: pixels.iter().map(|p| Image {
+            width: p.picture.0.width, height: p.picture.0.height, has_contrast: p.contrast.is_some(),
+        }).collect(),
+    };
+    project.validate().map_err(|e| e.to_string())?;
+    let manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
+    if manifest.len() > MAX_MANIFEST {
+        return Err("The project has too many paths to save.".into());
+    }
+    craft::atomic::atomic_write_with(path, |file| {
+        file.write_all(MAGIC)?;
+        file.write_all(&[VERSION])?;
+        let mut stream = GzEncoder::new(file, Compression::fast());
+        stream.write_all(&(manifest.len() as u32).to_le_bytes())?;
+        stream.write_all(&manifest)?;
+        for p in pixels {
+            stream.write_all(&p.picture.0.rgba)?;
+            if let Some(contrast) = p.contrast {
+                stream.write_all(&contrast)?;
+            }
+        }
+        stream.finish()?;
+        Ok(())
+    }).map_err(|e| e.to_string())
+}
+
+pub fn read(path: &Path) -> Result<(Doc, Paper, RegMarks, bool), String> {
+    decode(File::open(path).map_err(|e| e.to_string())?).map_err(|e| format!("{e:#}"))
+}
+
+fn decode(input: impl Read) -> Result<(Doc, Paper, RegMarks, bool)> {
+    let mut file = BufReader::new(input);
+    let mut magic = [0; MAGIC.len()];
+    file.read_exact(&mut magic)?;
+    ensure!(&magic == MAGIC, "This is not a Cameo Craft project.");
+    let mut version = [0];
+    file.read_exact(&mut version)?;
+    ensure!(version[0] == VERSION, "Unsupported Cameo Craft project version {}", version[0]);
+
+    let mut stream = GzDecoder::new(file);
+    let mut len = [0; 4];
+    stream.read_exact(&mut len)?;
+    let len = u32::from_le_bytes(len) as usize;
+    ensure!(len <= MAX_MANIFEST, "Project manifest is too large");
+    let mut manifest = vec![0; len];
+    stream.read_exact(&mut manifest)?;
+    let (project, rest) = postcard::take_from_bytes::<Project>(&manifest).map_err(|_| anyhow::anyhow!("Invalid project manifest"))?;
+    ensure!(rest.is_empty(), "Unexpected data in project manifest");
+    let paper = project.validate()?;
+    let mut images = vec![];
+    for image in project.images {
+        let pixels = image.width as usize * image.height as usize;
+        let mut rgba = vec![0; pixels * 4];
+        stream.read_exact(&mut rgba)?;
+        let picture = Picture(Arc::new(Raster::new(image.width, image.height, rgba).map_err(|e| anyhow::anyhow!("{e}"))?));
+        let contrast = if image.has_contrast {
+            let mut values = vec![0; pixels];
+            stream.read_exact(&mut values)?;
+            Some(values.into())
+        } else {
+            None
+        };
+        images.push(Pixels { picture, contrast });
+    }
+    // Reading through EOF verifies the gzip checksum before the UI replaces the document.
+    ensure!(stream.read(&mut [0])? == 0 && stream.into_inner().fill_buf()?.is_empty(), "Unexpected trailing project data");
+    let shapes = project.shapes.into_iter().map(|s| s.restore(&images)).collect::<Result<Vec<_>>>()?;
+    Ok((Doc::from_shapes(shapes), paper, project.marks, project.print_cut_lines))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trace;
+
+    #[test]
+    fn editable_artwork_page_and_groups_round_trip_without_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Stickers.cameo");
+        let mut d = Doc::default();
+        let mut star = Shape::drawn(d.next_id(), Kind::Star(7), 10.5, 30., 36., 20.);
+        star.rot = 48.3;
+        star.flip_y = true;
+        star.fill = Some([10, 50, 123]);
+        star.line = None;
+        star.output = Output::Sketch;
+        d.add(star);
+        let spec = TextSpec {
+            text: "Málaga".into(), family: "Missing font".into(), style: "Italic".into(),
+            size_mm: 16., spacing_mm: 0.8, line: 1.2,
+        };
+        let text = Shape::new(d.next_id(), Kind::Text(spec), Kind::Ellipse.outline()).unwrap();
+        d.add(text);
+        d.selected = vec![1, 2];
+        assert!(d.group_selected());
+        let paper = Paper::restore("US Letter", (279.4, 215.9), true).unwrap();
+        let marks = RegMarks { enabled: true, length_mm: 13.5, ..Default::default() };
+        write(&file, &d, paper, marks, true).unwrap();
+        let (mut loaded, sheet, corners, lines) = read(&file).unwrap();
+        assert_eq!((sheet, corners, lines), (paper, marks, true));
+        assert_eq!(loaded.shapes, d.shapes);
+        assert_eq!(loaded.shapes[0].world(), d.shapes[0].world());
+        assert!(loaded.selected.is_empty() && !loaded.can_undo() && !loaded.can_redo());
+        assert_eq!(loaded.next_id(), 4, "the group used ID 3");
+        loaded.select_unit(1, false);
+        assert_eq!(loaded.selected, [1, 2]);
+    }
+
+    #[test]
+    fn transparent_pictures_and_trace_sources_remain_editable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Picture.cameo");
+        let raster = Raster::from_fn(50, 50, |x, y| [255, 255, 255, if x.abs_diff(25) < 12 && y.abs_diff(25) < 12 { 160 } else { 0 }]);
+        let mut t = TraceSpec::new("White".into(), &raster, TraceMode::Silhouettes);
+        t.padding.mm = 2.4;
+        t.min_contrast = 80;
+        t.smooth = 22.;
+        t.noise = 1;
+        let outlines = trace::outline(&t).unwrap();
+        let pic = PictureSpec::new("Picture".into(), raster.clone());
+        let p = Shape::new(1, Kind::Picture(pic.clone()), pic.outline()).unwrap();
+        let mut copy = p.clone();
+        copy.id = 2;
+        copy.x += 55.;
+        let mut traced = Shape::new(3, Kind::Trace(t), outlines.clone()).unwrap();
+        traced.flip_x = true;
+        let doc = Doc::from_shapes(vec![p, copy, traced]);
+        let paper = Paper::restore("Custom", (121.5, 77.0), false).unwrap();
+        write(&file, &doc, paper, RegMarks::default(), false).unwrap();
+        let (loaded, page, _, _) = read(&file).unwrap();
+        assert_eq!(page, paper);
+        let Kind::Picture(a) = &loaded.shapes[0].kind else { panic!() };
+        let Kind::Picture(b) = &loaded.shapes[1].kind else { panic!() };
+        assert!(Arc::ptr_eq(&a.picture.0, &b.picture.0));
+        assert_eq!(*a.picture.0, raster);
+        let Kind::Trace(t) = &loaded.shapes[2].kind else { panic!() };
+        assert_eq!(trace::outline(t).unwrap(), outlines);
+        assert_eq!(t.padding.mm, 2.4);
+        assert_eq!(loaded.shapes[2].cut_paths(), doc.shapes[2].cut_paths());
+    }
+
+    #[test]
+    fn an_invalid_update_leaves_the_previous_save_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Design.cameo");
+        let save = |d: &Doc| write(&file, d, Paper::default(), RegMarks::default(), false);
+        save(&Doc::default()).unwrap();
+        let mut d = Doc::from_shapes(vec![Shape::drawn(5, Kind::Line, 0., 3., 0., 4.)]);
+        save(&d).unwrap();
+        d.shapes[0].x = f64::NAN;
+        assert!(save(&d).is_err());
+        d.shapes[0].x = 0.;
+        d.shapes.push(d.shapes[0].clone());
+        assert!(save(&d).is_err());
+        assert_eq!(read(&file).unwrap().0.shapes, d.shapes[..1]);
+        let mut bytes = std::fs::read(file).unwrap();
+        assert!(decode(&bytes[..bytes.len() - 1]).is_err());
+        let crc = bytes.len() - 8;
+        bytes[crc] ^= 1;
+        assert!(decode(&bytes[..]).is_err());
+        bytes[MAGIC.len()] += 1;
+        assert!(decode(&bytes[..]).is_err());
+        assert!(decode(&b"not a design"[..]).is_err());
+    }
+}

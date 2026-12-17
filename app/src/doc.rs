@@ -176,7 +176,7 @@ impl Doc {
 
 /// What the machine does with a shape: cut it with the blade in holder 1,
 /// draw it with a pen in holder 2, or leave it (shown, never sent).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Output {
     #[default]
     Cut,
@@ -416,6 +416,13 @@ pub struct Doc {
 }
 
 impl Doc {
+    /// Start a new editing history after loading a project. Group and shape
+    /// identifiers share one counter, including groups above the last shape.
+    pub fn from_shapes(shapes: Vec<Shape>) -> Self {
+        let next_id = shapes.iter().flat_map(|s| std::iter::once(&s.id).chain(&s.group)).copied().max().unwrap_or(0);
+        Self { shapes, next_id, ..Self::default() }
+    }
+
     pub fn next_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id

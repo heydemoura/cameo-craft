@@ -4,7 +4,7 @@
 use crate::doc::Pt;
 use cameo5a::job::{Mat, Registration};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RegMarks {
     pub enabled: bool,
     /// Sheet edge to the centre line of either arm.

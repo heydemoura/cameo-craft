@@ -17,6 +17,20 @@ orientation and units or enter a custom width and height. Resizing the paper
 preserves the size and position of your artwork. Anything outside the page
 will be cropped at print time.
 
+Use **Save** (⌘S on Mac, Ctrl+S elsewhere) to keep an editable `.cameo`
+project. It includes pictures, text, traces, groups, colours, paper size and
+registration marks. Use **Open** or drop the project onto the window to
+continue editing. **File → Save As** creates a separate copy. **New** starts
+a blank page. If you have unsaved changes, you can save, discard or cancel
+before replacing the design or closing the window.
+
+The scissors **Cut** button moves selected objects to the app clipboard.
+Use **Copy** to leave them in place. **Paste** works across designs and puts
+copies at their original coordinates. Use **Select All** or **Deselect all**
+to change the whole selection. The palette button opens **Select by colour**
+in **Properties → Style**. Choose **Fill** or **Line**, then click a document
+swatch. Shift-click another swatch to add matching objects.
+
 Draw on the page or drop an image, PDF or SVG onto it. Images and PDF pages
 are placed for printing. SVGs open as paths. Set vector fills and lines in
 **Properties → Style**. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)

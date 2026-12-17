@@ -13,7 +13,7 @@ use harfrust::{FontRef, ShapeOptions, ShaperData, UnicodeBuffer};
 const TOL: f64 = 0.02;
 
 /// What a text shape says and how it's set.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextSpec {
     pub text: String,
     pub family: String,
