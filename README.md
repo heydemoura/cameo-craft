@@ -86,3 +86,13 @@ On Linux the Bluetooth layer needs `libdbus-1-dev`. `nas-build.sh` and
 
 Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
 to the cutter on startup.
+
+## Window controls
+
+Cameo Craft shares one title bar with the menus and window controls.
+Drag the space around the title to move the window. Double-click it for
+your desktop’s title-bar action. Drag an edge or corner to resize.
+
+To use the system title bar, launch with `CAMEO_TITLEBAR=system`.
+Tiling window managers use the system frame by default. Set
+`CAMEO_TITLEBAR=app` to request the integrated bar there.

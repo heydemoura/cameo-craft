@@ -50,6 +50,7 @@ use craft::ui::sections::{DialogRole, Section};
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::{AppShell, Slot, SlotSize, WindowDialogs};
 use craft::ui::text::TextField;
+use craft::window::{Prefix, policy};
 use doc::{Doc, Kind, Shape};
 use machine::{Cmd, Event, Link};
 use std::path::PathBuf;
@@ -1390,9 +1391,15 @@ impl ShellApp for Studio {
     }
 }
 
-fn main() {
+fn window_spec() -> AppSpec {
     let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]));
-    if let Err(e) = craft::ui::shell::app::run(spec, |_| Studio::new()) {
+    // The native window and AppShell must agree on who draws and handles the title bar.
+    let frame = policy::decide_for(Prefix::new("CAMEO"), spec.shell_info.backend, policy::TitleBarPref::Integrated);
+    spec.frame(frame)
+}
+
+fn main() {
+    if let Err(e) = craft::ui::shell::app::run(window_spec(), |_| Studio::new()) {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -1401,6 +1408,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_and_title_bar_share_one_frame() {
+        let spec = window_spec();
+        let decision = spec.frame.as_ref().expect("window needs an explicit frame policy");
+        let viewport = craft::ui::shell::app::native_options(&spec).viewport;
+        if decision.overridden.is_none() && decision.desktop.kind != policy::DesktopKind::Tiling {
+            assert!(!matches!(decision.frame, policy::Frame::Native));
+        }
+        match decision.frame {
+            policy::Frame::Integrated(_) => assert_eq!(viewport.decorations, Some(false)),
+            policy::Frame::Inset(_) => assert_eq!(viewport.fullsize_content_view, Some(true)),
+            policy::Frame::Native => assert_eq!(viewport.decorations, Some(true)),
+        }
+    }
 
     fn with_rectangle() -> Studio {
         let mut s = Studio::new();
