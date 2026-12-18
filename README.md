@@ -1,4 +1,10 @@
-# Cameo Craft
+<p align="center">
+  <img src="app/assets/icon/icon-256.png" width="128" height="128" alt="Fiddler crab raising its scissor-shaped claw">
+</p>
+
+<h1 align="center">Cameo Craft</h1>
+
+<p align="center"><strong>Crabs have claws. Crafters&nbsp;have&nbsp;cutters.</strong></p>
 
 A desktop design-and-cut app for the CAMEO 5 Alpha cutter over Bluetooth LE,
 built on the Craft UI kit (craft-libs).

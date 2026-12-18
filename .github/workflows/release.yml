@@ -60,7 +60,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then git config --global core.longpaths true; fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.host }}'
-          mkdir -p "stage/Cameo Craft" dist
+          mkdir -p "stage/Cameo Craft/app/assets/icon" dist
+          cp app/assets/icon/icon-256.png "stage/Cameo Craft/app/assets/icon/"
           cp LICENSE README.md app/licenses/craft-MIT.txt "stage/Cameo Craft/"
 
       - name: Build the desktop executable
