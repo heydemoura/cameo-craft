@@ -125,7 +125,7 @@ impl Studio {
         if let Some(reason) = self.path_problem(&paths) {
             return Err(reason);
         }
-        self.marks.registration(sheet, self.mat)?;
+        self.marks.registration(sheet, self.machine().setup.mat)?;
         if let Some(guides) = self.page_guides()
             && paths.iter().any(|p| !guides.allows(p))
         {

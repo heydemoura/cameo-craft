@@ -6,10 +6,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Design and cut studio for the CAMEO 5 Alpha, built on the Craft framework"
+description = "Design and cut studio for Silhouette CAMEO cutters, built on the Craft framework"
 
 [dependencies]
-cameo5a = { workspace = true, features = ["ble"] }
+cameo5a = { workspace = true, features = ["ble", "usb"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 craft = { workspace = true, features = ["atomic", "platform", "menu"] }

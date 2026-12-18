@@ -16,10 +16,16 @@ use craft::ui::shell::{Title, TitleBar};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 
-// The pinned Craft catalog lacks these three glyphs. Register paths in the
+// The pinned Craft catalog lacks these glyphs. Register paths in the
 // same 24-unit grid as the line icons so Craft handles tint, weight and scale.
 pub(super) fn register_icons() {
     static ICONS: AppIcons = AppIcons::new("cameo", Some(2.0), &[
+        ("cameo_bluetooth", br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 7l12 10-6 5V2l6 5L6 17"/>
+        </svg>"#),
+        ("cameo_usb", br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 18V2m-3 3 3-3 3 3m-3 11-6-4v-2m6 3 6-4V7"/><circle cx="12" cy="20" r="2"/><circle cx="6" cy="9" r="1"/><rect x="17" y="5" width="2" height="2"/>
+        </svg>"#),
         ("cameo_paste", br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
             <path d="M8 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/>
             <rect x="8" y="2" width="8" height="5" rx="1.5"/>
@@ -257,14 +263,14 @@ impl Studio {
     }
 
     fn mat_name(&self) -> &'static str {
-        match self.mat {
+        match self.machine().setup.mat {
             JobMat::M12x12 => "12 × 12 in",
             JobMat::M12x24 => "12 × 24 in",
         }
     }
 
     fn machine_state(&self) -> String {
-        match &self.conn {
+        match &self.machine().conn {
             Conn::On { .. } => status_words(self).0,
             Conn::Connecting => "Connecting…".into(),
             Conn::Off => "Not connected".into(),
@@ -312,10 +318,10 @@ pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
         })
         .show(ui, |ui, _| {
             if s.preview {
-                Text::new("CAMEO 5 Alpha").role(TypeRole::BodyStrong).show(ui);
+                Text::new(s.machine().name()).role(TypeRole::BodyStrong).show(ui);
                 Divider::vertical().show(ui);
                 Text::new(s.machine_state()).shade(Shade::Muted).show(ui);
-                if matches!(s.conn, Conn::On { .. }) {
+                if matches!(s.machine().conn, Conn::On { .. }) && (!s.machine().usb() || s.cutting) {
                     super::stop_button(ui, s);
                 }
             } else {
