@@ -9,6 +9,11 @@
 A desktop design-and-cut app for the CAMEO 5 Alpha cutter over Bluetooth LE,
 built on the Craft UI kit (craft-libs).
 
+Draw or trace artwork, curve text, nest designs on a sheet and preview
+cuts by colour. For stickers, [print and cut with four registration marks](#print-and-cut-on-a-cameo-5-alpha).
+
+[Included features](FEATURES.md) · [Roadmap](ROADMAP.md)
+
 - `app/` contains the desktop app for drawing, printing, tracing and cutting.
 - `core/` — the `cameo5a` crate: BLE link, command allowlist, job building
   (overlap, mat bounds) and a CLI (`info`, `status`, `stop`, `cut`).
@@ -221,7 +226,7 @@ to the cutter on startup.
 
 Set the app version in `app/Cargo.toml` and update the matching package in
 `Cargo.lock` before tagging. In GitHub, publish a release or prerelease
-for that commit. The [Desktop releases](.github/workflows/release.yml)
+for that commit. The [Desktop releases](https://github.com/heydemoura/cameo-craft/blob/main/.github/workflows/release.yml)
 workflow builds the tagged source. Drafts and tag pushes alone do not
 start builds.
 
@@ -235,9 +240,10 @@ the following files and `SHA256SUMS.txt` to that release.
 | `Cameo-Craft-macos-arm64.zip` | macOS app for Apple Silicon |
 | `Cameo-Craft-macos-x86_64.zip` | macOS app for Intel |
 
-Each archive includes the licences and this README. The macOS bundles
-use ad-hoc signing without notarization. The Windows executable is
-unsigned. The desktop packages omit the separate `core` CLI.
+Each archive includes the licences, this README, the [feature guide](FEATURES.md)
+and the [roadmap](ROADMAP.md). The macOS bundles use ad-hoc signing without
+notarization. The Windows executable is unsigned. The desktop packages omit
+the separate `core` CLI.
 
 To test a commit, choose **Actions → Desktop releases → Run workflow**
 and select its branch or tag. Download the packages from that run for
