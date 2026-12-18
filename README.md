@@ -6,6 +6,11 @@
 
 <p align="center"><strong>Crabs have claws. Crafters&nbsp;have&nbsp;cutters.</strong></p>
 
+<p align="center">
+  <a href="https://heydemoura.github.io/cameo-craft/"><strong>Project page</strong></a> ·
+  <a href="https://heydemoura.github.io/cameo-craft/#downloads"><strong>Download for Windows, macOS or Linux</strong></a>
+</p>
+
 A desktop design-and-cut app for the CAMEO 5 Alpha cutter over Bluetooth LE,
 built on the Craft UI kit (craft-libs).
 
