@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "cameo-craft"
-version = "0.1.0"
+version = "0.1.0-preview.2"
 dependencies = [
  "anyhow",
  "cameo5a",
