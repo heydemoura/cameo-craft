@@ -11,8 +11,9 @@
   <a href="https://cameocraft.github.io/#downloads"><strong>Download for Windows, macOS or Linux</strong></a>
 </p>
 
-A desktop design-and-cut app for the CAMEO 5 Alpha cutter over Bluetooth LE,
-built on the Craft UI kit (craft-libs).
+A desktop design-and-cut app for the CAMEO 5 Alpha over Bluetooth LE and
+the [CAMEO 2 over USB](#choose-a-machine) (experimental), built on the
+Craft UI kit (craft-libs).
 
 Draw or trace artwork, curve text, nest designs on a sheet and preview
 cuts by colour. For stickers, [print and cut with four registration marks](#print-and-cut-on-a-cameo-5-alpha).
@@ -20,11 +21,12 @@ cuts by colour. For stickers, [print and cut with four registration marks](#prin
 [Included features](FEATURES.md) · [Roadmap](ROADMAP.md)
 
 - `app/` contains the desktop app for drawing, printing, tracing and cutting.
-- `core/` — the `cameo5a` crate: BLE link, command allowlist, job building
+- `core/` — the `cameo5a` crate for USB and Bluetooth links, job building
   (overlap, mat bounds) and a CLI (`info`, `status`, `stop`, `cut`).
 
-Design cuts go through `CutFilter::try_paths` → `job::build` →
-`protocol::pack` (each command checked against the allowlist).
+Design cuts go through `CutFilter::try_paths`. The Alpha uses `job::build`
+or `job::build_registered` and the `protocol::pack` allowlist. The CAMEO 2
+uses `usb::build` with a separate, fixed set of single-tool commands.
 
 ## Design and print
 
@@ -162,6 +164,48 @@ Both actions take the front shape’s fill, line and position in the stack.
 Text becomes outlines. Undo once to restore the originals. Pictures, traces
 and open lines are excluded. Use **Cut Preview** to check the outlines.
 
+## Choose a machine
+
+In **Cut Preview → Machines**, choose **Find machines**. Select a cutter
+by its USB bus and address or Bluetooth ID, then choose **Connect**. Use
+**Refresh** after plugging in another cutter. You can keep several cutters
+connected and switch between them. Each has its own status, mat, material
+and cut settings for this window. The destination also appears in the
+toolbar and confirmation. Only one job runs at a time. The destination
+stays locked during cutting and registration.
+
+If Bluetooth drops while idle, the app tries the same peripheral again.
+A lost USB connection needs an explicit reconnect. Never assume an address
+is permanent after unplugging. Check the selected device and its serial
+number when available. Interrupted jobs are never replayed automatically.
+
+### CAMEO 2 over USB
+
+This port is **experimental**. It follows
+[implementations with real CAMEO 2 cuts](core/README.md#protocol-evidence)
+and has passed offline protocol tests. A physical cut in Cameo Craft
+still needs verification. Use a USB data cable and close other cutter apps.
+
+- **Linux** needs read/write access to the USB device. On systems using
+  systemd-logind, an administrator can add this rule to
+  `/etc/udev/rules.d/70-cameo2.rules`, reload udev rules and reconnect the cable.
+  `SUBSYSTEM=="usb", ATTR{idVendor}=="0b4d", ATTR{idProduct}=="112b", TAG+="uaccess"`
+- **Windows** needs [WinUSB](https://docs.rs/nusb/0.2.9/nusb/#platform-support)
+  for this device. The usual USB printer driver cannot provide this access.
+  Changing the binding can affect other software.
+- **macOS** needs exclusive access to the printer interface.
+
+Use a manual blade, speed 1–10 and force 1–33. Set the displayed blade
+depth on the tool. The app cannot adjust it or check which tool is fitted.
+Use plain cuts with registration marks off. Start with **Test cut** on scrap.
+
+**Ready does not verify the mat or home position.** Before every cut, check
+that the mat is loaded, the carriage is parked left and the blade is set.
+**Stop sending** interrupts USB transmission between writes. The cutter
+can keep moving through buffered commands. **Cancel on the touchscreen**
+to stop the blade. After interruption, power cycle the cutter, reload the
+mat and verify the home position before reconnecting.
+
 ## Print and cut on a CAMEO 5 Alpha
 
 1. In **Design → Page Setup**, choose the paper size and orientation and
@@ -224,8 +268,9 @@ Every colour choice uses the one picker in `app/src/color.rs`
 (`color::color_well`, Craft's colour picker in a popover). New colour
 settings must use it too, so they all look and behave the same.
 
-Run `cameo-craft [files…]` to open artwork. Add `--connect` to connect
-to the cutter on startup.
+Run `cameo-craft [files…]` to open artwork. Add `--connect` to search
+on startup. A single discovered cutter connects automatically. If there
+are several, choose one in Cut Preview.
 
 ## Desktop releases
 

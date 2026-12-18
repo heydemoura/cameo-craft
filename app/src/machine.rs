@@ -1,20 +1,74 @@
-//! Machine link: a worker thread that owns the BLE cutter (`cameo5a` core).
-//! Every byte still goes through the core's allowlist.
+//! One worker and one command channel per physical connection. The UI never
+//! resolves a model name or a list position on the worker's behalf.
 
 use anyhow::{Context as _, ensure};
-use cameo5a::ble::{Cancel, Cancelled, Cutter, Progress};
+use cameo5a::ble::{self, Cancel, Cancelled, Cutter, Progress};
 use cameo5a::job::{self, Contour, Settings};
-use cameo5a::protocol::{Esc, Status, parse_numbers, tool_name};
+use cameo5a::protocol::{Esc, Status, parse_holders, tool_name};
+use cameo5a::usb;
 use craft::egui::Context;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use tokio::sync::mpsc as tmpsc;
 
-/// What the worker reports.
+#[derive(Clone, Debug)]
+pub enum Target {
+    Usb(usb::Device),
+    Bluetooth(ble::Device),
+}
+
+impl Target {
+    pub fn is_usb(&self) -> bool {
+        matches!(self, Self::Usb(_))
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Usb(d) => &d.id,
+            Self::Bluetooth(d) => &d.id,
+        }
+    }
+
+    pub fn same_device(&self, other: &Self) -> bool {
+        self.is_usb() == other.is_usb() && self.id() == other.id()
+    }
+}
+
+pub struct Scan {
+    pub devices: Vec<Target>,
+    pub warnings: Vec<String>,
+}
+
+/// No connections or motion while looking. Either transport can be absent.
+pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut devices = Vec::new();
+        let mut warnings = Vec::new();
+        match usb::discover() {
+            Ok(found) => devices.extend(found.into_iter().map(Target::Usb)),
+            Err(e) => warnings.push(format!("USB scan failed. {e}")),
+        }
+        let hint = remembered_cutter().and_then(|p| std::fs::read_to_string(p).ok());
+        match runtime().and_then(|rt| rt.block_on(ble::discover(5, hint.as_deref()))) {
+            Ok(found) => devices.extend(found.into_iter().map(Target::Bluetooth)),
+            Err(e) => {
+                let hint = if cfg!(target_os = "linux") && e.to_string().contains("org.bluez") {
+                    "Check that Bluetooth is on and BlueZ is running.".to_owned()
+                } else { e.to_string() };
+                warnings.push(format!("Bluetooth unavailable. {hint}"));
+            }
+        }
+        let _ = tx.send(Scan { devices, warnings });
+        ctx.request_repaint();
+    });
+    rx
+}
+
 pub enum Event {
     Connecting,
-    Connected { model: String, holders: Vec<i64>, cancel: Cancel },
+    Connected { model: String, holders: Vec<i64>, cancel: Cancel, tx: tmpsc::UnboundedSender<Cmd> },
     Disconnected(Option<String>),
     Status(Status),
     Progress { done: usize, total: usize },
@@ -26,50 +80,70 @@ pub enum Event {
     Note(String),
 }
 
-/// What the UI asks for.
 pub enum Cmd {
-    Connect,
     Disconnect,
     Stop,
     ReadMarks(job::Registration),
     Cut { contours: Vec<Contour>, settings: Settings, registration: Option<job::Registration> },
 }
 
-/// The UI's side of the worker.
 pub struct Link {
-    tx: tmpsc::UnboundedSender<Cmd>,
+    tx: Option<tmpsc::UnboundedSender<Cmd>>,
     rx: mpsc::Receiver<Event>,
-    /// Set while connected: Stop flips it so a running job aborts at once.
     cancel: Option<Cancel>,
+    // Independent of the per-job flag. A disconnect requested during a
+    // failing status poll must survive the old command channel being dropped.
+    closing: Arc<AtomicBool>,
+}
+
+fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
 }
 
 impl Link {
-    pub fn spawn(ctx: Context) -> Link {
-        let (tx, cmd_rx) = tmpsc::unbounded_channel();
-        let (ev_tx, rx) = mpsc::channel();
-        std::thread::spawn(move || worker(cmd_rx, ev_tx, ctx));
-        Link { tx, rx, cancel: None }
+    pub fn spawn(ctx: Context, target: Target) -> Link {
+        let (tx, rx) = mpsc::channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let requested = closing.clone();
+        std::thread::spawn(move || {
+            let send = |e: Event| {
+                let _ = tx.send(e);
+                ctx.request_repaint();
+            };
+            let result = runtime().and_then(|rt| rt.block_on(worker(target, &send, &requested)));
+            send(Event::Disconnected(result.err().map(|e| format!("{e:#}"))));
+        });
+        Link { tx: None, rx, cancel: None, closing }
     }
 
-    pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(cmd);
+    pub fn send(&self, cmd: Cmd) -> bool {
+        if self.closing.load(Ordering::SeqCst) { return false; }
+        if matches!(cmd, Cmd::Disconnect) { self.closing.store(true, Ordering::SeqCst); }
+        self.tx.as_ref().is_some_and(|tx| tx.send(cmd).is_ok())
     }
 
-    /// Aborts a running job (the worker then sends stop) or stops an idle machine.
     pub fn stop(&self, cutting: bool) {
         match (&self.cancel, cutting) {
             (Some(c), true) => c.store(true, Ordering::SeqCst),
-            _ => self.send(Cmd::Stop),
+            _ => { self.send(Cmd::Stop); }
         }
     }
 
-    /// Everything that arrived since the last call.
     pub fn drain(&mut self) -> Vec<Event> {
-        let events: Vec<Event> = self.rx.try_iter().collect();
+        let mut events: Vec<Event> = self.rx.try_iter().collect();
+        if self.closing.load(Ordering::SeqCst) {
+            events.retain(|e| matches!(e, Event::Disconnected(_)));
+        }
         for e in &events {
             match e {
-                Event::Connected { cancel, .. } => self.cancel = Some(cancel.clone()),
-                Event::Connecting | Event::Disconnected(_) => self.cancel = None,
+                Event::Connected { cancel, tx, .. } => {
+                    self.cancel = Some(cancel.clone());
+                    self.tx = Some(tx.clone());
+                }
+                Event::Connecting | Event::Disconnected(_) => {
+                    self.cancel = None;
+                    self.tx = None;
+                }
                 _ => {}
             }
         }
@@ -81,117 +155,146 @@ fn machine_error(e: anyhow::Error) -> String {
     if e.is::<Cancelled>() { "Stopped".to_string() } else { format!("{e:#}") }
 }
 
-fn worker(mut rx: tmpsc::UnboundedReceiver<Cmd>, tx: mpsc::Sender<Event>, ctx: Context) {
-    let send = move |e: Event| {
-        let _ = tx.send(e);
-        ctx.request_repaint();
-    };
-    let Ok(rt) = tokio::runtime::Runtime::new() else {
-        send(Event::Disconnected(Some("Couldn't start the Bluetooth worker".into())));
-        return;
-    };
-    rt.block_on(async move {
-        let mut cutter: Option<Cutter> = None;
+enum Session {
+    Bluetooth(Cutter),
+    Usb(usb::Cutter),
+}
+
+impl Session {
+    async fn open(target: &Target) -> anyhow::Result<(Self, String, Vec<i64>)> {
+        match target {
+            Target::Bluetooth(d) => {
+                let (c, model, holders) = connect(&d.id).await?;
+                Ok((Self::Bluetooth(c), model, holders))
+            }
+            Target::Usb(d) => {
+                let c = usb::Cutter::connect(&d.id)?;
+                let model = c.model().to_owned();
+                Ok((Self::Usb(c), model, vec![]))
+            }
+        }
+    }
+
+    fn cancel(&self) -> &Cancel {
+        match self {
+            Self::Bluetooth(c) => &c.cancel,
+            Self::Usb(c) => &c.cancel,
+        }
+    }
+
+    async fn status(&mut self) -> anyhow::Result<Status> {
+        match self {
+            Self::Bluetooth(c) => c.status().await,
+            Self::Usb(c) => c.status(),
+        }
+    }
+
+    async fn close(self) {
+        if let Self::Bluetooth(c) = self {
+            let _ = c.disconnect().await;
+        }
+    }
+
+    async fn cut(
+        &mut self, contours: &[Contour], settings: &Settings,
+        registration: Option<job::Registration>, send: &(impl Fn(Event) + Sync),
+    ) -> anyhow::Result<()> {
+        match self {
+            Self::Usb(c) => {
+                ensure!(registration.is_none(), "Four-mark jobs require a CAMEO 5 Alpha.");
+                c.run_job(settings, contours, |done, total| send(Event::Progress { done, total }))
+            }
+            Self::Bluetooth(c) => {
+                let plan = match registration {
+                    Some(reg) => job::build_registered(settings, contours, reg),
+                    None => job::build(settings, contours),
+                }?;
+                c.run_job(&plan, settings.mat, &mut |p| send(match p {
+                    Progress::Batch { done, total } => Event::Progress { done, total },
+                    Progress::ReadingMarks => Event::ReadingMarks,
+                    Progress::MarksRead => Event::MarksRead,
+                    Progress::Paused => Event::Paused(true),
+                    Progress::Resumed => Event::Paused(false),
+                })).await
+            }
+        }
+    }
+}
+
+async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &AtomicBool) -> anyhow::Result<()> {
+    let mut opened = Session::open(&target).await.context("Couldn't connect")?;
+    loop {
+        let (mut cutter, model, holders) = opened;
+        if closing.load(Ordering::SeqCst) {
+            cutter.close().await;
+            return Ok(());
+        }
+        // A cut queued during a failed poll must never run after reconnect.
+        let (tx, mut rx) = tmpsc::unbounded_channel();
+        send(Event::Connected { model, holders, tx, cancel: cutter.cancel().clone() });
         let mut tick = tokio::time::interval(Duration::from_secs(2));
-        loop {
+        let lost = loop {
             tokio::select! {
                 cmd = rx.recv() => {
-                    let Some(cmd) = cmd else { break };
                     match cmd {
-                        Cmd::Connect => {
-                            send(Event::Connecting);
-                            match connect().await {
-                                Ok((c, model, holders)) => {
-                                    send(Event::Connected { model, holders, cancel: c.cancel.clone() });
-                                    cutter = Some(c);
-                                    tick.reset_immediately();
-                                }
-                                Err(e) => send(Event::Disconnected(Some(format!("Couldn't connect: {e:#}")))),
-                            }
+                        None | Some(Cmd::Disconnect) => {
+                            cutter.close().await;
+                            return Ok(());
                         }
-                        Cmd::Disconnect => {
-                            if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
-                            send(Event::Disconnected(None));
-                        }
-                        Cmd::Stop => if let Some(c) = cutter.as_mut() {
+                        Some(Cmd::Stop) => if let Session::Bluetooth(c) = &mut cutter {
                             match c.stop().await {
                                 Ok(()) => send(Event::Note("Stop sent".into())),
                                 Err(e) => send(Event::Note(format!("Stop failed: {e:#}"))),
                             }
                         },
-                        Cmd::ReadMarks(reg) => {
-                            let Some(c) = cutter.as_mut() else {
-                                send(Event::ScanDone(Err("Not connected".into())));
-                                continue;
+                        Some(Cmd::ReadMarks(reg)) => {
+                            let result = match &mut cutter {
+                                Session::Bluetooth(c) => {
+                                    send(Event::ReadingMarks);
+                                    c.read_marks(reg).await.map_err(machine_error)
+                                }
+                                Session::Usb(_) => Err("Four-mark jobs require a CAMEO 5 Alpha.".into()),
                             };
-                            send(Event::ReadingMarks);
-                            let result = c.read_marks(reg).await.map_err(machine_error);
-                            c.cancel.store(false, Ordering::SeqCst);
+                            cutter.cancel().store(false, Ordering::SeqCst);
                             send(Event::ScanDone(result));
                             tick.reset_immediately();
                         }
-                        Cmd::Cut { contours, settings, registration } => {
-                            let Some(c) = cutter.as_mut() else {
-                                send(Event::JobDone(Err("Not connected".into())));
-                                continue;
-                            };
-                            let plan = match registration {
-                                Some(reg) => job::build_registered(&settings, &contours, reg),
-                                None => job::build(&settings, &contours),
-                            };
-                            let r = match plan {
-                                Ok(j) => {
-                                    let s2 = send.clone();
-                                    c.run_job(&j, settings.mat, &mut move |p| s2(match p {
-                                        Progress::Batch { done, total } => Event::Progress { done, total },
-                                        Progress::ReadingMarks => Event::ReadingMarks,
-                                        Progress::MarksRead => Event::MarksRead,
-                                        Progress::Paused => Event::Paused(true),
-                                        Progress::Resumed => Event::Paused(false),
-                                    })).await.map_err(machine_error)
-                                }
-                                Err(e) => Err(format!("{e:#}")),
-                            };
-                            c.cancel.store(false, Ordering::SeqCst);
-                            send(Event::JobDone(r));
+                        Some(Cmd::Cut { contours, settings, registration }) => {
+                            let result = cutter.cut(&contours, &settings, registration, send).await;
+                            cutter.cancel().store(false, Ordering::SeqCst);
+                            if target.is_usb() && result.is_err() {
+                                // A partial transmission may be buffered. Don't poll or retry.
+                                return result;
+                            }
+                            send(Event::JobDone(result.map_err(machine_error)));
                             tick.reset_immediately();
                         }
                     }
                 }
-                _ = tick.tick() => if let Some(c) = cutter.as_mut() {
-                    let r = c.status().await;
-                    if c.verbose { eprintln!("status poll: {r:?}"); }
-                    match r {
-                        Ok(s) => send(Event::Status(s)),
-                        Err(e) => {
-                            // Idle only (a cut holds the worker), so it is safe to
-                            // reconnect: nothing is resumed, the user sends again.
-                            send(Event::Connecting);
-                            send(Event::Note("The machine dropped the link. Reconnecting…".into()));
-                            if let Some(c) = cutter.take() { let _ = c.disconnect().await; }
-                            let mut again = None;
-                            for _ in 0..3 {
-                                tokio::time::sleep(Duration::from_secs(2)).await;
-                                if let Ok(ok) = connect().await {
-                                    again = Some(ok);
-                                    break;
-                                }
-                            }
-                            match again {
-                                Some((c, model, holders)) => {
-                                    send(Event::Connected { model, holders, cancel: c.cancel.clone() });
-                                    send(Event::Note("Reconnected after the link dropped".into()));
-                                    cutter = Some(c);
-                                    tick.reset_immediately();
-                                }
-                                None => send(Event::Disconnected(Some(format!("Lost the machine: {e:#}")))),
-                            }
-                        }
-                    }
+                _ = tick.tick() => match cutter.status().await {
+                    Ok(s) => send(Event::Status(s)),
+                    Err(e) => break e,
                 }
             }
+        };
+        drop(rx);
+        cutter.close().await;
+        if closing.load(Ordering::SeqCst) { return Ok(()); }
+        if target.is_usb() {
+            return Err(lost.context("USB disconnected. Check the cutter and reconnect."));
         }
-    });
+        send(Event::Connecting);
+        let mut again = None;
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if closing.load(Ordering::SeqCst) { return Ok(()); }
+            if let Ok(ok) = Session::open(&target).await {
+                again = Some(ok);
+                break;
+            }
+        }
+        opened = again.ok_or_else(|| lost.context("Lost the Bluetooth connection"))?;
+    }
 }
 
 // Use the peripheral identifier assigned by this Mac. It is only a lookup
@@ -216,8 +319,8 @@ fn another_instance_running() -> bool {
             .any(|pid| pid != std::process::id()))
 }
 
-async fn connect() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
-    let result = connect_and_identify().await;
+async fn connect(id: &str) -> anyhow::Result<(Cutter, String, Vec<i64>)> {
+    let result = connect_and_identify(id).await;
     #[cfg(target_os = "macos")]
     if result.is_err() && another_instance_running() {
         anyhow::bail!("Save your work, quit extra copies of Cameo Craft and try Connect again.");
@@ -225,11 +328,13 @@ async fn connect() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
     result
 }
 
-async fn connect_and_identify() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
+async fn connect_and_identify(id: &str) -> anyhow::Result<(Cutter, String, Vec<i64>)> {
+    #[cfg(target_os = "macos")]
     let path = remembered_cutter();
+    #[cfg(target_os = "macos")]
     let hint = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
     let verbose = std::env::var_os("CAMEO_VERBOSE").is_some();
-    let mut c = Cutter::connect_with_hint(None, 10, verbose, hint.as_deref()).await?;
+    let mut c = Cutter::connect_id(id, 10, verbose).await?;
     match identify(&mut c).await {
         Ok((model, holders)) => {
             #[cfg(target_os = "macos")]
@@ -252,14 +357,13 @@ async fn connect_and_identify() -> anyhow::Result<(Cutter, String, Vec<i64>)> {
 async fn identify(c: &mut Cutter) -> anyhow::Result<(String, Vec<i64>)> {
     let reply = c.query("FG").await.context("CAMEO didn't answer. Quit Silhouette Studio and retry")?;
     let model = parse_model(&reply)?;
-    let holders = parse_numbers(&c.esc_query(Esc::Tool).await.context("reading the tool holders")?);
-    ensure!(!holders.is_empty(), "invalid tool holder reply");
+    let holders = parse_holders(&c.esc_query(Esc::Tool).await.context("reading the tool holders")?)?;
     Ok((model, holders))
 }
 
 fn parse_model(reply: &[u8]) -> anyhow::Result<String> {
     let name = std::str::from_utf8(reply)?.trim_end_matches('\x03').trim();
-    ensure!(name.to_ascii_uppercase().starts_with("CAMEO"), "unexpected machine identification");
+    ensure!(job::supports_registration(name), "Expected a CAMEO 5 Alpha over Bluetooth.");
     Ok(name.to_owned())
 }
 
@@ -274,18 +378,35 @@ mod tests {
     #[test]
     fn only_a_model_reply_identifies_a_cameo() {
         assert_eq!(parse_model(b"CAMEO 5 ALPHA V1.02    \x03").unwrap(), "CAMEO 5 ALPHA V1.02");
-        for other in [b"2\x03".as_slice(), b" 2, 0\x03", b"\x03", b"another device\x03"] {
+        for other in [b"2\x03".as_slice(), b" 2, 0\x03", b"\x03", b"another device\x03", b"CAMEO 2 V1.60\x03", b"CAMEO 5\x03"] {
             assert!(parse_model(other).is_err());
         }
+    }
+
+    #[test]
+    fn disconnect_intent_survives_a_dropped_command_channel() {
+        let (link, commands, _) = test_link();
+        drop(commands);
+        assert!(!link.send(Cmd::Disconnect));
+        assert!(link.closing.load(Ordering::SeqCst));
+        assert!(!link.send(Cmd::Stop));
     }
 
     #[test]
     fn a_reconnect_clears_the_previous_cutters_cancel_handle() {
         let (tx, _cmd_rx) = tmpsc::unbounded_channel();
         let (ev_tx, rx) = mpsc::channel();
-        let mut link = Link { tx, rx, cancel: Some(Cancel::default()) };
+        let mut link = Link { tx: Some(tx), rx, closing: Default::default(), cancel: Some(Cancel::default()) };
         ev_tx.send(Event::Connecting).unwrap();
         link.drain();
         assert!(link.cancel.is_none());
+        assert!(!link.send(Cmd::Stop));
     }
+}
+
+#[cfg(test)]
+pub(super) fn test_link() -> (Link, tmpsc::UnboundedReceiver<Cmd>, Cancel) {
+    let (tx, rx) = tmpsc::unbounded_channel();
+    let cancel = Cancel::default();
+    (Link { tx: Some(tx), rx: mpsc::channel().1, closing: Default::default(), cancel: Some(cancel.clone()) }, rx, cancel)
 }

@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use btleplug::api::{Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType};
 #[cfg(target_os = "macos")]
 use btleplug::api::{CentralState, RetrievePeripheralsOptions};
-use btleplug::platform::{Manager, Peripheral};
+use btleplug::platform::{Adapter, Manager, Peripheral};
 use futures::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -14,6 +14,9 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep, timeout, Instant};
 use uuid::Uuid;
+
+mod discovery;
+pub use discovery::{discover, Device};
 
 fn uuid(s: &str) -> Uuid {
     Uuid::parse_str(s).expect("static uuid")
@@ -24,6 +27,57 @@ fn matches_name(filter: Option<&str>, local: Option<&str>, advertised: Option<&s
         Some(needle) => name.to_lowercase().contains(&needle.to_lowercase()),
         None => name.to_uppercase().starts_with("CAMEO"),
     })
+}
+
+fn matches_id(selected: Option<&str>, id: &str) -> bool {
+    selected.is_none_or(|target| id == target)
+}
+
+async fn open_adapter() -> Result<Adapter> {
+    let manager = bounded(Duration::from_secs(10), "opening Bluetooth", Manager::new()).await??;
+    let adapter = bounded(Duration::from_secs(10), "listing adapters", manager.adapters())
+        .await
+        .map_err(|e| {
+            // CoreBluetooth answers the first adapter request only once the
+            // Bluetooth permission is decided; a rebuilt (re-signed) app
+            // can lose its grant and can't show the prompt from a terminal.
+            if cfg!(target_os = "macos") {
+                e.context(
+                    "macOS hasn't given this build Bluetooth access: open the app once from Finder to get \
+                     the prompt, or allow it in System Settings → Privacy & Security → Bluetooth",
+                )
+            } else {
+                e
+            }
+        })?
+        .map_err(|e| match e {
+            btleplug::Error::PermissionDenied if cfg!(target_os = "macos") => {
+                anyhow!("allow Bluetooth access in System Settings → Privacy & Security → Bluetooth")
+            }
+            other => other.into(),
+        })?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no Bluetooth adapter"))?;
+    #[cfg(target_os = "macos")]
+    if matches!(timeout(Duration::from_secs(2), adapter.adapter_state()).await, Ok(Ok(CentralState::PoweredOff))) {
+        bail!("turn on Bluetooth in System Settings and try again");
+    }
+    Ok(adapter)
+}
+
+#[cfg(target_os = "macos")]
+async fn known_cutters(adapter: &Adapter, preferred: Option<&str>) -> Result<Vec<Peripheral>> {
+    let preferred = preferred.and_then(|s| Uuid::parse_str(s.trim()).ok());
+    let options = RetrievePeripheralsOptions {
+        services: Some(vec![uuid(protocol::SERVICE)]),
+        identifiers: preferred.map(|id| vec![id.into()]),
+    };
+    let mut devices = bounded(Duration::from_secs(3), "checking known devices", adapter.retrieve_peripherals(options)).await??;
+    if let Some(id) = preferred {
+        devices.sort_by_key(|dev| dev.id() != id.into());
+    }
+    Ok(devices)
 }
 
 /// Set to true (from any thread) to abort a running `send`/`wait_ready`;
@@ -60,7 +114,6 @@ impl Cutter {
     }
 
     /// An opaque, host-local identifier suitable for the next connection.
-    #[cfg(target_os = "macos")]
     pub fn identifier(&self) -> String {
         match &self.transport {
             Transport::Bluetooth { dev, .. } => dev.id().to_string(),
@@ -74,8 +127,25 @@ impl Cutter {
     pub async fn connect_with_hint(
         name: Option<&str>, scan_secs: u64, verbose: bool, preferred: Option<&str>,
     ) -> Result<Cutter> {
+        Self::connect_matching(name, scan_secs, verbose, preferred, None).await
+    }
+
+    /// Open only the selected peripheral, even if another cutter has the
+    /// same name or service. Use this for reconnects as well as first opens.
+    pub async fn connect_id(id: &str, scan_secs: u64, verbose: bool) -> Result<Cutter> {
+        if id.trim().is_empty() {
+            bail!("a Bluetooth peripheral identifier is required");
+        }
+        Self::connect_matching(None, scan_secs, verbose, None, Some(id)).await
+    }
+
+    async fn connect_matching(
+        name: Option<&str>, scan_secs: u64, verbose: bool, preferred: Option<&str>, selected: Option<&str>,
+    ) -> Result<Cutter> {
         #[cfg(not(target_os = "macos"))]
         let _ = preferred;
+        // Apply the same hard filter before either path can call open().
+        let is_target = |p: &Peripheral| matches_id(selected, &p.id().to_string());
         // CoreBluetooth never times out a connect or a property read on its
         // own, so every step here is bounded: a stuck step fails with a
         // message instead of hanging the caller.
@@ -85,54 +155,19 @@ impl Cutter {
             }
         };
         step("opening the adapter");
-        let manager = bounded(Duration::from_secs(10), "opening Bluetooth", Manager::new()).await??;
-        let adapter = bounded(Duration::from_secs(10), "listing adapters", manager.adapters())
-            .await
-            .map_err(|e| {
-                // CoreBluetooth answers the first adapter request only once the
-                // Bluetooth permission is decided; a rebuilt (re-signed) app
-                // can lose its grant and can't show the prompt from a terminal.
-                if cfg!(target_os = "macos") {
-                    e.context(
-                        "macOS hasn't given this build Bluetooth access: open the app once from Finder to get \
-                         the prompt, or allow it in System Settings → Privacy & Security → Bluetooth",
-                    )
-                } else {
-                    e
-                }
-            })?
-            .map_err(|e| match e {
-                btleplug::Error::PermissionDenied if cfg!(target_os = "macos") => {
-                    anyhow!("allow Bluetooth access in System Settings → Privacy & Security → Bluetooth")
-                }
-                other => other.into(),
-            })?
-            .into_iter()
-            .next()
-            .ok_or_else(|| anyhow!("no Bluetooth adapter"))?;
+        let adapter = open_adapter().await?;
         let service = uuid(protocol::SERVICE);
         #[cfg(target_os = "macos")]
         let mut attempted = Vec::new();
         #[cfg(target_os = "macos")]
         {
-            if matches!(timeout(Duration::from_secs(2), adapter.adapter_state()).await, Ok(Ok(CentralState::PoweredOff))) {
-                bail!("turn on Bluetooth in System Settings and try again");
-            }
             // A connected cutter can stop advertising. CoreBluetooth can
             // still identify it by its service, even without a local name.
             // Open our own connection to receive callbacks for this app.
             step("checking for a known CAMEO on macOS");
-            let preferred = preferred.and_then(|s| Uuid::parse_str(s.trim()).ok());
-            let options = RetrievePeripheralsOptions {
-                services: Some(vec![service]),
-                identifiers: preferred.map(|id| vec![id.into()]),
-            };
-            match timeout(Duration::from_secs(3), adapter.retrieve_peripherals(options)).await {
-                Ok(Ok(mut devices)) => {
-                    if let Some(id) = preferred {
-                        devices.sort_by_key(|dev| dev.id() != id.into());
-                    }
-                    for dev in devices {
+            match known_cutters(&adapter, selected.or(preferred)).await {
+                Ok(devices) => {
+                    for dev in devices.into_iter().filter(is_target) {
                         if name.is_some() {
                             let Ok(Ok(Some(props))) = timeout(Duration::from_secs(2), dev.properties()).await else { continue };
                             if !matches_name(name, props.local_name.as_deref(), props.advertisement_name.as_deref()) {
@@ -147,8 +182,7 @@ impl Cutter {
                         }
                     }
                 }
-                Ok(Err(e)) => step(&format!("existing link lookup failed: {e}")),
-                Err(_) => step("existing link lookup timed out"),
+                Err(e) => step(&format!("existing link lookup failed: {e}")),
             }
         }
         step("scanning");
@@ -163,7 +197,7 @@ impl Cutter {
         let candidates = loop {
             let (mut svc, mut named) = (Vec::new(), Vec::new());
             let peripherals = bounded(Duration::from_secs(5), "listing devices", adapter.peripherals()).await??;
-            for p in peripherals {
+            for p in peripherals.into_iter().filter(is_target) {
                 let Ok(Ok(Some(props))) = timeout(Duration::from_secs(2), p.properties()).await else { continue };
                 // Retrieval can populate the scan list with an offline
                 // cutter. Retry it only after a new advertisement arrives.
@@ -186,7 +220,7 @@ impl Cutter {
             if !svc.is_empty() || !named.is_empty() {
                 name_since.get_or_insert_with(Instant::now);
             }
-            let waited = cfg!(target_os = "macos")
+            let waited = selected.is_some() || cfg!(target_os = "macos")
                 || name_since.is_some_and(|t| t.elapsed() > Duration::from_secs(4));
             if !svc.is_empty() || (!named.is_empty() && (waited || Instant::now() > deadline)) {
                 for (n, p) in &named {
@@ -197,6 +231,9 @@ impl Cutter {
             }
             if Instant::now() > deadline {
                 timeout(Duration::from_secs(3), adapter.stop_scan()).await.ok();
+                if selected.is_some() {
+                    bail!("selected CAMEO not found. Check its Bluetooth light and scan again.");
+                }
                 bail!("no CAMEO found in {scan_secs}s. Check its Bluetooth light and quit other cutter apps.");
             }
             sleep(Duration::from_millis(300)).await;
@@ -438,10 +475,21 @@ impl Cutter {
         self.check_cancel()
     }
 
+    // A job confirmed against an earlier idle poll must not queue itself
+    // behind a paused or busy cutter and start later without confirmation.
+    async fn check_start(&mut self) -> Result<()> {
+        self.check_cancel()?;
+        let status = self.status().await?;
+        if status != Status::Ready {
+            bail!("machine not ready: {status:?}");
+        }
+        self.check_cancel()
+    }
+
     /// A stand-alone optical check never configures a tool or emits a path.
     /// Each actual cut must acquire a new registration for the loaded sheet.
     pub async fn read_marks(&mut self, reg: Registration) -> Result<()> {
-        self.wait_ready(Duration::from_secs(5)).await?;
+        self.check_start().await?;
         self.verify_alpha().await?;
         let mat = reg.mat();
         let result = async {
@@ -456,14 +504,14 @@ impl Cutter {
 
     /// Read the sheet once, after setup and before the first path of any pass.
     pub async fn run_job(&mut self, j: &Job, mat: Mat, on: &mut (dyn FnMut(Progress) + Send)) -> Result<()> {
-        self.wait_ready(Duration::from_secs(5)).await?;
+        self.check_start().await?;
         if let Some((reg, _)) = &j.registration {
             if reg.mat() != mat {
                 bail!("the mat changed after preparing registration");
             }
             self.verify_alpha().await?;
         }
-        let tools = protocol::parse_numbers(&self.esc_query(Esc::Tool).await?);
+        let tools = protocol::parse_holders(&self.esc_query(Esc::Tool).await?)?;
         let t1 = tools.first().copied().unwrap_or(0);
         if t1 != 2 {
             bail!("expected the AutoBlade in holder 1, found {}", protocol::tool_name(t1));

@@ -1,8 +1,9 @@
 # Included features
 
 Cameo Craft lets you design a project, print a sheet and cut it on a
-Silhouette CAMEO 5 Alpha. You can work offline through **Cut Preview**.
-Connect over Bluetooth LE when you want to read marks or cut.
+Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
+(experimental). You can work offline through **Cut Preview**.
+[Choose a machine](README.md#choose-a-machine) when ready to cut.
 
 [Project guide](README.md) · [Roadmap](ROADMAP.md)
 
@@ -75,22 +76,28 @@ machine.
 
 | Output | Behaviour |
 | --- | --- |
-| **Cut · Tool 1** | Sends the paths to the AutoBlade in holder 1. [Cut by colour](README.md#cut-by-colour) runs one fill or line colour at a time without changing the saved design or print sheet. |
+| **Cut · Tool 1** | Uses the Alpha’s AutoBlade in holder 1 or the CAMEO 2’s manual blade. [Cut by colour](README.md#cut-by-colour) runs one fill or line colour at a time without changing the saved design or print sheet. |
 | **Skip** | Leaves the object out of the machine job. Its artwork can still print. Pictures never reach the blade. |
 | **Sketch · Tool 2** | Saves the pen assignment. **Any Sketch shape blocks sending the design**, even outside the chosen colour. Choose Skip to leave it out, or Cut only if you want the blade to follow it. [Pen output is planned](ROADMAP.md#planned). |
 
+- **Machines** lets you connect multiple USB and Bluetooth cutters, see their
+  status and select one destination at a time. Each retains its own setup.
 - **Mat and material** settings cover 12 × 12 and 12 × 24 inch mats.
   The [larger mat still needs a hardware check](ROADMAP.md#hardware-verification).
   Choose copy paper, light or heavy cardstock, adhesive vinyl, heat transfer
   vinyl, sticker paper or Custom. Adjust depth, force, speed, acceleration,
-  1–5 passes and optional 1 mm overlap on closed shapes.
+  1–5 passes and optional 1 mm overlap on closed shapes. On the CAMEO 2,
+  set depth manually, use speed 1–10 and force 1–33. Acceleration and
+  four-mark registration are Alpha-only.
 - **Test cut** makes a 10 mm square on unmarked material.
   [Print and cut](README.md#print-and-cut-on-a-cameo-5-alpha) uses four
   registration marks. On marked sheets, **Read marks** replaces the test
   square and checks alignment without cutting. Sending scans again and stops
   before cutting if the scan fails.
-- **Send to machine** checks readiness, the AutoBlade and path bounds before
-  cutting. Confirm the job, follow progress or use **Stop**.
+- **Send to machine** checks readiness and path bounds. The Alpha also
+  checks the AutoBlade. On USB, confirm mat, home position and manual
+  blade depth. **Stop sending** can leave buffered cuts in progress.
+  Cancel on the CAMEO 2 touchscreen to stop motion.
 
 ## Desktop and command line
 

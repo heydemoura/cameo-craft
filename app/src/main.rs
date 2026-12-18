@@ -1,4 +1,4 @@
-//! A design and cut studio for the CAMEO 5 Alpha. Craft owns the window,
+//! A design and cut studio for Silhouette CAMEO cutters. Craft owns the window,
 //! dock and canvas. Machine access goes through the cameo5a core.
 
 mod canvas;
@@ -10,6 +10,7 @@ mod doc;
 mod files;
 mod inspector;
 mod machine;
+mod machines;
 mod menus;
 mod about;
 mod arrange;
@@ -38,7 +39,7 @@ use craft::egui::{self, Ui};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::choice::{Segmented, Switch};
+use craft::ui::choice::{Checkbox, Segmented, Switch};
 use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::contract::CommandSet as _;
 use craft::ui::contract::{Entry, LabelScheme};
@@ -221,22 +222,12 @@ struct Studio {
     command_states: Tracked<CommandStates>,
     view: View,
     tool: Tool,
-    mat: JobMat,
-    // cut settings, as f64 for the slider fields
-    material: usize,
-    depth: f64,
-    force: f64,
-    speed: f64,
-    accel: f64,
-    passes: f64,
-    overlap: bool,
     offset_mm: f64,
     offset_round: bool,
     weed_margin: Option<f64>,
     weed_lines: weed::Lines,
-    link: Option<Link>,
-    conn: Conn,
-    status: Option<Status>,
+    machines: machines::Machines,
+    checked_setup: bool,
     cutting: bool,
     paused: bool,
     progress: Option<(usize, usize)>,
@@ -307,7 +298,6 @@ enum MarkRead {
 
 impl Studio {
     fn new() -> Studio {
-        let m = MATERIALS[0];
         Studio {
             env: chrome::appearance(craft::theme::Mode::Dark),
             dock: None,
@@ -333,21 +323,12 @@ impl Studio {
             command_states: Tracked::new(CommandStates::new()),
             view: View::default(),
             tool: Tool::Select,
-            mat: JobMat::M12x12,
-            material: 0,
-            depth: m.depth as f64,
-            force: m.force as f64,
-            speed: m.speed as f64,
-            accel: 3.0,
-            passes: m.passes as f64,
-            overlap: true,
             offset_mm: 2.0,
             offset_round: true,
             weed_margin: Some(5.0),
             weed_lines: weed::Lines::None,
-            link: None,
-            conn: Conn::Off,
-            status: None,
+            machines: machines::Machines::default(),
+            checked_setup: false,
             cutting: false,
             paused: false,
             progress: None,
@@ -390,7 +371,7 @@ impl Studio {
     }
 
     fn mat_area(&self) -> (f64, f64) {
-        self.mat.area_mm()
+        self.machine().setup.mat.area_mm()
     }
 
     fn choose_tool(&mut self, tool: Tool) {
@@ -469,14 +450,15 @@ impl Studio {
     }
 
     fn settings(&self) -> Settings {
+        let setup = self.machine().setup;
         Settings {
-            mat: self.mat,
-            speed: self.speed.round() as u8,
-            force: self.force.round() as u8,
-            accel: self.accel.round() as u8,
+            mat: setup.mat,
+            speed: setup.speed.round() as u8,
+            force: setup.force.round() as u8,
+            accel: setup.accel.round() as u8,
             offset: 18,
-            depth: self.depth.round() as u8,
-            overlap: if self.overlap { 1.0 } else { 0.0 },
+            depth: setup.depth.round() as u8,
+            overlap: if setup.overlap { 1.0 } else { 0.0 },
         }
     }
 
@@ -486,7 +468,7 @@ impl Studio {
             Job::Test => test_cut(),
             Job::ReadMarks => return vec![],
         };
-        let n = if job == Job::Test { 1 } else { self.passes.round().max(1.0) as usize };
+        let n = if job == Job::Test { 1 } else { self.machine().setup.passes.round().max(1.0) as usize };
         (0..n).flat_map(|_| once.clone()).collect()
     }
 
@@ -500,24 +482,24 @@ impl Studio {
         if self.cutting {
             return Err("Wait for the current job to finish.".into());
         }
-        let Conn::On { model, holders } = &self.conn else { return Err("Connect to the machine first.".into()) };
-        if self.marks.enabled && !supports_registration(model) {
+        let Conn::On { model, holders } = &self.machine().conn else { return Err("Connect to the machine first.".into()) };
+        if self.marks.enabled && (self.machine().usb() || !supports_registration(model)) {
             return Err("Reading registration marks requires a CAMEO 5 Alpha.".into());
         }
-        match self.status {
+        match self.machine().status {
             Some(Status::Ready) => {}
             Some(Status::NoMat) => return Err("Load the mat on the machine.".into()),
             Some(s) => return Err(format!("The machine isn't ready ({s:?}).")),
             None => return Err("Reading the machine's status…".into()),
         }
-        let registration = self.marks.registration(self.paper.area(), self.mat)?;
+        let registration = self.marks.registration(self.paper.area(), self.machine().setup.mat)?;
         if job == Job::ReadMarks {
             return registration.map(Cmd::ReadMarks).ok_or_else(|| "Enable registration marks in Page Setup.".into());
         }
         if job == Job::Test && registration.is_some() {
             return Err("Use Read marks to check a printed sheet.".into());
         }
-        if holders.first() != Some(&2) {
+        if !self.machine().usb() && holders.first() != Some(&2) {
             return Err("Put the AutoBlade in holder 1.".into());
         }
         if job == Job::Design && self.doc.shapes.iter().any(|x| !matches!(x.kind, Kind::Picture(_)) && x.output == doc::Output::Sketch) {
@@ -532,7 +514,16 @@ impl Studio {
         {
             return Err("Move cut paths inside the red border and clear of the hatched corners in Design.".into());
         }
-        Ok(Cmd::Cut { contours, settings: self.settings(), registration })
+        let settings = self.settings();
+        if self.machine().usb() {
+            if !(1..=10).contains(&settings.speed) || !(1..=33).contains(&settings.force) {
+                return Err("Use speed 1–10 and force 1–33 on a CAMEO 2.".into());
+            }
+            if !contours.iter().flatten().all(|(x, y)| x.is_finite() && y.is_finite()) {
+                return Err("Check the cut coordinates.".into());
+            }
+        }
+        Ok(Cmd::Cut { contours, settings, registration })
     }
 
     fn path_problem(&self, cs: &[doc::Contour]) -> Option<String> {
@@ -549,7 +540,7 @@ impl Studio {
             });
         }
         let (w, h) = self.mat_area();
-        let margin = if self.overlap { 1.0 } else { 0.0 };
+        let margin = if self.machine().setup.overlap { 1.0 } else { 0.0 };
         let out = cs.iter().flatten().any(|&(x, y)| x < margin || y < margin || x > w - margin || y > h - margin);
         out.then(|| "Part of the design is outside the cut area.".into())
     }
@@ -562,7 +553,14 @@ impl Studio {
                 return;
             }
         };
-        let Some(link) = &self.link else { return };
+        if self.machine().usb() && !std::mem::take(&mut self.checked_setup) {
+            self.note = "Check the mat, carriage and manual blade first.".into();
+            return;
+        }
+        if !self.machine().link.as_ref().is_some_and(|l| l.send(command)) {
+            self.note = "Connection lost. Reconnect before sending.".into();
+            return;
+        }
         self.cutting = true;
         self.paused = false;
         self.progress = None;
@@ -572,43 +570,32 @@ impl Studio {
             _ if self.marks.enabled => "Preparing to read registration marks…",
             _ => "Cutting…",
         }.into();
-        link.send(command);
-    }
-
-    fn events(&mut self) {
-        let Some(link) = &mut self.link else { return };
-        for e in link.drain() {
-            self.machine_event(e);
-        }
     }
 
     fn machine_event(&mut self, e: Event) {
+        self.machine_mut().update(&e);
         let check_only = matches!(e, Event::ScanDone(_));
         match e {
-            Event::Connecting => {
-                self.status = None;
+            Event::Connecting | Event::Disconnected(_) => {
                 self.confirm = None;
+                self.checked_setup = false;
                 self.mark_read = None;
-                self.conn = Conn::Connecting;
-                self.note = "Looking for the CAMEO…".into();
-            }
-            Event::Connected { model, holders, .. } => {
-                self.note = format!("Connected to {model}");
-                self.conn = Conn::On { model, holders };
-            }
-            Event::Disconnected(why) => {
-                self.conn = Conn::Off;
-                self.confirm = None;
-                self.mark_read = None;
-                self.status = None;
+                self.progress = None;
+                self.paused = false;
                 self.cutting = false;
-                self.note = why.unwrap_or_else(|| "Disconnected".into());
+                self.note = match e {
+                    Event::Disconnected(why) => why.unwrap_or_else(|| "Disconnected".into()),
+                    _ => "Bluetooth connection lost. Reconnecting to the same cutter…".into(),
+                };
+            }
+            Event::Connected { model, .. } => {
+                self.note = format!("Connected to {model}");
             }
             Event::Status(s) => {
                 if s != Status::Ready && matches!(self.mark_read, Some(MarkRead::Checked)) {
                     self.mark_read = None;
                 }
-                self.status = Some(s);
+                if s != Status::Ready { self.checked_setup = false; }
             }
             Event::Progress { done, total } => self.progress = Some((done, total)),
             Event::ReadingMarks => {
@@ -628,7 +615,6 @@ impl Studio {
                 self.paused = false;
                 self.progress = None;
                 // The worker requests fresh status immediately after every operation.
-                self.status = None;
                 self.note = match r {
                     Ok(()) if check_only => {
                         self.mark_read = Some(MarkRead::Checked);
@@ -947,35 +933,6 @@ fn icon(name: &'static str) -> IconId {
     IconId::new(name)
 }
 
-fn machine_panel(ui: &mut Ui, s: &mut Studio) {
-    match s.conn.clone() {
-        Conn::Off => {
-            Text::new("Not connected").show(ui);
-            if Button::new("Connect").variant(Variant::PRIMARY).show(ui).clicked() {
-                let ctx = ui.ctx().clone();
-                s.link.get_or_insert_with(|| Link::spawn(ctx)).send(Cmd::Connect);
-                s.conn = Conn::Connecting;
-            }
-        }
-        Conn::Connecting => {
-            Text::new("Looking for the CAMEO…").show(ui);
-        }
-        Conn::On { model, holders } => {
-            Text::new(model).show(ui);
-            Text::new(format!("Holder 1: {}", machine::holder_name(&holders))).show(ui);
-            let (txt, tone) = status_words(s);
-            Notice::new(tone, txt).show(ui);
-            ui.add_enabled_ui(!s.cutting, |ui| {
-                if Button::new("Disconnect").show(ui).clicked()
-                    && let Some(l) = &s.link
-                {
-                    l.send(Cmd::Disconnect);
-                }
-            });
-        }
-    }
-}
-
 fn status_words(s: &Studio) -> (String, Tone) {
     // The worker suspends idle polls while a job owns the reply stream.
     // Do not show the previous Ready response as live during a scan.
@@ -987,7 +944,11 @@ fn status_words(s: &Studio) -> (String, Tone) {
             _ => ("Cutting…".into(), Tone::Info),
         };
     }
-    match s.status {
+    idle_status(s.machine().status)
+}
+
+fn idle_status(status: Option<Status>) -> (String, Tone) {
+    match status {
         Some(Status::Ready) => ("Ready".into(), Tone::Good),
         Some(Status::Busy) => ("Busy".into(), Tone::Info),
         Some(Status::NoMat) => ("No mat loaded".into(), Tone::Warn),
@@ -1131,17 +1092,20 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
+    Section::fixed("Machines").show(ui, |ui, _| machines::panel(ui, s));
     Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
     Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
-    Section::fixed("Machine").show(ui, |ui, _| machine_panel(ui, s));
     Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
     Section::fixed("Cut").show(ui, |ui, _| cut_controls(ui, s));
 }
 
 fn cut_settings(ui: &mut Ui, s: &mut Studio) {
     let entries: Vec<Entry<usize>> = MATERIALS.iter().enumerate().map(|(i, m)| Entry::new(i, m.name)).collect();
+    let usb = s.machine().usb();
+    let enabled = !s.cutting && s.confirm.is_none();
+    let s = &mut s.machine_mut().setup;
     let before = s.material;
-    ui.add_enabled_ui(!s.cutting && s.confirm.is_none(), |ui| {
+    ui.add_enabled_ui(enabled, |ui| {
         Select::new("Material", Bind::bound(&mut s.material), &entries).sizing(Sizing::FillWidth).show(ui);
         if s.material != before {
             let m = MATERIALS[s.material];
@@ -1150,9 +1114,9 @@ fn cut_settings(ui: &mut Ui, s: &mut Studio) {
         let snapshot = (s.depth, s.force, s.speed, s.passes);
         FieldGroup::new("Cut settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
             for (label, value, range) in [
-                ("Blade depth", &mut s.depth, 0.0..=10.0),
-                ("Force", &mut s.force, 1.0..=40.0),
-                ("Speed", &mut s.speed, 1.0..=30.0),
+                (if usb { "Set blade to" } else { "Blade depth" }, &mut s.depth, 0.0..=10.0),
+                ("Force", &mut s.force, 1.0..=if usb { 33.0 } else { 40.0 }),
+                ("Speed", &mut s.speed, 1.0..=if usb { 10.0 } else { 30.0 }),
                 ("Passes", &mut s.passes, 1.0..=5.0),
             ] {
                 Field::new(label).show(ui, |ui, _| {
@@ -1165,7 +1129,9 @@ fn cut_settings(ui: &mut Ui, s: &mut Studio) {
             }
         });
         Section::new("More").initially_open(false).show(ui, |ui, _| {
-            SliderField::new("Acceleration", Bind::bound(&mut s.accel), 1.0..=10.0).step(1.0).show(ui);
+            if !usb {
+                SliderField::new("Acceleration", Bind::bound(&mut s.accel), 1.0..=10.0).step(1.0).show(ui);
+            }
             Switch::new(Bind::bound(&mut s.overlap)).label("Overlap closed shapes by 1 mm").show(ui);
         });
         if snapshot != (s.depth, s.force, s.speed, s.passes) {
@@ -1186,13 +1152,20 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             Progress::indeterminate().label("Registration scan").show(ui);
         } else {
             let (done, total) = s.progress.unwrap_or((0, 1));
-            Progress::new(done as f32 / total.max(1) as f32).label("Cut progress").show(ui);
+            if s.machine().usb() {
+                let state = if done == total { "Sent. Waiting for the cutter." } else { "Sending over USB…" };
+                Notice::new(Tone::Warn, format!("{state} To stop the blade, cancel on the touchscreen.")).show(ui);
+            }
+            Progress::new(done as f32 / total.max(1) as f32)
+                .label(if s.machine().usb() { "USB transfer" } else { "Cut progress" }).show(ui);
         }
         if s.paused {
             Notice::new(Tone::Warn, "Paused on the machine. Resume there, or press Stop.").show(ui);
         }
     } else if let Some(job) = s.confirm {
         let question = match job {
+            Job::Test if s.machine().usb() => "Cut a 10 mm test square?".to_owned(),
+            Job::Design if s.machine().usb() => format!("Cut {}?", s.cut_filter.summary(&s.doc)),
             Job::ReadMarks => "Read all four marks? The mat will move. Nothing will be cut.".to_owned(),
             Job::Test => "Cut a 10 mm test square? Check that the mat with your material is loaded.".to_owned(),
             Job::Design => {
@@ -1205,8 +1178,18 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             }
         };
         let why = s.blocked(job);
-        let enabled = why.is_none();
-        Notice::new(if enabled { Tone::Info } else { Tone::Warn }, why.unwrap_or(question)).announce(Politeness::Polite).show(ui);
+        let ready = why.is_none();
+        Notice::new(if ready { Tone::Info } else { Tone::Warn }, why.unwrap_or(question))
+            .title(s.machine().name()).announce(Politeness::Polite).show(ui);
+        if ready && !s.machine().usb() {
+            Text::new(s.machine().detail()).show(ui);
+        }
+        if ready && s.machine().usb() {
+            let depth = s.settings().depth;
+            Text::new(format!("Load the mat, check the head is parked left and set the blade to {depth} by hand.")).show(ui);
+            Checkbox::new(Bind::bound(&mut s.checked_setup)).label("I checked the mat, head and blade").show(ui);
+        }
+        let enabled = ready && (!s.machine().usb() || s.checked_setup);
         Row::new().wrap(true).show(ui, |ui, _| {
             let action = if job == Job::ReadMarks { "Read now" } else { "Cut now" };
             if Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked() {
@@ -1233,34 +1216,39 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Send to machine").variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
+                s.checked_setup = false;
                 s.confirm = Some(Job::Design);
             }
             let (check, title) = if s.marks.enabled { (Job::ReadMarks, "Read marks") } else { (Job::Test, "Test cut") };
             if Button::new(title).enabled(s.blocked(check).is_none()).show(ui).clicked() {
+                s.checked_setup = false;
                 s.confirm = Some(check);
             }
         });
     }
-    stop_button(ui, s);
+    if !s.machine().usb() || s.cutting { stop_button(ui, s); }
 }
 
 fn stop_button(ui: &mut Ui, s: &mut Studio) {
-    let stoppable = matches!(s.conn, Conn::On { .. });
-    if Button::new("Stop").variant(Variant::DANGER).enabled(stoppable).show(ui).clicked()
-        && let Some(l) = &s.link
+    let usb = s.machine().usb();
+    let stoppable = matches!(s.machine().conn, Conn::On { .. }) && (!usb || s.cutting);
+    let label = if usb { "Stop sending" } else { "Stop" };
+    if Button::new(label).variant(Variant::DANGER).enabled(stoppable).show(ui).clicked()
+        && let Some(l) = &s.machine().link
     {
         l.stop(s.cutting);
-        s.note = "Stopping…".into();
+        s.confirm = None;
+        s.note = if usb { "Cancel on the touchscreen to stop the blade." } else { "Stopping…" }.into();
     }
 }
 
 fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     let entries = [Entry::new(JobMat::M12x12, "12 × 12 in mat"), Entry::new(JobMat::M12x24, "12 × 24 in mat")];
-    let before = s.mat;
+    let before = s.machine().setup.mat;
     ui.add_enabled_ui(!s.cutting, |ui| {
-        Select::new("Mat", Bind::bound(&mut s.mat), &entries).sizing(Sizing::FillWidth).show(ui);
+        Select::new("Mat", Bind::bound(&mut s.machine_mut().setup.mat), &entries).sizing(Sizing::FillWidth).show(ui);
     });
-    if s.mat != before {
+    if s.machine().setup.mat != before {
         s.view.refit();
         s.confirm = None;
         s.mark_read = None;
@@ -1287,8 +1275,11 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
         Text::new("The page extends beyond the cut area. Paths stay at actual size.").show(ui);
     }
     if s.marks.enabled {
-        match s.marks.registration((pw, ph), s.mat) {
+        match s.marks.registration((pw, ph), s.machine().setup.mat) {
             Err(reason) => { Notice::new(Tone::Warn, reason).show(ui); }
+            Ok(_) if s.machine().usb() => {
+                Notice::new(Tone::Warn, "Four marks require a CAMEO 5 Alpha. For a plain cut, turn off marks in Page Setup.").show(ui);
+            }
             Ok(_) => { Text::new("Place the printed sheet at the top left of the mat. Send reads all four marks before cutting.").show(ui); }
         }
     }
@@ -1390,7 +1381,7 @@ impl ShellApp for Studio {
     }
 
     fn ui(&mut self, ui: &mut Ui) {
-        self.events();
+        self.events(ui.ctx());
         if self.print_job.as_ref().is_some_and(|job| job.is_finished()) {
             let job = self.print_job.take().unwrap();
             match job.join() {
@@ -1416,8 +1407,7 @@ impl ShellApp for Studio {
             self.open_any(p);
         }
         if std::mem::take(&mut self.auto_connect) {
-            self.conn = Conn::Connecting;
-            self.link.get_or_insert_with(|| Link::spawn(ctx.clone())).send(Cmd::Connect);
+            self.find_machines(&ctx, true);
         }
         if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
             ctx.input(|i| {
@@ -1523,7 +1513,7 @@ impl ShellApp for Studio {
         if self.files.close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        if self.print_job.is_some() || self.cutting || matches!(self.conn, Conn::Connecting) {
+        if self.print_job.is_some() || self.cutting || self.machines.working() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
     }
@@ -1604,8 +1594,8 @@ mod tests {
 
     fn ready_sheet() -> Studio {
         let mut s = with_rectangle();
-        s.conn = Conn::On { model: "CAMEO 5 ALPHA V1.02".into(), holders: vec![2, 0] };
-        s.status = Some(Status::Ready);
+        s.machine_mut().conn = Conn::On { model: "CAMEO 5 ALPHA V1.02".into(), holders: vec![2, 0] };
+        s.machine_mut().status = Some(Status::Ready);
         s.marks.enabled = true;
         s
     }
@@ -1629,7 +1619,7 @@ mod tests {
         let ink = || print_sheet::sheet_pdf(&s.doc, &s.marks, 210., 297., true);
         let print = ink();
         s.cut_filter = CutFilter::One(Fill, colour);
-        s.passes = 2.;
+        s.machines.active_mut().setup.passes = 2.;
         let once = [original[0].world(), original[3].world()].concat();
         assert_eq!(s.cut_filter.paths(&s.doc), once);
         assert_eq!(s.cut_filter.summary(&s.doc), "2 shapes (fill #1948B3)");
@@ -1690,22 +1680,22 @@ mod tests {
     fn read_marks_alone_needs_a_ready_alpha_but_no_design_or_blade() {
         let mut s = ready_sheet();
         s.doc.shapes.clear();
-        s.conn = Conn::On { model: "CAMEO 5 ALPHA".into(), holders: vec![0, 0] };
+        s.machine_mut().conn = Conn::On { model: "CAMEO 5 ALPHA".into(), holders: vec![0, 0] };
         assert!(matches!(s.prepare(Job::ReadMarks), Ok(Cmd::ReadMarks(_))));
         assert!(s.prepare(Job::Design).is_err());
         for status in [None, Some(Status::NoMat), Some(Status::Busy), Some(Status::Paused)] {
-            s.status = status;
+            s.machine_mut().status = status;
             assert!(s.prepare(Job::ReadMarks).is_err());
         }
-        s.status = Some(Status::Ready);
-        s.conn = Conn::Off;
+        s.machine_mut().status = Some(Status::Ready);
+        s.machine_mut().conn = Conn::Off;
         assert!(s.prepare(Job::ReadMarks).is_err());
     }
 
     #[test]
     fn every_marked_design_job_carries_one_scan_even_after_a_successful_check() {
         let mut s = ready_sheet();
-        s.passes = 2.;
+        s.machine_mut().setup.passes = 2.;
         let Cmd::ReadMarks(checked) = s.prepare(Job::ReadMarks).unwrap() else { panic!() };
         s.machine_event(Event::ScanDone(Ok(())));
         assert!(matches!(s.mark_read, Some(MarkRead::Checked)));
@@ -1732,7 +1722,7 @@ mod tests {
         assert!(s.prepare(Job::ReadMarks).is_err());
         assert!(s.prepare(Job::Design).is_err());
         s.marks.thickness_mm = 0.5;
-        s.conn = Conn::On { model: "CAMEO 5".into(), holders: vec![2] };
+        s.machine_mut().conn = Conn::On { model: "CAMEO 5".into(), holders: vec![2] };
         assert!(s.prepare(Job::ReadMarks).is_err());
         assert!(s.prepare(Job::Design).is_err());
         s.marks.enabled = false;
@@ -1777,7 +1767,7 @@ mod tests {
         assert!(s.view.show_grid);
         s.run(chrome::Action::Duplicate);
         assert_eq!(s.doc.cut_contours(), paths);
-        s.mat = JobMat::M12x24;
+        s.machine_mut().setup.mat = JobMat::M12x24;
         s.set_preview(false);
         assert_eq!(s.view.zoom(), zoom);
         assert_eq!(s.paper.area(), (210.0, 297.0));
@@ -1914,12 +1904,12 @@ mod tests {
     #[test]
     fn a_hidden_confirmation_rechecks_the_current_mat_before_sending() {
         let mut s = with_rectangle();
-        s.conn = Conn::On { model: String::new(), holders: vec![2] };
-        s.status = Some(Status::Ready);
-        s.mat = JobMat::M12x24;
+        s.machine_mut().conn = Conn::On { model: String::new(), holders: vec![2] };
+        s.machine_mut().status = Some(Status::Ready);
+        s.machine_mut().setup.mat = JobMat::M12x24;
         s.doc.shapes[0].y = 400.0;
         assert!(s.blocked(Job::Design).is_none());
-        s.mat = JobMat::M12x12;
+        s.machine_mut().setup.mat = JobMat::M12x12;
         s.start(Job::Design);
         assert!(!s.cutting);
         assert_eq!(s.note, "Part of the design is outside the cut area.");
