@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
-#[command(version, about = "Drive a Silhouette CAMEO 5 Alpha over Bluetooth LE")]
+#[command(version, about = "Silhouette cutter tools")]
 struct Cli {
     /// Print every BLE write/notification as hex
     #[arg(short, long, global = true)]
@@ -21,6 +21,10 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Inspect a CAMEO 2 over USB or preview a job without moving the cutter
+    #[cfg(feature = "usb")]
+    #[command(subcommand)]
+    Usb(Usb),
     /// Identify, tool, status and position (read-only)
     Info,
     /// Print the machine status
@@ -50,8 +54,65 @@ enum Cmd {
     },
 }
 
+#[cfg(feature = "usb")]
+#[derive(Subcommand)]
+enum Usb {
+    /// List the exact IDs available for the status command
+    List,
+    /// Check firmware and readiness without sending a job
+    Status { id: String },
+    /// Print the job bytes offline. Blade depth is set on the tool.
+    Preview {
+        svg: PathBuf,
+        #[arg(long, value_enum, default_value = "12x12")]
+        mat: job::Mat,
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(1..=10))]
+        speed: u8,
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(1..=33))]
+        force: u8,
+        #[arg(long, default_value_t = 1.0)]
+        overlap: f64,
+    },
+}
+
+#[cfg(feature = "usb")]
+fn inspect_usb(command: &Usb) -> Result<()> {
+    use cameo5a::usb;
+    match command {
+        Usb::List => {
+            let devices = usb::discover()?;
+            if devices.is_empty() {
+                eprintln!("No CAMEO 2 found on USB.");
+            }
+            for device in devices {
+                println!("{}\tCAMEO 2 · {}", device.id, device.label);
+            }
+        }
+        Usb::Status { id } => {
+            let mut cutter = usb::Cutter::connect(id)?;
+            let status = cutter.status()?;
+            println!("{} · {status:?} (check mat and blade manually)", cutter.model());
+        }
+        Usb::Preview { svg, mat, speed, force, overlap } => {
+            let settings = job::Settings {
+                mat: *mat, speed: *speed, force: *force, overlap: *overlap,
+                offset: 18, accel: 3, depth: 1,
+            };
+            let contours = svg::load(svg, 0.05, (0., 0.))?;
+            for write in usb::build(&settings, &contours)? {
+                println!("{}", protocol::hex(&write));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    #[cfg(feature = "usb")]
+    if let Cmd::Usb(command) = &cli.cmd {
+        return inspect_usb(command);
+    }
     if let Cmd::Cut { svg: path, settings, x, y, tolerance, dry_run, yes } = &cli.cmd {
         let contours = svg::load(path, *tolerance, (*x, *y))?;
         let points: usize = contours.iter().map(Vec::len).sum();
@@ -98,6 +159,8 @@ async fn run_ble(cli: &Cli, job: Option<job::Job>) -> Result<()> {
     let mut c = Cutter::connect(cli.name.as_deref(), cli.scan, cli.verbose).await?;
     let result = async {
         match &cli.cmd {
+            #[cfg(feature = "usb")]
+            Cmd::Usb(_) => unreachable!("USB commands use a separate transport"),
             Cmd::Status => println!("{:?}", c.status().await?),
             Cmd::Stop => {
                 c.stop().await?;

@@ -4,11 +4,12 @@ version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 authors = ["Heyde Moura"]
-description = "Drive a Silhouette CAMEO 5 Alpha over BLE"
+description = "Drive a Silhouette CAMEO 5 Alpha over BLE or CAMEO 2 over USB"
 
 [features]
 default = ["ble"]
 ble = ["dep:btleplug", "dep:tokio", "dep:futures", "dep:uuid"]
+usb = ["dep:nusb"]
 gui = ["ble", "dep:eframe", "dep:rfd"]
 
 [[bin]]
@@ -20,6 +21,7 @@ required-features = ["gui"]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 usvg = "0.48"
+nusb = { version = "0.2.9", optional = true }
 btleplug = { version = "0.13.6", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"], optional = true }
 futures = { version = "0.3", optional = true }
