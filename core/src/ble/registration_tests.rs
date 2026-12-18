@@ -11,6 +11,8 @@ enum Reply {
     Idle,
     Cancel,
     WrongModel,
+    AlreadyPaused,
+    MalformedHolder,
     BadMat,
     UnloadedAfterScan,
 }
@@ -32,10 +34,11 @@ fn fixture(mode: Reply) -> (Cutter, tokio::task::JoinHandle<Vec<String>>) {
             if bytes == Esc::Status.bytes() {
                 log.push("status".into());
                 let unloaded = scanned && matches!(mode, Reply::UnloadedAfterScan);
-                reply.send(vec![if unloaded { b'2' } else { b'0' }, ETX]).unwrap();
+                reply.send(vec![if unloaded { b'2' } else if matches!(mode, Reply::AlreadyPaused) { b'3' } else { b'0' }, ETX]).unwrap();
             } else if bytes == Esc::Tool.bytes() {
                 log.push("tool".into());
-                reply.send(b" 2, 0\x03".to_vec()).unwrap();
+                let tools = if matches!(mode, Reply::MalformedHolder) { b" ?, 2\x03" } else { b" 2, 0\x03" };
+                reply.send(tools.to_vec()).unwrap();
             } else if bytes == Esc::Stop.bytes() {
                 log.push("stop".into());
             } else {
@@ -148,4 +151,25 @@ async fn no_acknowledgment_or_invalid_frame_cannot_count_as_success() {
     }
     let (_, mut disconnected) = mpsc::unbounded_channel();
     assert!(registration_reply(&mut disconnected, &cancel, Duration::from_secs(1)).await.is_err());
+}
+
+#[tokio::test]
+async fn two_cutters_keep_their_replies_cancellation_and_motion_separate() {
+    let ((cancelled, first, _), (completed, second, _)) =
+        tokio::join!(run(Reply::Cancel, true), run(Reply::Read, true));
+    assert!(cancelled.unwrap_err().is::<Cancelled>());
+    assert_eq!(first.iter().filter(|s| *s == "stop").count(), 2);
+    assert!(!first.iter().any(|s| s.starts_with(['M', 'D'])));
+    completed.unwrap();
+    assert!(!second.iter().any(|s| s == "stop"));
+    assert_eq!(second.iter().filter(|s| *s == "D1000,1400").count(), 2);
+}
+
+#[tokio::test]
+async fn a_new_cut_will_not_wait_on_an_earlier_pause_or_skip_a_damaged_holder_field() {
+    for mode in [Reply::AlreadyPaused, Reply::MalformedHolder] {
+        let (result, log, _) = timeout(Duration::from_secs(2), run(mode, false)).await.unwrap();
+        assert!(result.is_err());
+        assert!(log.iter().all(|command| command == "status" || command == "tool"));
+    }
 }

@@ -80,6 +80,14 @@ pub fn tool_name(code: i64) -> &'static str {
     }
 }
 
+/// A missing or malformed field must never shift holder 2 into position 1.
+pub fn parse_holders(reply: &[u8]) -> Result<Vec<i64>> {
+    let Some(bytes) = reply.strip_suffix(&[ETX]) else { bail!("Incomplete tool reply") };
+    std::str::from_utf8(bytes)?.split(',')
+        .map(|s| s.trim().parse::<u8>().map(i64::from).map_err(|_| anyhow::anyhow!("Invalid tool reply")))
+        .collect()
+}
+
 /// Parse a reply like `"  1000,  1000,    10\x03"` into numbers.
 pub fn parse_numbers(reply: &[u8]) -> Vec<i64> {
     String::from_utf8_lossy(reply)
@@ -261,7 +269,10 @@ mod tests {
     #[test]
     fn replies() {
         assert_eq!(parse_numbers(b"  1000,  1000,    10\x03"), vec![1000, 1000, 10]);
-        assert_eq!(parse_numbers(b" 2, 0\x03"), vec![2, 0]);
+        assert_eq!(parse_holders(b" 2, 0\x03").unwrap(), vec![2, 0]);
+        for bad in [b"?,2\x03".as_slice(), b",2\x03", b"2,0", b"2,0\x03,2\x03"] {
+            assert!(parse_holders(bad).is_err());
+        }
         assert_eq!(Status::parse(b"0\x03"), Status::Ready);
         assert_eq!(Status::parse(b"3\x03"), Status::Paused);
     }
