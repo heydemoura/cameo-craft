@@ -1,0 +1,102 @@
+# Included features
+
+Cameo Craft lets you design a project, print a sheet and cut it on a
+Silhouette CAMEO 5 Alpha. You can work offline through **Cut Preview**.
+Connect over Bluetooth LE when you want to read marks or cut.
+
+[Project guide](README.md) · [Roadmap](ROADMAP.md)
+
+## Open and save artwork
+
+| File | What you can do |
+| --- | --- |
+| `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. Curved text requires the v2 format. Other projects still save as v1. |
+| SVG | Import path outlines as one shape. Convert text to paths first. The importer discards fill, stroke styling and layer structure. |
+| PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to give it a separate cut outline. |
+| PDF | Place up to 20 pages as separate pictures on the same sheet. They can overlap. Oversized pages shrink to fit. Rendering is limited to 300 dpi and 6,000 pixels on the longest side. |
+
+[Print or save a PDF](README.md#design-and-print) of the sheet. **Print**
+opens the system print dialog on macOS and the PDF viewer on Linux and
+Windows. Print at actual size to preserve dimensions. Cut guides stay off
+the sheet unless you enable **Page Setup → Print → Print the cut lines too**.
+
+## Draw and edit
+
+- **Page Setup** starts at A4. Choose a preset or custom size, orientation
+  and units. Zoom, fit the page to the window, show the grid or snap to 1 mm.
+- In the **Design** command field, type a tool name or a command such as
+  `fit`, `snap`, `group` or `preview` and press Enter.
+- **Draw** rectangles, ellipses, lines, polygons and stars. Use
+  [Freehand](README.md#design-and-print) for strokes with adjustable
+  smoothing and optional closure.
+- [Edit points](README.md#edit-points) on one ungrouped vector at a time.
+  Add, move or delete points, including points around a hole. Enter
+  coordinates in millimetres for precise placement.
+- **Text** uses installed fonts. Adjust size and letter spacing, or
+  [curve a single line](README.md#curve-text) up to a full circle in either
+  direction. The text stays editable.
+- **Style** sets fill and line colours independently. Use the picker, hex
+  values or swatches. **Select by colour** finds matching objects. Shift-click
+  adds matches, and a matching group member selects the whole group.
+
+## Arrange the page
+
+- **Objects** lists the front object first. Change stacking order, group
+  objects or nest groups. Selecting a member selects its outer group.
+  Ungroup it to edit individual parts.
+- **Edit** lets you undo, redo and copy between designs in the app.
+  **Paste** keeps the original coordinates. **Paste in front** shifts
+  the copy 2 mm right and 2 mm up.
+- **Transform** sets position and size in millimetres, locks proportions,
+  rotates and mirrors. **Align** works against the selection or page.
+  Distribute three or more objects with equal gaps across or down.
+- **Replicate** previews duplicates, mirrored copies, rotated copies and
+  grids. Fill the page with copies or cancel before applying.
+- [Nest on page](README.md#nest-designs-on-the-page) packs existing objects
+  by their rectangular bounds. Set the gap and margin and allow optional
+  90° turns. Group pictures with their traces to keep them together.
+
+## Prepare cut paths
+
+| Task | Where to start |
+| --- | --- |
+| Cut around a picture | [Trace](README.md#check-the-cut) with **Image lines** for interior detail or **Silhouettes** for outside edges. Adjust smoothing and speck removal. Add 0–10 mm of cut padding without resizing the print. |
+| Combine shapes | **Modify → Combine** offers Weld, Intersect, Subtract, Subtract all, Crop and Divide. [Exclude or make a compound path](README.md#make-holes-and-remove-overlaps) to remove overlaps or create holes. **Detach lines** separates outlines. |
+| Add a border | **Modify → Offset** adds an inner or outer outline up to 10 mm from a closed shape. Round the corners if needed. Set the original to **Skip** to cut only the new outline. |
+| Fill an area with dots | **Modify → Stipple** fills one closed shape with staggered rows. Set spacing and dot radius. The centres avoid holes, but edges can cross outlines. New dots use Cut and the original keeps its output. |
+| Place holes along edges | [Rhinestones](README.md#make-a-rhinestone-template) spaces holes along outer and inner outlines using a diameter and minimum gap. The original switches to Skip. |
+| Remove excess vinyl | [Weeding](README.md#weed-vinyl) adds a box with optional row and column cuts in clear gaps between objects. |
+
+## Preview, print and cut
+
+**Cut Preview** shows the mat and red cut paths. Turn off **Show artwork** to
+inspect the paths alone. Each object's output determines what reaches the
+machine.
+
+| Output | Behaviour |
+| --- | --- |
+| **Cut · Tool 1** | Sends the paths to the AutoBlade in holder 1. [Cut by colour](README.md#cut-by-colour) runs one fill or line colour at a time without changing the saved design or print sheet. |
+| **Skip** | Leaves the object out of the machine job. Its artwork can still print. Pictures never reach the blade. |
+| **Sketch · Tool 2** | Saves the pen assignment. **Any Sketch shape blocks sending the design**, even outside the chosen colour. Choose Skip to leave it out, or Cut only if you want the blade to follow it. [Pen output is planned](ROADMAP.md#planned). |
+
+- **Mat and material** settings cover 12 × 12 and 12 × 24 inch mats.
+  The [larger mat still needs a hardware check](ROADMAP.md#hardware-verification).
+  Choose copy paper, light or heavy cardstock, adhesive vinyl, heat transfer
+  vinyl, sticker paper or Custom. Adjust depth, force, speed, acceleration,
+  1–5 passes and optional 1 mm overlap on closed shapes.
+- **Test cut** makes a 10 mm square on unmarked material.
+  [Print and cut](README.md#print-and-cut-on-a-cameo-5-alpha) uses four
+  registration marks. On marked sheets, **Read marks** replaces the test
+  square and checks alignment without cutting. Sending scans again and stops
+  before cutting if the scan fails.
+- **Send to machine** checks readiness, the AutoBlade and path bounds before
+  cutting. Confirm the job, follow progress or use **Stop**.
+
+## Desktop and command line
+
+[Desktop packages](README.md#desktop-releases) target Linux x64, Windows x64
+and macOS on Intel and Apple Silicon. The separate
+[`cameo5a` command line](https://github.com/heydemoura/cameo-craft/blob/main/core/README.md)
+supports `info`, `status`, `stop` and SVG cutting. Running
+`cameo5a cut design.svg` previews the commands offline. Sending requires
+`--yes`.
