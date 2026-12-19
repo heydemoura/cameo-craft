@@ -85,6 +85,8 @@ pub(super) enum Action {
     Snap,
     #[command(label = "Reset workspace")]
     Reset,
+    #[command(label = "AI agents (MCP)")]
+    Agents,
     #[command(label = "About Cameo Craft")]
     About,
     #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
@@ -202,6 +204,7 @@ impl Studio {
             Action::Fit => self.view.refit(),
             Action::Grid => self.view.show_grid = !self.view.show_grid,
             Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
+            Action::Agents => self.reveal = Some(super::Panel::Agents),
             Action::About => {
                 self.dialogs_host.open(crate::about::dialog());
             }
@@ -390,6 +393,7 @@ fn parse(input: &str) -> Option<Command> {
         "rect" => Command::Tool(Tool::Rect),
         "design" => Command::View(Action::Design),
         "cut preview" | "preview" => Command::View(Action::Preview),
+        "agents" | "mcp" => Command::View(Action::Agents),
         "page setup" => Command::View(Action::Setup),
         "print" => Command::View(Action::Print),
         "fit" => Command::View(Action::Fit),
@@ -475,6 +479,10 @@ pub(super) fn status_bar(ui: &mut Ui, s: &mut Studio) {
     };
     Bar::new("Status", BarKind::Status)
         .trailing(|ui, _| {
+            if s.agents.enabled() && !s.preview {
+                Button::command(Action::Agents).painted(s.agents.status()).variant(Variant::GHOST).show(ui);
+                Divider::vertical().show(ui);
+            }
             if let Some((x, y)) = s.view.pointer {
                 let cursor = if !s.preview && s.paper.inches() {
                     format!("X {:.3}   Y {:.3} in", x / 25.4, y / 25.4)

@@ -71,6 +71,55 @@ For a full-page sticker sheet, place it first and then enable registration marks
 White and transparent image margins can extend into the hatched areas. If the
 artwork itself overlaps a reserved area, the app tells you which object to move.
 
+## Connect an AI agent with MCP
+
+Open **Design → AI agents** (also under **View** or type `mcp` in the
+command field). Turn on **Allow agents on this design**. Choose **Copy MCP
+configuration**, merge the `cameo-craft` entry into your client's MCP settings
+and reconnect. Clients with a command field can use the installed executable
+and a single argument, `--mcp`. For example, on macOS with the app in Applications
+
+```json
+{
+  "mcpServers": {
+    "cameo-craft": {
+      "command": "/Applications/Cameo Craft.app/Contents/MacOS/cameo-craft",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Keep the desktop window open. The stdio process connects to the one shared
+window under the same user account. Only enable access for a design you want
+to share. Local processes running as you can use the connection while it is
+enabled. The agent can see object names, geometry and colours. The panel
+shows the client name it reports and recent activity. **Pause access** blocks
+tool calls. Switching access off, starting a new design or opening another
+project ends the session. Access starts off on each launch. If the client
+can't connect, check that only one client is using the window.
+
+| Tool | What to ask the agent |
+| --- | --- |
+| `get_document` | Read the page size, revision and up to 100 objects, then use `next_offset` for more. |
+| `draw_shapes` | Add up to 128 rectangles, ellipses, stars, polygons, lines or paths in one edit. |
+| `trace_image` | Trace a placed picture by `picture_id` or send a PNG or JPEG up to 4 MiB in `image_base64`. Choose `lines` for internal detail or `silhouette` for outer contours. |
+
+Measurements are millimetres from the top left. Each successful drawing or
+trace is one Undo step. Select a trace in **Properties** to refine it. A trace
+of a placed picture keeps its position and leaves the print layer intact.
+The tools cannot open file paths, fetch URLs, save projects or operate the
+cutter. They are unavailable during Cut Preview. Review output assignments
+and overlapping paths yourself before starting any cut.
+
+For a live test, share a blank A4 page and run the
+[Python SDK example](examples/mcp_check.py) with the desktop executable path.
+It draws a badge, traces a heart and checks both edits.
+
+```sh
+uv run examples/mcp_check.py /path/to/cameo-craft
+```
+
 ## Edit points
 
 Choose **Draw → Edit points** (**N**) and select one ungrouped vector shape.
