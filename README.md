@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="https://cameocraft.github.io/"><strong>Project page</strong></a> ·
-  <a href="https://cameocraft.github.io/#downloads"><strong>Download for Windows, macOS or Linux</strong></a>
+  <a href="https://github.com/heydemoura/cameo-craft/releases/latest"><strong>Download for Windows, macOS or Linux</strong></a>
 </p>
 
 A desktop design-and-cut app for the CAMEO 5 Alpha over Bluetooth LE and
@@ -331,14 +331,8 @@ are several, choose one in Cut Preview.
 
 ## Desktop releases
 
-Set the app version in `app/Cargo.toml` and update the matching package in
-`Cargo.lock` before tagging. In GitHub, publish a release or prerelease
-for that commit. The [Desktop releases](https://github.com/heydemoura/cameo-craft/blob/main/.github/workflows/release.yml)
-workflow builds the tagged source. Drafts and tag pushes alone do not
-start builds.
-
-Once all four packages pass their startup checks, the workflow attaches
-the following files and `SHA256SUMS.txt` to that release.
+The [latest stable release](https://github.com/heydemoura/cameo-craft/releases/latest)
+includes four desktop packages and `SHA256SUMS.txt`.
 
 | Download | Contents |
 | --- | --- |
@@ -348,16 +342,24 @@ the following files and `SHA256SUMS.txt` to that release.
 | `Cameo-Craft-macos-x86_64.zip` | macOS app for Intel |
 
 Each archive includes the licences, this README, the [feature guide](FEATURES.md)
-and the [roadmap](ROADMAP.md). The macOS bundles use ad-hoc signing without
-notarization. The Windows executable is unsigned. The desktop packages omit
-the separate `core` CLI.
+and the [roadmap](ROADMAP.md). The Windows executable is unsigned. The
+desktop packages omit the separate `core` CLI.
 
-To test a commit, choose **Actions → Desktop releases → Run workflow**
-and select its branch or tag. Download the packages from that run for
-seven days. A manual run never changes a release. To retry publication,
-rerun the original release workflow. It replaces only the five named
-assets. Keep release assets mutable so GitHub can attach them after
-publication.
+### Preparing a release
+
+Set the desktop version in `app/Cargo.toml`, `Cargo.lock` and
+`app/macos/Info.plist` before tagging. Choose **Actions → Desktop releases
+→ Run workflow** and select the tag. The workflow runs each package on
+its target platform and keeps the build artifacts for seven days.
+
+For a signed release, sign the two Mac apps with Developer ID, notarize
+them with Apple and staple the tickets. Verify both apps after extracting
+the final archives. Generate `SHA256SUMS.txt` from the four final packages
+and attach all five files to the draft before publishing.
+
+Manual runs leave releases unchanged. Publishing an empty release starts
+an automatic build that uses ad hoc signatures for macOS. The workflow
+keeps existing packages when the release already has `SHA256SUMS.txt`.
 
 ## Window controls
 
