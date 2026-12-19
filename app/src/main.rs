@@ -12,6 +12,7 @@ mod inspector;
 mod machine;
 mod machines;
 mod menus;
+mod mcp;
 mod about;
 mod arrange;
 mod ops;
@@ -76,6 +77,7 @@ enum Panel {
     Design,
     Replicate,
     PageSetup,
+    Agents,
     Send,
 }
 
@@ -95,6 +97,7 @@ impl PanelSpecs<Panel> for Specs {
             Panel::Design => ("Properties", "settings"),
             Panel::Replicate => ("Replicate", "copy"),
             Panel::PageSetup => ("Page Setup", "ruler"),
+            Panel::Agents => ("AI agents", "settings"),
             Panel::Send => ("Send", "scissors"),
         };
         let spec = PanelSpec::new(name).icon(icon(glyph).into());
@@ -125,11 +128,13 @@ fn workspace(sizes: &DockSizes, preview: bool) -> Arc<Workspace<Panel>> {
         return Arc::new(Workspace::new(Layout::new(Some(root), vec![])));
     }
     let tools = Column::new(vec![Group::new(vec![Panel::Tools], 0)]).with_steps(2);
-    let side = Column::new(vec![Group::new(vec![Panel::Objects], 0), Group::new(vec![Panel::PageSetup, Panel::Design, Panel::Replicate], 0)])
-        .with_width(sizes.column);
+    // Leave room for the fourth tab without shortening Properties and Replicate.
+    let inspector_width = sizes.column + 2.0 * sizes.strip;
+    let side = Column::new(vec![Group::new(vec![Panel::Objects], 0), Group::new(vec![Panel::PageSetup, Panel::Design, Panel::Replicate, Panel::Agents], 0)])
+        .with_width(inspector_width);
     let centre = Node::split(
         Axis::X,
-        SplitSize::FixedSecond(sizes.column),
+        SplitSize::FixedSecond(inspector_width),
         Node::tabs(vec![Panel::Canvas], 0),
         Node::dock(DockEdge::End, vec![side]),
     );
@@ -216,6 +221,7 @@ struct Studio {
     trace_request: Option<TraceSource>,
     padding_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
+    agents: mcp::Agents,
     doc: Doc,
     files: files::Files,
     menus: menus::Menus,
@@ -317,6 +323,7 @@ impl Studio {
             trace_request: None,
             padding_gesture: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
+            agents: Default::default(),
             doc: Doc::default(),
             files: files::Files::default(),
             menus: menus::Menus::default(),
@@ -870,6 +877,7 @@ impl DockPanels<Panel> for Bodies<'_> {
     fn body(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
         let s = &mut *self.0;
         Stack::new().id_salt(p).fill().scroll(Scroll::vertical()).show(ui, |ui, _| match p {
+            Panel::Agents => s.agent_panel(ui),
             Panel::Design => inspector::design_panel(ui, s),
             Panel::Objects => inspector::objects_panel(ui, s),
             Panel::Replicate => inspector::replicate_panel(ui, s),
@@ -1455,6 +1463,7 @@ impl ShellApp for Studio {
             self.open_any(p);
         }
 
+        self.agent_events(&ctx);
         self.rep_seen = false;
         AppShell::new(WindowKey::main())
             .title_bar(|_| None, |ui, _, s: &mut Studio| chrome::title_bar(ui, s))
@@ -1537,6 +1546,13 @@ fn window_spec() -> AppSpec {
 fn main() {
     if std::env::args().any(|a| a == "--version") {
         println!("{} {}\n{}", about::APP_NAME, about::version(), about::notice());
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        if let Err(e) = mcp::bridge() {
+            eprintln!("Cameo Craft MCP: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     chrome::register_icons();

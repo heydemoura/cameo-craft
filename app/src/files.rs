@@ -156,6 +156,8 @@ impl Studio {
                 }
             },
         }
+        // Sharing is limited to the design the user explicitly enabled.
+        self.agents = Default::default();
         // Reset state tied to shape IDs, while keeping the clipboard, docks,
         // theme, machine connection and material settings.
         self.view = View::default();

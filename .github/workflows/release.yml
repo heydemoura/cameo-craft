@@ -60,7 +60,8 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then git config --global core.longpaths true; fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.host }}'
-          mkdir -p "stage/Cameo Craft/app/assets/icon" dist
+          mkdir -p "stage/Cameo Craft/app/assets/icon" "stage/Cameo Craft/examples" dist
+          cp examples/mcp_check.py "stage/Cameo Craft/examples/"
           cp app/assets/icon/icon-256.png "stage/Cameo Craft/app/assets/icon/"
           cp LICENSE README.md FEATURES.md ROADMAP.md app/licenses/craft-MIT.txt "stage/Cameo Craft/"
 
@@ -124,9 +125,13 @@ jobs:
         shell: bash
         run: |
           tar -tzf Cameo-Craft-linux-x86_64.tar.gz | grep -Fx 'Cameo Craft/cameo-craft'
-          unzip -Z1 Cameo-Craft-windows-x86_64.zip | tr '\\' '/' | grep -Fx 'Cameo Craft/cameo-craft.exe'
+          unzip -Z1 Cameo-Craft-windows-x86_64.zip | tr '\134' '/' | grep -Fx 'Cameo Craft/cameo-craft.exe'
           for arch in arm64 x86_64; do
             unzip -Z1 "Cameo-Craft-macos-$arch.zip" | grep -Fx 'Cameo Craft/Cameo Craft.app/Contents/MacOS/cameo-craft'
+          done
+          tar -tzf Cameo-Craft-linux-x86_64.tar.gz | grep -Fx 'Cameo Craft/examples/mcp_check.py'
+          for archive in Cameo-Craft-{windows-x86_64,macos-arm64,macos-x86_64}.zip; do
+            unzip -Z1 "$archive" | tr '\134' '/' | grep -Fx 'Cameo Craft/examples/mcp_check.py'
           done
           sha256sum Cameo-Craft-linux-x86_64.tar.gz Cameo-Craft-windows-x86_64.zip \
             Cameo-Craft-macos-{arm64,x86_64}.zip | tee SHA256SUMS.txt

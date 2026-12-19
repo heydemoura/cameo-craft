@@ -23,6 +23,9 @@ the sheet unless you enable **Page Setup → Print → Print the cut lines too**
 
 ## Draw and edit
 
+- [AI agents (MCP)](README.md#connect-an-ai-agent-with-mcp) can inspect a
+  shared design, add editable shapes and trace a placed picture or inline
+  PNG or JPEG. Pause access or undo a batch directly in the app.
 - **Page Setup** starts at A4. Choose a preset or custom size, orientation
   and units. Zoom, fit the page to the window, show the grid or snap to 1 mm.
 - In the **Design** command field, type a tool name or a command such as
