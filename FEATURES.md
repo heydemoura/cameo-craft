@@ -23,6 +23,8 @@ the sheet unless you enable **Page Setup → Print → Print the cut lines too**
 
 ## Draw and edit
 
+- **File → New window** opens an independent, blank design. You can also
+  use ⌘⇧N on Mac or Ctrl+Shift+N on Windows and Linux.
 - [AI agents (MCP)](README.md#connect-an-ai-agent-with-mcp) can inspect a
   shared design, add editable shapes and trace a placed picture or inline
   PNG or JPEG. Pause access or undo a batch directly in the app.

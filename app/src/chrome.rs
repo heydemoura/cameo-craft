@@ -45,6 +45,8 @@ pub(super) fn register_icons() {
 pub(super) enum Action {
     #[command(label = "New", icon = "new_file", default = "Cmd+N")]
     New,
+    #[command(label = "New window", icon = "app_window", default = "Cmd+Shift+N")]
+    NewWindow,
     #[command(label = "Open…", icon = "folder_open", default = "Cmd+O")]
     Open,
     #[command(label = "Save", icon = "save", default = "Cmd+S")]
@@ -169,11 +171,15 @@ impl Studio {
     }
 
     pub(super) fn run(&mut self, action: Action) {
-        if self.preview && !matches!(action, Action::About | Action::Design | Action::Preview | Action::Setup | Action::ZoomIn | Action::ZoomOut
-            | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
+        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Design | Action::Preview | Action::Setup
+            | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
         match action {
+            Action::NewWindow => {
+                self.windows.requested = true;
+                return;
+            }
             Action::New => return self.new_project(),
             Action::Open => self.ask = Some(Ask::Open),
             Action::Save | Action::SaveAs => return self.save_project(action == Action::SaveAs),
@@ -391,6 +397,7 @@ fn parse(input: &str) -> Option<Command> {
     }
     Some(match name.to_ascii_lowercase().as_str() {
         "rect" => Command::Tool(Tool::Rect),
+        "new window" => Command::View(Action::NewWindow),
         "design" => Command::View(Action::Design),
         "cut preview" | "preview" => Command::View(Action::Preview),
         "agents" | "mcp" => Command::View(Action::Agents),
@@ -513,7 +520,7 @@ mod tests {
     fn toolbar_icons_are_registered() {
         register_icons();
         for name in [
-            "new_file", "folder_open", "save", "cameo_print", "scissors", "copy", "cameo_paste", "undo", "redo",
+            "new_file", "app_window", "folder_open", "save", "cameo_print", "scissors", "copy", "cameo_paste", "undo", "redo",
             "rect_dashed", "cameo_deselect", "palette", "zoom_out", "zoom_in", "maximize_2", "square_plus", "trash",
             "flip_horizontal", "flip_vertical", "image", "scan_line", "ruler",
         ] {
@@ -562,6 +569,7 @@ mod tests {
             assert_eq!(parse(tool.label()), Some(Command::Tool(tool)));
         }
         assert_eq!(parse("  fIt "), Some(Command::View(Action::Fit)));
+        assert_eq!(parse("New window"), Some(Command::View(Action::NewWindow)));
         assert_eq!(parse("zoom in"), Some(Command::View(Action::ZoomIn)));
         assert_eq!(parse("UNDO"), Some(Command::Undo));
         for (word, action) in [

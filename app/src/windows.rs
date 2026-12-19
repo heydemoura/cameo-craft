@@ -1,0 +1,167 @@
+//! One studio per OS process. Craft's visible root owns its event loop, close
+//! policy and native menu. A sibling stays usable even if the first root exits.
+use craft::egui;
+use std::fs::{File, TryLockError};
+use std::io;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+
+pub(super) struct Windows {
+    pub requested: bool,
+    slot: Option<(usize, File)>,
+    errors: (mpsc::Sender<io::Error>, mpsc::Receiver<io::Error>),
+}
+
+impl Default for Windows {
+    fn default() -> Self {
+        Self { requested: false, slot: None, errors: mpsc::channel() }
+    }
+}
+
+impl Windows {
+    // Keep a stable title and default Save As name, including after File > New.
+    // A crash releases the slot. Read-only app data needn't block the editor.
+    pub fn number_window(&mut self) {
+        self.slot = dirs::data_local_dir().and_then(|dir| claim(&dir.join("Cameo Craft/windows")).ok());
+    }
+
+    pub fn untitled(&self) -> String {
+        match self.slot.as_ref() {
+            Some((n, _)) if *n > 1 => format!("Untitled {n}"),
+            _ => "Untitled".into(),
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &egui::Context, light: bool) -> io::Result<()> {
+        if std::mem::take(&mut self.requested) {
+            let mut command = launch_command(&std::env::current_exe()?, light, cfg!(target_os = "macos"));
+            let errors = self.errors.0.clone();
+            let ctx = ctx.clone();
+            // Reap the child off the UI thread. On macOS this waits for the
+            // Launch Services request, on other platforms for the new window.
+            std::thread::Builder::new().name("new-window".into()).spawn(move || {
+                let result = command
+                    .status()
+                    .and_then(|status| if status.success() { Ok(()) } else { Err(io::Error::other(status.to_string())) });
+                if let Err(error) = result {
+                    let _ = errors.send(error);
+                    ctx.request_repaint();
+                }
+            })?;
+        }
+        self.errors.1.try_recv().map_or(Ok(()), Err)
+    }
+}
+
+fn claim(dir: &Path) -> io::Result<(usize, File)> {
+    std::fs::create_dir_all(dir)?;
+    for number in 1.. {
+        let file = File::options().read(true).write(true).create(true).truncate(false).open(dir.join(format!("{number}.lock")))?;
+        match file.try_lock() {
+            Ok(()) => return Ok((number, file)),
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+// Ask Launch Services for a fresh instance of this exact bundle. Using the
+// bundle ID could open a different installed version. Also support cargo run.
+fn mac_bundle(exe: &Path) -> Option<&Path> {
+    let bundle = exe.ancestors().nth(3)?;
+    (bundle.extension()? == "app" && exe == bundle.join("Contents/MacOS/cameo-craft")).then_some(bundle)
+}
+
+fn launch_command(exe: &Path, light: bool, macos: bool) -> Command {
+    // Never replay a project path, --connect or --mcp from the first window.
+    let mut command = if macos && let Some(bundle) = mac_bundle(exe) {
+        let mut open = Command::new("/usr/bin/open");
+        open.arg("-n").arg(bundle);
+        if light {
+            open.args(["--args", "--light"]);
+        }
+        open
+    } else {
+        let mut app = Command::new(exe);
+        if light {
+            app.arg("--light");
+        }
+        app
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW for the console
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Studio,
+        chrome::Action,
+        doc::{Kind, Shape},
+    };
+
+    #[test]
+    fn blank_titles_are_distinct_and_released_when_the_window_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Studio::new();
+        let mut b = Studio::new();
+        a.windows.slot = Some(claim(dir.path()).unwrap());
+        b.windows.slot = Some(claim(dir.path()).unwrap());
+        assert_eq!(a.project_name(), "Untitled");
+        assert_eq!(b.project_name(), "Untitled 2");
+        assert_eq!(b.save_name(), "Untitled 2.cameo");
+        drop(a);
+        assert_eq!(claim(dir.path()).unwrap().0, 1);
+        assert_eq!(b.project_name(), "Untitled 2");
+    }
+
+    #[test]
+    fn new_window_leaves_the_design_undo_history_and_preview_alone() {
+        let mut s = Studio::new();
+        let id = s.doc.next_id();
+        s.doc.add(Shape::drawn(id, Kind::Rect, 10., 20., 30., 40.));
+        let revision = s.doc.revision;
+        for preview in [false, true] {
+            s.set_preview(preview);
+            s.run(Action::NewWindow);
+            assert!(std::mem::take(&mut s.windows.requested));
+            assert_eq!(s.preview, preview);
+            assert_eq!(s.doc.revision, revision);
+            assert!(s.modified() && s.doc.can_undo());
+            assert!(!s.file_prompt_pending());
+        }
+        s.set_preview(false);
+        s.run(Action::New);
+        assert!(s.file_prompt_pending());
+        assert!(!s.windows.requested);
+    }
+
+    #[test]
+    fn launch_forwards_only_the_appearance() {
+        let path = Path::new("Cameo Craft/cameo-craft");
+        let cmd = launch_command(path, false, false);
+        assert_eq!(cmd.get_program(), path);
+        assert_eq!(cmd.get_args().count(), 0);
+        assert!(launch_command(path, true, false).get_args().eq(["--light"]));
+        let app = Path::new("/Applications/Cameo Craft.app");
+        let bin = app.join("Contents/MacOS/cameo-craft");
+        let open = launch_command(&bin, true, true);
+        assert_eq!(open.get_program(), "/usr/bin/open");
+        assert!(open.get_args().eq(["-n", "/Applications/Cameo Craft.app", "--args", "--light"]));
+        assert!(launch_command(&bin, false, true).get_args().eq(["-n", "/Applications/Cameo Craft.app"]));
+        assert_eq!(launch_command(path, false, true).get_program(), path);
+    }
+}

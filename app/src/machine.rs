@@ -7,6 +7,9 @@ use cameo5a::job::{self, Contour, Settings};
 use cameo5a::protocol::{Esc, Status, parse_holders, tool_name};
 use cameo5a::usb;
 use craft::egui::Context;
+use std::fs::{File, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -32,6 +35,26 @@ impl Target {
 
     pub fn same_device(&self, other: &Self) -> bool {
         self.is_usb() == other.is_usb() && self.id() == other.id()
+    }
+
+    // Each window opens its own handle. Keep the empty file in place so a
+    // concurrent opener never locks a different file while this one is held.
+    fn reserve_in(&self, dir: &Path) -> anyhow::Result<File> {
+        std::fs::create_dir_all(dir).context("Couldn't create the machine lock folder")?;
+        // Transport IDs can contain path separators and other reserved characters.
+        let transport = if self.is_usb() { "usb" } else { "bluetooth" };
+        let mut key = DefaultHasher::new();
+        self.id().hash(&mut key);
+        let path = dir.join(format!("{transport}-{:016x}.lock", key.finish()));
+        let file = File::options().read(true).write(true).create(true).truncate(false)
+            .open(path).context("Couldn't open the machine lock")?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(TryLockError::WouldBlock) => anyhow::bail!(
+                "This cutter is in use in another Cameo Craft window. Disconnect it there before connecting here."
+            ),
+            Err(TryLockError::Error(e)) => Err(e).context("Couldn't reserve this cutter"),
+        }
     }
 }
 
@@ -222,6 +245,10 @@ impl Session {
 }
 
 async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &AtomicBool) -> anyhow::Result<()> {
+    // Own the cutter from the first handshake through all reconnect attempts.
+    // Leaving this worker (including on error) releases the OS lock.
+    let data = dirs::data_local_dir().context("Couldn't find the local app data folder")?;
+    let _reservation = target.reserve_in(&data.join("Cameo Craft").join("machines"))?;
     let mut opened = Session::open(&target).await.context("Couldn't connect")?;
     loop {
         let (mut cutter, model, holders) = opened;
@@ -307,28 +334,7 @@ fn remembered_cutter() -> Option<std::path::PathBuf> {
         .join("Library/Application Support/Cameo Craft/last-cutter"))
 }
 
-#[cfg(target_os = "macos")]
-fn another_instance_running() -> bool {
-    // A second copy with the same bundle ID can get a Bluetooth connection
-    // but no advertisements or replies. Do not interrupt another document.
-    std::process::Command::new("/usr/bin/pgrep")
-        .args(["-x", "cameo-craft"])
-        .output()
-        .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).lines()
-            .filter_map(|line| line.parse::<u32>().ok())
-            .any(|pid| pid != std::process::id()))
-}
-
 async fn connect(id: &str) -> anyhow::Result<(Cutter, String, Vec<i64>)> {
-    let result = connect_and_identify(id).await;
-    #[cfg(target_os = "macos")]
-    if result.is_err() && another_instance_running() {
-        anyhow::bail!("Save your work, quit extra copies of Cameo Craft and try Connect again.");
-    }
-    result
-}
-
-async fn connect_and_identify(id: &str) -> anyhow::Result<(Cutter, String, Vec<i64>)> {
     #[cfg(target_os = "macos")]
     let path = remembered_cutter();
     #[cfg(target_os = "macos")]
@@ -341,7 +347,7 @@ async fn connect_and_identify(id: &str) -> anyhow::Result<(Cutter, String, Vec<i
             if let Some(path) = path && let Some(dir) = path.parent() {
                 let id = c.identifier();
                 if hint.as_deref().map(str::trim) != Some(&id) && std::fs::create_dir_all(dir).is_ok() {
-                    let _ = std::fs::write(path, id);
+                    let _ = craft::atomic::atomic_write(&path, id.as_bytes());
                 }
             }
             Ok((c, model, holders))
@@ -374,6 +380,41 @@ pub fn holder_name(holders: &[i64]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_window_can_reserve_a_cutter_until_its_worker_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Target::Bluetooth(ble::Device { id: "CB:01/02".into(), name: "CAMEO".into() });
+        let rediscovered = Target::Bluetooth(ble::Device { id: first.id().into(), name: "Renamed".into() });
+        let owner = first.reserve_in(dir.path()).unwrap();
+        let conflict = rediscovered.reserve_in(dir.path()).unwrap_err();
+        assert!(conflict.to_string().contains("another Cameo Craft window"));
+        drop(owner);
+        let _next = rediscovered.reserve_in(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn reservations_distinguish_transport_and_id_even_with_identical_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let usb = |id: &str| Target::Usb(usb::Device { id: id.into(), label: "CAMEO".into() });
+        let bluetooth = Target::Bluetooth(ble::Device { id: "a".into(), name: "CAMEO".into() });
+        let _first = usb("a").reserve_in(dir.path()).unwrap();
+        let _second = usb("b").reserve_in(dir.path()).unwrap();
+        let _third = bluetooth.reserve_in(dir.path()).unwrap();
+        assert!(usb("a").reserve_in(dir.path()).is_err());
+        assert!(usb("b").reserve_in(dir.path()).is_err());
+    }
+
+    #[test]
+    fn an_unusable_lock_folder_does_not_report_a_busy_cutter() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("occupied");
+        std::fs::write(&path, b"existing data").unwrap();
+        let target = Target::Usb(usb::Device { id: "a".into(), label: "CAMEO".into() });
+        let error = target.reserve_in(&path).unwrap_err();
+        assert!(error.to_string().contains("machine lock folder"));
+        assert_eq!(std::fs::read(path).unwrap(), b"existing data");
+    }
 
     #[test]
     fn only_a_model_reply_identifies_a_cameo() {
