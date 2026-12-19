@@ -15,9 +15,10 @@ fn item(command: impl Into<CommandRef>) -> Node {
 fn model(preview: bool) -> MenuBar {
     use Node::Separator;
     let mut file = vec![];
-    if !preview {
-        file.extend([item(Action::New), item(Action::Open), item(Action::Place), item(Action::Trace), Separator]);
-    }
+    if !preview { file.push(item(Action::New)); }
+    file.push(item(Action::NewWindow));
+    if !preview { file.extend([item(Action::Open), item(Action::Place), item(Action::Trace)]); }
+    file.push(Separator);
     file.extend([item(Action::Save), item(Action::SaveAs), Separator, item(Action::Setup), item(Action::Print), item(Action::SaveSheet)]);
     let mut menus = vec![Menu::new("File", file).role(MenuRole::File)];
     if !preview {
@@ -150,6 +151,21 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::Ask;
+
+    #[test]
+    fn new_window_is_in_both_file_menus_even_during_cut_preview() {
+        for preview in [false, true] {
+            let bar = model(preview);
+            for bar in [&bar, &mac_layout(&bar).bar] {
+                let file = &bar.menu(MenuRole::File).unwrap().children;
+                let index = if preview { 0 } else { 1 };
+                if !preview {
+                    assert!(matches!(&file[0], Node::Item(it) if it.command == Action::New.into()));
+                }
+                assert!(matches!(&file[index], Node::Item(it) if it.command == Action::NewWindow.into()));
+            }
+        }
+    }
 
     #[test]
     fn mac_menu_includes_design_commands_and_keeps_help_and_window() {

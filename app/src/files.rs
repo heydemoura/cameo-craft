@@ -2,6 +2,7 @@
 //! an interrupted New, Open or Close. Cancelling a picker keeps the work.
 use super::{Ask, Doc, Shape, Studio, Tool, View, paper::Paper, project, regmarks::RegMarks};
 use craft::dialogs::Answer;
+use craft::platform::watch::FileStamp;
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use std::path::{Path, PathBuf};
 
@@ -22,6 +23,7 @@ struct Saved {
 #[derive(Default)]
 pub(super) struct Files {
     path: Option<PathBuf>,
+    stamp: Option<FileStamp>,
     saved: Saved,
     pending: Option<Next>,
     after_save: Option<Next>,
@@ -38,7 +40,7 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Studio {
     pub(super) fn project_name(&self) -> String {
         self.files.path.as_deref().and_then(Path::file_name)
-            .map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
+            .map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| self.windows.untitled())
     }
 
     pub(super) fn modified(&self) -> bool {
@@ -49,8 +51,9 @@ impl Studio {
             || self.doc.shapes != saved.shapes
     }
 
-    fn remember(&mut self, path: PathBuf) {
+    fn remember(&mut self, path: PathBuf, stamp: FileStamp) {
         self.files.path = Some(path);
+        self.files.stamp = Some(stamp);
         self.files.saved = Saved {
             shapes: self.doc.shapes.clone(),
             paper: self.paper,
@@ -144,10 +147,10 @@ impl Studio {
                 self.files = Files::default();
                 self.note.clear();
             }
-            Next::Open(path) => match project::read(&path) {
-                Ok(data) => {
+            Next::Open(path) => match project::read_stamped(&path) {
+                Ok((data, stamp)) => {
                     (self.doc, self.paper, self.marks, self.print_cut_lines) = data;
-                    self.remember(path);
+                    self.remember(path, stamp);
                     self.note = format!("Opened {}", self.project_name());
                 }
                 Err(e) => {
@@ -181,28 +184,28 @@ impl Studio {
 
     pub(super) fn save_project(&mut self, save_as: bool) {
         if self.cutting || self.file_busy() { return; }
-        if !save_as && let Some(path) = self.files.path.clone() {
-            self.write_project(path);
+        if !save_as && let Some((path, stamp)) = self.files.path.clone().zip(self.files.stamp) {
+            self.write_project(path, Some(stamp));
         } else {
             self.ask = Some(Ask::SaveProject);
         }
     }
 
     pub(super) fn save_name(&self) -> String {
-        if self.files.path.is_some() { self.project_name() } else { format!("Untitled.{}", project::EXT) }
+        if self.files.path.is_some() { self.project_name() } else { format!("{}.{}", self.windows.untitled(), project::EXT) }
     }
 
     pub(super) fn save_answer(&mut self, answer: Answer) {
         match answer {
-            Answer::Saved { path, .. } => return self.write_project(path),
-            Answer::Paths(paths) if !paths.is_empty() => return self.write_project(paths[0].clone()),
+            Answer::Saved { path, .. } => return self.write_project(path, None),
+            Answer::Paths(paths) if !paths.is_empty() => return self.write_project(paths[0].clone(), None),
             Answer::Unavailable(e) => self.files.error = Some(format!("Couldn’t open the save dialog. {e}")),
             _ => {}
         }
         self.files.after_save = None;
     }
 
-    fn write_project(&mut self, mut path: PathBuf) {
+    fn write_project(&mut self, mut path: PathBuf, expected: Option<FileStamp>) {
         let next = self.files.after_save.take();
         if !is_project(&path) {
             path.add_extension(project::EXT);
@@ -212,9 +215,9 @@ impl Studio {
                 return;
             }
         }
-        match project::write(&path, &self.doc, self.paper, self.marks, self.print_cut_lines) {
-            Ok(()) => {
-                self.remember(path);
+        match project::write_checked(&path, &self.doc, self.paper, self.marks, self.print_cut_lines, expected) {
+            Ok(stamp) => {
+                self.remember(path, stamp);
                 self.note = format!("Saved {}", self.project_name());
                 if let Some(next) = next { self.replace(next); }
             }
@@ -353,6 +356,58 @@ mod tests {
         s.answer_file_prompt(PromptChoice::Alternate);
         assert!(s.files.error.is_some() && s.files.path.is_none());
         assert_eq!(s.doc.shapes.len(), 1);
+    }
+
+    #[test]
+    fn a_stale_window_keeps_both_designs_on_save_and_save_before_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Shared.cameo");
+        let copy = dir.path().join("Copy.cameo");
+        let mut first = design();
+        first.save_answer(Answer::Paths(vec![file.clone()]));
+        let mut second = Studio::new();
+        second.open_project(file.clone());
+        assert_eq!(second.doc.shapes, first.doc.shapes);
+
+        first.doc.duplicate_selected();
+        first.run(Action::Save);
+        assert_eq!(first.doc.shapes.len(), 2);
+        assert!(!first.modified());
+        let saved = std::fs::read(&file).unwrap();
+        second.marks.enabled = true;
+        second.run(Action::Save);
+        assert!(second.files.error.as_deref().unwrap().contains("Save As"));
+        second.answer_file_prompt(PromptChoice::Proceed);
+        assert!(!second.allow_close());
+        second.answer_file_prompt(PromptChoice::Proceed);
+        assert!(second.files.error.is_some() && !second.files.close && second.files.after_save.is_none());
+        assert!(second.modified() && second.marks.enabled && second.doc.shapes.len() == 1);
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+        second.answer_file_prompt(PromptChoice::Proceed);
+        second.run(Action::SaveAs);
+        assert_eq!(second.ask.take(), Some(Ask::SaveProject));
+        second.save_answer(Answer::Paths(vec![copy.clone()]));
+        assert!(!second.modified() && !second.files.close);
+        assert!(project::read(&copy).unwrap().2.enabled);
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
+    }
+
+    #[test]
+    fn a_missing_project_requires_an_explicit_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Moved.cameo");
+        let mut s = design();
+        s.save_answer(Answer::Paths(vec![file.clone()]));
+        std::fs::remove_file(&file).unwrap();
+        s.print_cut_lines = true;
+        s.run(Action::Save);
+        assert!(s.files.error.is_some() && s.modified() && !file.exists());
+        s.answer_file_prompt(PromptChoice::Proceed);
+        s.run(Action::SaveAs);
+        assert_eq!(s.ask.take(), Some(Ask::SaveProject));
+        s.save_answer(Answer::Paths(vec![file.clone()]));
+        assert!(!s.modified() && project::read(&file).unwrap().3);
     }
 
     #[test]

@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
+use craft::platform::watch::FileStamp;
 use craft::trace::Raster;
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
@@ -215,7 +216,14 @@ impl Project {
     }
 }
 
+#[cfg(test)]
 pub fn write(path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_lines: bool) -> Result<(), String> {
+    write_checked(path, doc, paper, marks, print_cut_lines, None).map(|_| ())
+}
+
+pub fn write_checked(
+    path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_lines: bool, expected: Option<FileStamp>,
+) -> Result<FileStamp, String> {
     let mut pixels = vec![];
     let project = Project {
         paper: paper.label(), size_mm: paper.area(), inches: paper.inches(), marks, print_cut_lines,
@@ -229,7 +237,9 @@ pub fn write(path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_li
     if manifest.len() > MAX_MANIFEST {
         return Err("The project has too many paths to save.".into());
     }
-    craft::atomic::atomic_write_with(path, |file| {
+    // Recheck immediately before replacement too. Another window may have
+    // saved the same project while this one was compressing its images.
+    craft::atomic::atomic_write_checked(path, |file| {
         file.write_all(MAGIC)?;
         file.write_all(&[project.version()])?;
         let mut stream = GzEncoder::new(file, Compression::fast());
@@ -243,14 +253,32 @@ pub fn write(path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_li
         }
         stream.finish()?;
         Ok(())
-    }).map_err(|e| e.to_string())
+    }, |target| {
+        if let Some(previous) = expected
+            && FileStamp::at(target).is_none_or(|now| now != previous && !previous.metadata_only_change(now))
+        {
+            return Err(std::io::Error::other("The project changed or was removed. Use Save As to keep your edits in a different file."));
+        }
+        Ok(())
+    }).map_err(|e| e.to_string())?;
+    FileStamp::at(path).ok_or_else(|| "Couldn’t verify the saved project.".into())
 }
 
-pub fn read(path: &Path) -> Result<(Doc, Paper, RegMarks, bool), String> {
+type Contents = (Doc, Paper, RegMarks, bool);
+
+pub fn read_stamped(path: &Path) -> Result<(Contents, FileStamp), String> {
+    // Never associate a replacement file's stamp with the design we just read.
+    let before = FileStamp::at(path);
+    let data = read(path)?;
+    let stamp = before.filter(|s| FileStamp::at(path) == Some(*s)).ok_or("The project changed while opening. Try again.")?;
+    Ok((data, stamp))
+}
+
+pub fn read(path: &Path) -> Result<Contents, String> {
     decode(File::open(path).map_err(|e| e.to_string())?).map_err(|e| format!("{e:#}"))
 }
 
-fn decode(input: impl Read) -> Result<(Doc, Paper, RegMarks, bool)> {
+fn decode(input: impl Read) -> Result<Contents> {
     let mut file = BufReader::new(input);
     let mut magic = [0; MAGIC.len()];
     file.read_exact(&mut magic)?;

@@ -27,6 +27,7 @@ mod rhinestones;
 mod text;
 mod trace;
 mod weed;
+mod windows;
 
 use cameo5a::job::{Mat as JobMat, Settings, supports_registration};
 use cameo5a::protocol::Status;
@@ -225,6 +226,7 @@ struct Studio {
     doc: Doc,
     files: files::Files,
     menus: menus::Menus,
+    windows: windows::Windows,
     command_states: Tracked<CommandStates>,
     view: View,
     tool: Tool,
@@ -327,6 +329,7 @@ impl Studio {
             doc: Doc::default(),
             files: files::Files::default(),
             menus: menus::Menus::default(),
+            windows: windows::Windows::default(),
             command_states: Tracked::new(CommandStates::new()),
             view: View::default(),
             tool: Tool::Select,
@@ -1466,6 +1469,7 @@ impl ShellApp for Studio {
         self.agent_events(&ctx);
         self.rep_seen = false;
         AppShell::new(WindowKey::main())
+            .window_title(format!("{} — Cameo Craft", self.project_name()))
             .title_bar(|_| None, |ui, _, s: &mut Studio| chrome::title_bar(ui, s))
             .options_bar(true, |_| None, |ui, _, s| chrome::options_bar(ui, s))
             .status(true, |_| None, |ui, _, s| chrome::status_bar(ui, s))
@@ -1516,6 +1520,9 @@ impl ShellApp for Studio {
                     _ => {}
                 }
             }
+        }
+        if let Err(error) = self.windows.poll(&ctx, self.env.mode == craft::theme::ModeChoice::Light) {
+            self.note = format!("Couldn’t open a new window. {error}");
         }
         self.dialogs_host.run(ui);
         let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
@@ -1573,6 +1580,10 @@ fn main() {
         let _ = ui_ctx.set(ctx.clone());
         let mut studio = Studio::new();
         studio.intake = Some(intake);
+        studio.windows.number_window();
+        if std::env::args_os().any(|arg| arg == "--light") {
+            studio.env = chrome::appearance(craft::theme::Mode::Light);
+        }
         studio.menus.install(ctx);
         studio
     };

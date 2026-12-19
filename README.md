@@ -49,10 +49,16 @@ continue editing. **File → Save As** creates a separate copy. **New** starts
 a blank page. If you have unsaved changes, you can save, discard or cancel
 before replacing the design or closing the window.
 
-The scissors **Cut** button moves selected objects to the app clipboard.
-Use **Copy** to leave them in place. **Paste** works across designs and puts
-copies at their original coordinates. Use **Select All** or **Deselect all**
-to change the whole selection. The palette button opens **Select by colour**
+Use **File → New window** (⌘⇧N on Mac, Ctrl+Shift+N on Windows and Linux)
+to work on another design alongside this one. Each window starts with a blank
+page and has its own undo history, clipboard and machine connections. Close
+either window first. If another window has saved the same project since you
+opened it, use **Save As** to keep your edits in a separate file.
+
+The scissors **Cut** button moves selected objects to the window’s clipboard.
+Use **Copy** to leave them in place. **Paste** works across designs in the
+same window and puts copies at their original coordinates. Use **Select All**
+or **Deselect all** to change the whole selection. The palette button opens **Select by colour**
 in **Properties → Style**. Choose **Fill** or **Line**, then click a document
 swatch. Shift-click another swatch to add matching objects.
 
@@ -90,8 +96,9 @@ and a single argument, `--mcp`. For example, on macOS with the app in Applicatio
 }
 ```
 
-Keep the desktop window open. The stdio process connects to the one shared
-window under the same user account. Only enable access for a design you want
+Keep the shared window open. Only one window can share a design at a time.
+To switch, turn off access in that window and enable it in the other one.
+The stdio process connects under the same user account. Only enable access for a design you want
 to share. Local processes running as you can use the connection while it is
 enabled. The agent can see object names, geometry and colours. The panel
 shows the client name it reports and recent activity. **Pause access** blocks
@@ -220,8 +227,9 @@ by its USB bus and address or Bluetooth ID, then choose **Connect**. Use
 **Refresh** after plugging in another cutter. You can keep several cutters
 connected and switch between them. Each has its own status, mat, material
 and cut settings for this window. The destination also appears in the
-toolbar and confirmation. Only one job runs at a time. The destination
-stays locked during cutting and registration.
+toolbar and confirmation. A cutter can connect to one window at a time.
+Disconnect it there before connecting in another window. Each window runs
+one job at a time and locks its destination during cutting and registration.
 
 If Bluetooth drops while idle, the app tries the same peripheral again.
 A lost USB connection needs an explicit reconnect. Never assume an address
