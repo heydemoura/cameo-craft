@@ -80,6 +80,7 @@ pub(crate) fn reference_paths(row: Row, doc: &Doc, filter: CutFilter) -> Vec<Con
 #[derive(PartialEq)]
 pub(super) struct Confirmation {
     pub(super) job: Job,
+    batch_ticket: Option<(u64, usize)>,
     target: Option<(bool, String)>,
     conn: Conn,
     setup: Setup,
@@ -94,6 +95,7 @@ impl Confirmation {
         let target = s.machine().target_key().map(|(usb, id)| (usb, id.to_owned()));
         Self {
             job,
+            batch_ticket: s.batch.draft.as_ref().and_then(|batch| batch.ticket(job)),
             target,
             conn: s.machine().conn.clone(),
             setup: s.machine().setup,
@@ -106,7 +108,10 @@ impl Confirmation {
 
     pub(super) fn matches(&self, s: &Studio) -> bool {
         let target = self.target.as_ref().map(|(usb, id)| (*usb, id.as_str()));
+        let batch_ticket = s.batch.draft.as_ref().and_then(|batch| batch.ticket(self.job));
         target == s.machine().target_key()
+            && self.batch_ticket == batch_ticket
+            && (!matches!(self.job, Job::Mat(_)) || self.batch_ticket.is_some())
             && self.conn == s.machine().conn
             && self.setup == s.machine().setup
             && self.revision == s.doc.revision

@@ -7,6 +7,8 @@ mod clipboard;
 mod color;
 mod cut_colour;
 mod cut_plan;
+mod mat_batch;
+mod mat_batch_ui;
 mod doc;
 mod files;
 mod recovery;
@@ -259,6 +261,7 @@ struct Studio {
     materials: materials::Store,
     checked_setup: bool,
     cutting: bool,
+    batch: mat_batch::State,
     paused: bool,
     progress: Option<(usize, usize)>,
     confirm: Option<cut_plan::Confirmation>,
@@ -318,6 +321,7 @@ struct Studio {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Job {
     Design,
+    Mat(usize),
     Test,
     ReadMarks,
 }
@@ -372,6 +376,7 @@ impl Studio {
             materials: materials::Store::default(),
             checked_setup: false,
             cutting: false,
+            batch: Default::default(),
             paused: false,
             progress: None,
             confirm: None,
@@ -518,7 +523,10 @@ impl Studio {
     }
 
     fn settings(&self) -> Settings {
-        let setup = self.machine().setup;
+        Self::blade_settings(self.machine().setup)
+    }
+
+    fn blade_settings(setup: machines::Setup) -> Settings {
         Settings {
             mat: setup.mat,
             speed: setup.speed.round() as u8,
@@ -530,6 +538,20 @@ impl Studio {
         }
     }
 
+    fn job_setup(&self, job: Job) -> Result<machines::Setup, String> {
+        let mut setup = self.machine().setup;
+        if let Job::Mat(i) = job {
+            let batch = self.batch.draft.as_ref().filter(|batch| batch.current(self))
+                .ok_or("The design or mat changed. Plan the batch again.")?;
+            let sheet = batch.sheets.get(i).ok_or("Select a mat.")?;
+            if let Some(preset) = &sheet.preset {
+                preset.apply(self.machine().profile(), &mut setup)?;
+            }
+            setup.mirror = sheet.mirror;
+        }
+        Ok(setup)
+    }
+
     fn pass_plan(&self) -> Result<cut_plan::Plan, String> {
         let setup = self.machine().setup;
         cut_plan::Plan::new(&self.doc, self.cut_filter, setup.passes, setup.mirror && !self.marks.enabled)
@@ -538,6 +560,10 @@ impl Studio {
     fn job_contours(&self, job: Job) -> Vec<doc::Contour> {
         match job {
             Job::Design => self.pass_plan().map(|plan| plan.ordered_paths()).unwrap_or_default(),
+            Job::Mat(i) => self.job_setup(job).ok().and_then(|setup| {
+                let paths = &self.batch.draft.as_ref()?.sheets.get(i)?.paths;
+                Some((0..cut_plan::pass_count(setup.passes)).flat_map(|_| paths.iter().cloned()).collect())
+            }).unwrap_or_default(),
             Job::Test => (0..cut_plan::pass_count(self.machine().setup.passes)).flat_map(|_| test_cut()).collect(),
             Job::ReadMarks => vec![],
         }
@@ -568,6 +594,13 @@ impl Studio {
         if self.cutting {
             return Err("Wait for the current job to finish.".into());
         }
+        if job == Job::Design && self.batch.draft.is_some() {
+            return Err("Select a batch mat or close the plan to send the design.".into());
+        }
+        let setup = self.job_setup(job)?;
+        if matches!(job, Job::Mat(_)) && self.batch.draft.as_ref().and_then(|b| b.ticket(job)).is_none() {
+            return Err("Select a pending mat to send.".into());
+        }
         let Conn::On { model, holders } = &self.machine().conn else { return Err("Connect to the machine first.".into()) };
         if self.marks.enabled && (self.machine().usb() || !supports_registration(model)) {
             return Err("Reading registration marks requires a CAMEO 5 Alpha.".into());
@@ -588,7 +621,10 @@ impl Studio {
         if job == Job::Design && registration.is_some() && self.machine().setup.mirror {
             return Err("Turn off mirroring to cut a registered sheet.".into());
         }
-        if self.machine().preset.as_ref().is_some_and(|preset| !preset.compatible(self.machine().profile())) {
+        let sheet_preset = if let Job::Mat(i) = job {
+            self.batch.draft.as_ref().and_then(|b| b.sheets[i].preset.as_ref())
+        } else { None };
+        if sheet_preset.or(self.machine().preset.as_ref()).is_some_and(|preset| !preset.compatible(self.machine().profile())) {
             return Err("Choose a material preset for this cutter and tool.".into());
         }
         if !self.machine().usb() && holders.first() != Some(&2) {
@@ -598,13 +634,17 @@ impl Studio {
             return Err("Sketching with a pen isn't supported yet. Set sketch shapes to Cut or Skip.".into());
         }
         let contours = self.job_contours(job);
-        if let Some(reason) = self.path_problem(&contours) {
+        if matches!(job, Job::Mat(_)) {
+            if contours.is_empty() || review::outside_mat(&contours, setup.mat.area_mm(), setup.overlap) {
+                return Err("Check the blade paths on this mat before sending.".into());
+            }
+        } else if let Some(reason) = self.path_problem(&contours) {
             return Err(reason);
         }
         if review::outside_registration(&contours, self.marks, self.paper.area()) {
             return Err("Move cut paths inside the red border and clear of the hatched corners in Design.".into());
         }
-        let settings = self.settings();
+        let settings = Self::blade_settings(setup);
         if self.machine().usb() {
             if !(1..=10).contains(&settings.speed) || !(1..=33).contains(&settings.force) {
                 return Err("Use speed 1–10 and force 1–33 on a CAMEO 2.".into());
@@ -650,6 +690,10 @@ impl Studio {
             return;
         }
         self.cutting = true;
+        if let Job::Mat(i) = job && let Some(batch) = &mut self.batch.draft {
+            batch.sheets[i].status = mat_batch::Status::Cutting;
+            self.batch.running = Some(i);
+        }
         self.materials.testing = if job == Job::Test {
             self.materials.tested = None;
             self.machine().profile().map(|profile| (profile, materials::Values::capture(profile, self.machine().setup)))
@@ -658,10 +702,11 @@ impl Studio {
         self.progress = None;
         self.mark_read = self.marks.enabled.then_some(MarkRead::Preparing);
         self.note = match job {
-            Job::Test => "Test cut…",
-            _ if self.marks.enabled => "Preparing to read registration marks…",
-            _ => "Cutting…",
-        }.into();
+            Job::Mat(i) => format!("Cutting mat {}…", i + 1),
+            Job::Test => "Test cut…".into(),
+            _ if self.marks.enabled => "Preparing to read registration marks…".into(),
+            _ => "Cutting…".into(),
+        };
     }
 
     fn machine_event(&mut self, e: Event) {
@@ -675,6 +720,7 @@ impl Studio {
                 self.progress = None;
                 self.paused = false;
                 self.cutting = false;
+                self.finish_batch_mat(false);
                 self.materials.testing = None;
                 self.note = match e {
                     Event::Disconnected(why) => why.unwrap_or_else(|| "Disconnected".into()),
@@ -707,6 +753,7 @@ impl Studio {
                 self.cutting = false;
                 self.paused = false;
                 self.progress = None;
+                let batch_done = !check_only && self.finish_batch_mat(r.is_ok());
                 let test = self.materials.testing.take();
                 if !check_only && r.is_ok() && test.is_some() {
                     self.materials.tested = test;
@@ -722,6 +769,7 @@ impl Studio {
                         e
                     }
                     Ok(()) if test.is_some() => "Test cut finished. Check the material before saving the preset.".into(),
+                    Ok(()) if batch_done => "Mat finished.".into(),
                     Ok(()) => "Cut finished".into(),
                     Err(e) => e,
                 };
@@ -1074,14 +1122,22 @@ impl DockPanels<Panel> for Bodies<'_> {
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
         let surface = Mat {
-            page: s.paper.area(),
+            page: if s.preview && s.batch.draft.is_some() { s.mat_area() } else { s.paper.area() },
             cut_area: s.preview.then(|| s.mat_area()),
             inches: !s.preview && s.paper.inches(),
-            show_artwork: !s.preview || s.show_artwork,
+            show_artwork: !s.preview || (s.show_artwork && s.batch.draft.is_none()),
             cut_filter: s.cut_filter,
             mirror_cut: s.machine().setup.mirror && !s.marks.enabled,
-            blade_overlap: s.settings().overlap,
+            blade_overlap: s.batch.draft.as_ref()
+                .and_then(|batch| s.job_setup(Job::Mat(batch.selected)).ok())
+                .map_or(s.settings().overlap, |setup| Studio::blade_settings(setup).overlap),
             highlight: s.highlighted_pass,
+            batch: if s.preview {
+                s.batch.draft.as_ref().map(|batch| {
+                    let paths = if batch.current(s) || s.batch.running.is_some() { &batch.sheet().paths[..] } else { &[] };
+                    (paths, batch.highlight.map(|path| (path as usize).saturating_sub(1)))
+                })
+            } else { None },
             guides: s.page_guides(),
             edit_preview: s.edit_preview.is_some(),
         };
@@ -1272,11 +1328,14 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
+    mat_batch_ui::panel(ui, s);
     Section::fixed("Machines").show(ui, |ui, _| machines::panel(ui, s));
     Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
-    Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
-    cut_plan::panel(ui, s);
-    review::panel(ui, s);
+    if s.batch.draft.is_none() {
+        Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
+        cut_plan::panel(ui, s);
+        review::panel(ui, s);
+    }
     Section::fixed("Material").show(ui, |ui, _| materials::panel(ui, s));
 }
 
@@ -1315,6 +1374,15 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
                 if passes == 1 { "Cut a 10 mm test square with an inner triangle?".into() }
                 else { format!("Cut a 10 mm test square with an inner triangle in {passes} passes?") }
             }
+            Job::Mat(i) => {
+                let setup = s.job_setup(job).unwrap_or(s.machine().setup);
+                let batch = s.batch.draft.as_ref().expect("batch confirmation has a plan");
+                let sheet = &batch.sheets[i];
+                let paths = sheet.paths.len();
+                let passes = cut_plan::pass_count(setup.passes);
+                let mirror = if sheet.mirror { " · Mirrored" } else { "" };
+                format!("Cut mat {} of {}? Load the matching material. {paths} paths · {passes} passes{mirror}", i + 1, batch.sheets.len())
+            }
             Job::Design => {
                 let setup = s.machine().setup;
                 let what = if setup.mirror { format!("{}, mirrored left to right", s.cut_filter.label()) } else { s.cut_filter.label() };
@@ -1336,12 +1404,12 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             Text::new(s.machine().detail()).show(ui);
         }
         if ready && job != Job::ReadMarks {
-            let settings = s.settings();
+            let settings = Studio::blade_settings(s.job_setup(job).unwrap_or(s.machine().setup));
             let blade = if s.machine().usb() { "Manual blade" } else { "Blade depth" };
             Text::new(format!("{blade} {} · Force {} · Speed {}", settings.depth, settings.force, settings.speed)).show(ui);
         }
         if ready && s.machine().usb() {
-            let depth = s.settings().depth;
+            let depth = Studio::blade_settings(s.job_setup(job).unwrap_or(s.machine().setup)).depth;
             Text::new(format!("Load the mat, check the head is parked left and set the blade to {depth} by hand.")).show(ui);
             Checkbox::new(Bind::bound(&mut s.checked_setup)).label("I checked the mat, head and blade").show(ui);
         }
@@ -1365,16 +1433,24 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             }
             _ => {}
         }
-        let why = s.blocked(Job::Design);
+        let job = s.batch.draft.as_ref().map_or(Job::Design, |batch| Job::Mat(batch.selected));
+        let why = s.blocked(job);
         if let Some(w) = &why {
             Text::new(w.clone()).show(ui);
         }
         Row::new().wrap(true).show(ui, |ui, _| {
-            if Button::new("Send to machine").variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
+            let send = match job { Job::Mat(i) => format!("Review mat {}", i + 1), _ => "Send to machine".into() };
+            if Button::new(send).variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
                 s.checked_setup = false;
-                s.confirm = Some(cut_plan::Confirmation::capture(s, Job::Design));
+                s.confirm = Some(cut_plan::Confirmation::capture(s, job));
             }
-            let (check, title) = if s.marks.enabled { (Job::ReadMarks, "Read marks") } else { (Job::Test, "Test cut") };
+            let (check, title) = if s.marks.enabled {
+                (Job::ReadMarks, "Read marks")
+            } else if s.batch.draft.is_some() {
+                (Job::Test, "Test cutter settings")
+            } else {
+                (Job::Test, "Test cut")
+            };
             if Button::new(title).enabled(s.blocked(check).is_none()).show(ui).clicked() {
                 s.checked_setup = false;
                 s.confirm = Some(cut_plan::Confirmation::capture(s, check));
@@ -1390,6 +1466,10 @@ fn stop_button(ui: &mut Ui, s: &mut Studio) {
     if Button::new(label).variant(Variant::DANGER).enabled(stoppable).show(ui).clicked()
         && let Some(l) = &s.machine().link
     {
+        if s.batch.running.is_some() {
+            s.stop_batch();
+            return;
+        }
         l.stop(s.cutting);
         s.materials.testing = None;
         s.confirm = None;
@@ -1410,6 +1490,10 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     }
     let (w, h) = s.mat_area();
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
+    if s.batch.draft.is_some() {
+        Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show mat grid").show(ui);
+        return;
+    }
     // A lone trace is unambiguous even when grouped with its picture.
     // With several traces, only offer the selected one and name it.
     let traces: Vec<_> = s.cut_filter.shapes(&s.doc).filter_map(|shape| match &shape.kind {

@@ -281,6 +281,25 @@ settings, print sheet and saved file unchanged. If you remove the chosen
 colour in Design, pick a new swatch or **All** before sending. New and
 opened projects start on **All**.
 
+## Plan a batch across mats
+
+In **Cut Preview → Batch mats**, choose one material or split by fill or
+line colour. Set the number of copies and choose **Plan mats**. With saved
+material presets, **Pack by assigned material** combines colours assigned
+to the same preset. Linked objects and groups move as a piece. Colours in
+one linked piece must use the same preset when packing by material.
+
+Select a mat to see its placement, choose its mirror and material settings,
+or step through its cut order. **Cut inside loops first** puts strictly
+nested closed paths before their enclosing paths. The plan uses temporary
+positions. Printing and the design continue to use the original positions.
+
+Review and confirm each mat separately after loading its material. After a
+finished mat the next pending one is selected. **Cancel batch** keeps
+unsent mats in the list and stops the current transfer or cut using the
+cutter's normal stop control. Registered sheets use their printed positions
+and the regular **Send to machine** workflow.
+
 ## Save a material preset
 
 In **Cut Preview → Material**, choose the cutter and adjust depth, force,

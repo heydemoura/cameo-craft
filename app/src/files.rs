@@ -226,6 +226,7 @@ impl Studio {
         // theme, machine connection and material settings.
         self.view = View::default();
         self.text_paths = Default::default();
+        self.batch = Default::default();
         self.cancel_edit_preview();
         self.other_view = View::for_cutting();
         self.show_artwork = true;

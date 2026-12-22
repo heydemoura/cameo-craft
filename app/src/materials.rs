@@ -85,6 +85,12 @@ pub(super) struct Preset {
 }
 
 impl Preset {
+    pub(super) fn name(&self) -> &str { &self.name }
+
+    pub(super) fn from_setup(name: String, profile: Profile, setup: Setup) -> Self {
+        Self { name, profile, values: Values::capture(profile, setup) }
+    }
+
     pub(super) fn compatible(&self, profile: Option<Profile>) -> bool {
         profile == Some(self.profile) && self.values.valid(self.profile)
     }
@@ -170,6 +176,12 @@ impl Store {
         self.tested = None;
     }
 
+    pub(super) fn compatible_presets(&self, profile: Option<Profile>) -> Vec<Preset> {
+        self.library.as_ref().and_then(|entry| entry.as_ref().ok()).map_or_else(Vec::new, |library| {
+            library.presets.iter().filter(|preset| preset.compatible(profile)).cloned().collect()
+        })
+    }
+
     pub(super) fn refresh(&mut self) {
         self.library = None;
     }
@@ -209,7 +221,7 @@ impl Studio {
         }
         let machine = self.machine();
         let profile = machine.profile().ok_or("Select a supported cutter first.")?;
-        let preset = Preset { name: name.trim().into(), profile, values: Values::capture(profile, machine.setup) };
+        let preset = Preset::from_setup(name.trim().into(), profile, machine.setup);
         let library = Library::save(&path()?, preset.clone(), replace.as_ref())?;
         self.materials.library = Some(Ok(library));
         self.materials.draft = None;

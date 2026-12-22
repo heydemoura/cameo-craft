@@ -182,7 +182,7 @@ impl Default for View {
     }
 }
 
-pub struct Mat {
+pub struct Mat<'a> {
     /// Artwork keeps the same physical coordinates in both modes.
     pub page: Pt,
     pub cut_area: Option<Pt>,
@@ -191,6 +191,7 @@ pub struct Mat {
     pub cut_filter: crate::doc::CutFilter,
     pub mirror_cut: bool,
     pub blade_overlap: f64,
+    pub batch: Option<(&'a [Contour], Option<usize>)>,
     pub highlight: Option<crate::cut_plan::Row>,
     pub guides: Option<crate::regmarks::Guides>,
     pub edit_preview: bool,
@@ -425,9 +426,18 @@ impl View {
                 use crate::cut_plan::Row;
                 let active = matches!(mat.highlight, Some(Row::Pass(_)));
                 let reference = mat.highlight.filter(|row| !matches!(row, Row::Pass(_)));
-                for path in crate::cut_plan::paths(doc, mat.cut_filter, mat.mirror_cut).unwrap_or_default() {
-                    let pts: Vec<_> = cameo5a::job::with_overlap(&path, mat.blade_overlap).into_iter().map(to_s).collect();
-                    let width = if active { StrokeWidth::Heavy } else if reference.is_some() { StrokeWidth::Thin } else { StrokeWidth::Thick };
+                let regular;
+                let (paths, index) = match mat.batch {
+                    Some(batch) => batch,
+                    None => {
+                        regular = crate::cut_plan::paths(doc, mat.cut_filter, mat.mirror_cut).unwrap_or_default();
+                        (&regular[..], None)
+                    }
+                };
+                for (i, path) in paths.iter().enumerate() {
+                    let pts: Vec<_> = cameo5a::job::with_overlap(path, mat.blade_overlap).into_iter().map(to_s).collect();
+                    let width = if active || index == Some(i) { StrokeWidth::Heavy }
+                        else if reference.is_some() || index.is_some() { StrokeWidth::Thin } else { StrokeWidth::Thick };
                     draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
                     draw.stroke_path(pts, width, style.color(colors.data.red));
                 }

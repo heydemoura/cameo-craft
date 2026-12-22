@@ -41,7 +41,7 @@ const EPS: f64 = 1e-8;
 
 /// At a given height, advance across the occupied intervals, sorted by
 /// left edge. A lower row can only open up at the bottom of a blocker.
-fn first_fit(page: Rect, blocked: &[Rect], w: f64, h: f64, budget: &mut usize) -> Result<Option<Rect>, String> {
+pub(crate) fn first_fit(page: Rect, blocked: &[Rect], w: f64, h: f64, budget: &mut usize) -> Result<Option<Rect>, String> {
     let mut y = page.y0;
     while y + h <= page.y1 + EPS {
         let mut x = page.x0;
