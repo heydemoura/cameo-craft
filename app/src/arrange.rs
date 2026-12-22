@@ -48,6 +48,23 @@ impl Doc {
             .map(|shape| shape.id).collect()
     }
 
+    fn blocked_units(&self) -> HashSet<Key> {
+        if !self.layers.values().any(|layer| layer.locked) {
+            return HashSet::new();
+        }
+        self.shapes.iter().filter(|shape| self.locked(shape))
+            .filter_map(|shape| Self::key(shape, &self.scope)).collect()
+    }
+
+    /// Topmost visible shape that can be edited in the current scope.
+    pub fn pick(&self, p: Pt, tol: f64) -> Option<u64> {
+        let blocked = self.blocked_units();
+        self.shapes.iter().rev().find(|shape| {
+            Self::key(shape, &self.scope).is_some_and(|key| !blocked.contains(&key))
+                && !self.hidden(shape) && shape.hit(p, tol)
+        }).map(|shape| shape.id)
+    }
+
     pub(super) fn selected_group(&self) -> Option<u64> {
         let Key::Group(group) = self.key_of(*self.selected.first()?)? else { return None };
         let selected: HashSet<_> = self.selected.iter().copied().collect();
@@ -59,6 +76,15 @@ impl Doc {
 
     pub(super) fn enter_group(&mut self) -> bool {
         let Some(group) = self.selected_group() else { return false };
+        self.open_group(group)
+    }
+
+    pub(super) fn open_group(&mut self, group: u64) -> bool {
+        if self.layers.get(&group).is_some_and(|layer| layer.locked)
+            || !self.shapes.iter().any(|shape| Self::key(shape, &self.scope) == Some(Key::Group(group)))
+        {
+            return false;
+        }
         self.scope.push(group);
         self.selected.clear();
         self.touched();
@@ -68,12 +94,16 @@ impl Doc {
     pub(super) fn leave_group(&mut self) -> bool {
         let Some(group) = self.scope.pop() else { return false };
         self.selected = self.members(Key::Group(group));
+        self.complete_groups();
         self.touched();
         true
     }
 
     /// Undo, cut and delete can remove the group that was being edited.
     pub(super) fn reconcile_scope(&mut self) {
+        if let Some(at) = self.scope.iter().position(|group| self.layers.get(group).is_some_and(|layer| layer.locked)) {
+            self.scope.truncate(at);
+        }
         while !self.scope.is_empty() && !self.shapes.iter().any(|shape| self.in_scope(shape)) {
             self.scope.pop();
         }
@@ -106,6 +136,12 @@ impl Doc {
     /// Selects the unit `id` belongs to; with `add`, toggles it into the selection.
     pub fn select_unit(&mut self, id: u64, add: bool) {
         let Some(k) = self.key_of(id) else { return };
+        if self.blocked_units().contains(&k) {
+            if !add {
+                self.selected.clear();
+            }
+            return;
+        }
         let m = self.members(k);
         if add {
             if m.iter().all(|i| self.selected.contains(i)) {
@@ -125,8 +161,10 @@ impl Doc {
 
     /// Widens the selection to whole groups (after a marquee).
     pub fn complete_groups(&mut self) {
-        let ids: Vec<u64> = self.units().into_iter().flatten().collect();
-        self.selected = ids;
+        let blocked = self.blocked_units();
+        self.selected = self.units().into_iter().filter(|unit| {
+            self.key_of(unit[0]).is_some_and(|key| !blocked.contains(&key))
+        }).flatten().collect();
     }
 
     /// Groups two or more units; members become one block in the stacking
@@ -442,6 +480,35 @@ mod tests {
         doc.delete_selected();
         assert!(doc.scope.is_empty());
         assert_eq!(doc.shapes.len(), 1);
+    }
+
+    #[test]
+    fn locked_child_protects_its_group_and_unlocked_siblings_remain_editable_inside() {
+        use crate::layers::Layer;
+        let (mut doc, ids) = doc(&[(5., 5., 12., 12.), (30., 30., 10., 10.), (55., 30., 10., 10.)]);
+        doc.shapes[1].group = vec![7];
+        doc.shapes[2].group = vec![7];
+        doc.select_unit(ids[1], false);
+        assert_eq!(doc.selected, ids[1..]);
+        doc.set_layer(ids[1], Layer { locked: true, ..Default::default() });
+        assert!(doc.selected.is_empty());
+        assert!(doc.pick((60., 35.), 1.).is_none());
+        doc.select_all();
+        assert_eq!(doc.selected, ids[..1]);
+        assert!(doc.open_group(7));
+        let before = doc.shapes[1].clone();
+        doc.select_all();
+        assert_eq!(doc.selected, ids[2..]);
+        doc.checkpoint();
+        doc.nudge((0., 4.));
+        assert_eq!(doc.shapes[1], before);
+        assert_eq!(doc.shapes[2].y, 34.);
+        doc.undo();
+        assert_eq!(doc.shapes[2].y, 30.);
+        doc.leave_group();
+        assert!(doc.selected.is_empty());
+        doc.set_layer(7, Layer { locked: true, ..Default::default() });
+        assert!(!doc.open_group(7));
     }
 
     fn close(a: f64, b: f64) -> bool {

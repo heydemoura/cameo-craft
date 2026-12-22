@@ -4,6 +4,7 @@
 //! The v1 records are positional, so changes to their fields or enum order
 //! require a version bump and a reader for the previous layout.
 //! v2 appends CurvedText to Source. Other projects still use v1.
+//! v3 appends layer metadata to the manifest, leaving the object layout intact.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -18,6 +19,7 @@ use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::{Contour, Doc, Kind, Output, Pt, Rgb, Shape};
+use crate::layers::{Layer, Layers, MAX_NAME};
 use crate::paper::Paper;
 use crate::picture::PictureSpec;
 use crate::regmarks::RegMarks;
@@ -26,7 +28,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -233,7 +235,15 @@ pub fn write_checked(
         }).collect(),
     };
     project.validate().map_err(|e| e.to_string())?;
-    let manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
+    let mut manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
+    let layers = doc.live_layers();
+    let version = if layers.is_empty() {
+        project.version()
+    } else {
+        let entries: Vec<_> = layers.iter().collect();
+        manifest = postcard::to_extend(&entries, manifest).map_err(|e| e.to_string())?;
+        3
+    };
     if manifest.len() > MAX_MANIFEST {
         return Err("The project has too many paths to save.".into());
     }
@@ -241,7 +251,7 @@ pub fn write_checked(
     // saved the same project while this one was compressing its images.
     craft::atomic::atomic_write_checked(path, |file| {
         file.write_all(MAGIC)?;
-        file.write_all(&[project.version()])?;
+        file.write_all(&[version])?;
         let mut stream = GzEncoder::new(file, Compression::fast());
         stream.write_all(&(manifest.len() as u32).to_le_bytes())?;
         stream.write_all(&manifest)?;
@@ -295,9 +305,14 @@ fn decode(input: impl Read) -> Result<Contents> {
     let mut manifest = vec![0; len];
     stream.read_exact(&mut manifest)?;
     let (project, rest) = postcard::take_from_bytes::<Project>(&manifest).map_err(|_| anyhow::anyhow!("Invalid project manifest"))?;
-    ensure!(rest.is_empty(), "Unexpected data in project manifest");
     ensure!(version[0] >= project.version(), "Unsupported content in a v1 project");
     let paper = project.validate()?;
+    let layers = if version[0] == 3 {
+        read_layers(&project, rest)?
+    } else {
+        ensure!(rest.is_empty(), "Unexpected data in project manifest");
+        Layers::new()
+    };
     let mut images = vec![];
     for image in project.images {
         let pixels = image.width as usize * image.height as usize;
@@ -316,7 +331,24 @@ fn decode(input: impl Read) -> Result<Contents> {
     // Reading through EOF verifies the gzip checksum before the UI replaces the document.
     ensure!(stream.read(&mut [0])? == 0 && stream.into_inner().fill_buf()?.is_empty(), "Unexpected trailing project data");
     let shapes = project.shapes.into_iter().map(|s| s.restore(&images)).collect::<Result<Vec<_>>>()?;
-    Ok((Doc::from_shapes(shapes), paper, project.marks, project.print_cut_lines))
+    let mut doc = Doc::from_shapes(shapes);
+    doc.layers = layers;
+    Ok((doc, paper, project.marks, project.print_cut_lines))
+}
+
+fn read_layers(project: &Project, bytes: &[u8]) -> Result<Layers> {
+    let (entries, rest) = postcard::take_from_bytes::<Vec<(u64, Layer)>>(bytes).context("Invalid layer metadata")?;
+    ensure!(rest.is_empty(), "Unexpected data in project manifest");
+    let ids: HashSet<_> = project.shapes.iter().flat_map(|shape| std::iter::once(shape.id).chain(shape.group.iter().copied())).collect();
+    let mut layers = Layers::new();
+    for (id, layer) in entries {
+        ensure!(ids.contains(&id), "Layer metadata refers to a missing object or group");
+        ensure!(layer.name.as_ref().is_none_or(|name| !name.trim().is_empty()
+            && name.chars().take(MAX_NAME + 1).count() <= MAX_NAME && !name.chars().any(char::is_control)), "Invalid layer name");
+        ensure!(layers.insert(id, layer).is_none(), "Repeated layer metadata");
+    }
+    layers.retain(|_, layer| *layer != Layer::default());
+    Ok(layers)
 }
 
 #[cfg(test)]
@@ -379,6 +411,43 @@ mod tests {
         let Kind::Text(t) = &mut doc.shapes[0].kind else { panic!() };
         t.curve = f64::NAN;
         assert!(write(&file, &doc, Paper::default(), RegMarks::default(), false).is_err());
+    }
+
+    #[test]
+    fn v3_layers_round_trip_and_leave_legacy_saves_and_output_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Layers.cameo");
+        let save = |doc: &Doc| write(&file, doc, Paper::default(), RegMarks::default(), false).unwrap();
+        let mut label = Shape::drawn(1, Kind::Rect, 5., 8., 22., 12.);
+        label.fill = Some([230, 141, 27]);
+        label.group = vec![8, 9];
+        let mut second = Shape::drawn(2, Kind::Ellipse, 50., 28., 15., 12.);
+        second.group = vec![8];
+        second.output = Output::Skip;
+        let mut doc = Doc::from_shapes(vec![label, second]);
+        save(&doc);
+        let legacy = std::fs::read(&file).unwrap();
+        doc = read(&file).unwrap().0;
+        let contours = doc.cut_contours();
+        let print = |doc: &Doc| crate::print_sheet::sheet_pdf(doc, &Default::default(), 210., 297., false);
+        let pdf = print(&doc);
+        doc.set_layer(8, Layer { name: Some("Sticker sheet".into()), ..Default::default() });
+        doc.set_layer(9, Layer { locked: true, ..Default::default() });
+        doc.set_layer(1, Layer { name: Some("Warm amber".into()), hidden: true, ..Default::default() });
+        assert_eq!(doc.cut_contours(), contours);
+        assert_eq!(print(&doc), pdf);
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap()[MAGIC.len()], 3);
+        let loaded = read(&file).unwrap().0;
+        assert_eq!(loaded.layers, doc.layers);
+        assert_eq!(loaded.shapes, doc.shapes);
+        assert!(loaded.hidden(&loaded.shapes[0]) && loaded.locked(&loaded.shapes[0]));
+        assert!(!loaded.hidden(&loaded.shapes[1]) && !loaded.locked(&loaded.shapes[1]));
+        doc.undo();
+        doc.undo();
+        doc.undo();
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap(), legacy);
     }
 
     #[test]

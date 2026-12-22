@@ -7,7 +7,7 @@ use crate::regmarks::RegMarks;
 use craft::egui::Ui;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Shade, Text};
+use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::sections::Section;
 
 #[derive(Debug)]
@@ -100,8 +100,23 @@ fn toggle(ui: &mut Ui, highlight: &mut Option<Row>, row: Row, label: String, ena
     }
 }
 
+fn hidden_output(doc: &Doc, filter: CutFilter, print_cut_lines: bool) -> Vec<(String, &'static str)> {
+    doc.shapes.iter().filter(|shape| doc.hidden(shape)).filter_map(|shape| {
+        let cut = filter.includes(shape);
+        let print = shape.has_artwork() || (shape.is_cut() && print_cut_lines);
+        let output = match (cut, print) {
+            (true, true) => "Print and cut",
+            (true, false) => "Cut",
+            (false, true) => "Print",
+            (false, false) => return None,
+        };
+        Some((doc.object_name(shape), output))
+    }).collect()
+}
+
 pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     let plan = s.pass_plan().ok().filter(|plan| !plan.once.is_empty());
+    let hidden = hidden_output(&s.doc, s.cut_filter, s.print_cut_lines);
     let other: Vec<_> = [
         (Row::Excluded, "Excluded by colour"),
         (Row::Sketch, "Sketch · Tool 2 · Unsupported"),
@@ -119,7 +134,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     if !valid {
         s.highlighted_pass = None;
     }
-    if plan.is_none() && other.is_empty() {
+    if plan.is_none() && other.is_empty() && hidden.is_empty() {
         return;
     }
     Section::fixed("Passes").show(ui, |ui, _| {
@@ -146,12 +161,30 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         }
         Text::new("Select a row to highlight it. Dashed outlines stay out of the cut.").shade(Shade::Muted).show(ui);
     });
+    if !hidden.is_empty() {
+        Section::fixed("Hidden on canvas · still in output").show(ui, |ui, _| {
+            for (name, output) in &hidden {
+                Text::new(format!("{output} · {name}")).elide(Elide::Middle).show(ui);
+            }
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::doc::{Channel, Shape};
+
+    #[test]
+    fn identifies_hidden_output_by_name_and_active_filter() {
+        let mut doc = Doc::from_shapes(vec![Shape::drawn(1, Kind::Rect, 20., 20., 10., 10.)]);
+        doc.shapes[0].line = None;
+        doc.set_layer(1, crate::layers::Layer { name: Some("Trim".into()), hidden: true, locked: true });
+        assert_eq!(hidden_output(&doc, CutFilter::All, false), [("Trim".into(), "Cut")]);
+        assert!(hidden_output(&doc, CutFilter::Choose(Channel::Fill), false).is_empty());
+        assert_eq!(hidden_output(&doc, CutFilter::All, true), [("Trim".into(), "Print and cut")]);
+        assert_eq!(Plan::new(&doc, CutFilter::All, 1.).unwrap().once.len(), 1);
+    }
 
     #[test]
     fn each_reference_row_only_highlights_its_own_objects() {

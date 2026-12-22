@@ -134,6 +134,11 @@ arrow to browse its contents, or open a nested group to work one level deeper.
 Selection and stacking shortcuts apply to the children of the open group.
 Choose **Parent group** or press Escape to return to the previous level.
 
+Use a row’s **More** menu or right-click it to rename, lock editing or hide it
+on the canvas. Locks also protect objects through their parent groups. To work
+on unlocked siblings of a locked object, open its group from the row menu.
+Hidden objects stay in print and cut output and are listed in **Cut Preview**.
+
 Design shows the group you are editing. Cut Preview and the print sheet
 still include the full design.
 

@@ -18,6 +18,7 @@ use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
+use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::sections::Section;
 use craft::ui::choice::Switch;
@@ -89,6 +90,7 @@ impl Studio {
 /// The same physical clearance control in Properties and Cut Preview.
 /// Padding is downstream of tracing, so changing it never reprocesses pixels.
 pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
+    let locked = s.doc.shapes.iter().find(|shape| shape.id == id).is_some_and(|shape| s.doc.locked(shape));
     let mut value = mm;
     let mut gesture = None;
     FieldGroup::new("Trace clearance").labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -100,12 +102,12 @@ pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
                 .step(0.1)
                 .typed_decimals(2)
                 .field_decimals(FieldDecimals::AtMost(2))
-                .enabled(!s.cutting)
+                .enabled(!s.cutting && !locked)
                 .show(ui);
             gesture = out.edit.events.iter().find_map(EditEvent::id);
         });
     });
-    if value != mm && value.is_finite() {
+    if !locked && value != mm && value.is_finite() {
         // Begin can precede the first changed value. Only coalesce updates
         // of the same gesture, never the preceding Trace command.
         let new_step = gesture.is_none() || gesture != s.padding_gesture;
@@ -158,6 +160,11 @@ fn output_label<'a>(shapes: impl Iterator<Item = &'a Shape>) -> &'static str {
         }
     }
     seen.map_or(if has_picture { "Print only" } else { "" }, Output::label)
+}
+
+fn row_status(output: &str, locked: bool, hidden: bool) -> String {
+    [locked.then_some("Locked"), hidden.then_some("Hidden on canvas"), Some(output)]
+        .into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// The rows of the Objects tree: units front first, members under open groups.
@@ -221,18 +228,20 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         leaves.insert(shape.id, shape);
     }
     let mut rows = Rows { rows: vec![], names: vec![], open: vec![] };
-    let mut look: HashMap<u64, (&'static str, String, &'static str)> = HashMap::new();
+    let mut look: HashMap<u64, (&'static str, String, String)> = HashMap::new();
     let mut members_of: HashMap<u64, Vec<u64>> = HashMap::new();
     let mut picked = vec![];
     let mut todo: Vec<(u64, usize)> = children.remove(&None).unwrap_or_default().into_iter().rev().map(|id| (id, 0)).collect();
     while let Some((id, depth)) = todo.pop() {
         if let Some(members) = groups.get(&id) {
             let open = s.expanded.contains(&id);
-            let name = format!("Group · {}", members.len());
+            let name = s.doc.layer_name(id).map_or_else(|| format!("Group · {}", members.len()), str::to_owned);
             rows.rows.push((id, depth, true));
             rows.names.push(name.clone());
             rows.open.push(open);
-            look.insert(id, ("layers", name, output_label(members.iter().copied())));
+            let status = row_status(output_label(members.iter().copied()),
+                members.iter().any(|shape| s.doc.locked(shape)), members.iter().all(|shape| s.doc.hidden(shape)));
+            look.insert(id, ("layers", name, status));
             members_of.insert(id, members.iter().map(|shape| shape.id).collect());
             if depth == 0 && members.iter().all(|shape| s.doc.is_selected(shape.id)) {
                 picked.push(id);
@@ -241,11 +250,12 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
                 todo.extend(child_ids.iter().rev().map(|&child| (child, depth + 1)));
             }
         } else if let Some(shape) = leaves.get(&id) {
-            let name = shape.name();
+            let name = s.doc.object_name(shape);
             rows.rows.push((id, depth, false));
             rows.names.push(name.clone());
             rows.open.push(false);
-            look.insert(id, (glyph(&shape.kind), name, output_label(std::iter::once(*shape))));
+            let status = row_status(output_label(std::iter::once(*shape)), s.doc.locked(shape), s.doc.hidden(shape));
+            look.insert(id, (glyph(&shape.kind), name, status));
             if depth == 0 && s.doc.is_selected(id) {
                 picked.push(id);
             }
@@ -256,11 +266,13 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     let out = List::<u64>::new("Objects")
         .id(objects_id)
         .tree(true)
+        .rename(true)
+        .row_menu()
         .natural_height(true)
         .select(SelectMode::Multi)
         .selection(Bind::bound(&mut sel))
         .show_items(ui, &rows, &mut |key, _| {
-            let (g, name, output) = look.get(key).cloned().unwrap_or(("layers", String::new(), ""));
+            let (g, name, output) = look.get(key).cloned().unwrap_or_default();
             let at = rows.index_of(key).unwrap_or(0);
             let row = ListRow::new(name).depth(rows.rows[at].1).icon(icon(g).into()).trailing(output);
             if rows.rows[at].2 { row.group(rows.open[at]) } else { row }
@@ -286,6 +298,40 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         s.doc.selected = ids;
         s.doc.complete_groups();
         s.doc.touched();
+    }
+    for event in &out.events {
+        if let CollectionEvent::Rename(EditEvent::Commit { after, .. }) = event {
+            let mut details = s.doc.layers.get(&after.key).cloned().unwrap_or_default();
+            let name: String = after.name.trim().chars().filter(|c| !c.is_control()).take(crate::layers::MAX_NAME).collect();
+            details.name = (!name.is_empty()).then_some(name);
+            s.doc.set_layer(after.key, details);
+        }
+    }
+    if let Some(id) = out.menu.as_ref().map(|request| request.key) {
+        let mut details = s.doc.layers.get(&id).cloned().unwrap_or_default();
+        let mut entries = vec![
+            Entry::new("rename", "Rename"),
+            Entry::new("lock", if details.locked { "Unlock editing" } else { "Lock editing" }),
+            Entry::new("hide", if details.hidden { "Show on canvas" } else { "Hide on canvas only" }),
+        ];
+        if !details.locked && rows.index_of(&id).is_some_and(|at| rows.rows[at].1 == 0 && rows.rows[at].2) {
+            entries.push(Entry::new("edit", "Edit group"));
+        }
+        match Menu::context("Object options", &out.response).pick(ui, &entries).picked {
+            Some("rename") => craft::ui::contract::request_rename(ui.ctx(), out.response.id, &id),
+            Some("lock") => {
+                details.locked = !details.locked;
+                s.doc.set_layer(id, details);
+                s.view.cancel_gesture();
+            }
+            Some("hide") => {
+                details.hidden = !details.hidden;
+                s.doc.set_layer(id, details);
+                s.view.cancel_gesture();
+            }
+            Some("edit") if s.doc.open_group(id) => s.began_group_edit(),
+            _ => {}
+        }
     }
 }
 
@@ -316,7 +362,9 @@ pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
                     Button::command(Action::EditGroup).show(ui);
                 }
                 if !s.doc.scope.is_empty() {
-                    Text::new(if s.doc.scope.len() == 1 { "Editing group" } else { "Editing nested group" }).shade(Shade::Muted).show(ui);
+                    let name = s.doc.scope.last().and_then(|&id| s.doc.layer_name(id));
+                    let scope = name.map_or_else(|| "Editing group".into(), |name| format!("Editing {name}"));
+                    Text::new(scope).elide(Elide::End).shade(Shade::Muted).show(ui);
                 }
             });
         }
@@ -400,7 +448,7 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     let units = s.doc.units();
     let single: Option<Shape> = (s.doc.selected.len() == 1).then(|| s.doc.selection().next().cloned()).flatten();
     let title = match (&single, units.len()) {
-        (Some(sh), _) => sh.name(),
+        (Some(sh), _) => s.doc.object_name(sh),
         (None, 1) => format!("Group · {} shapes", s.doc.selected.len()),
         (None, n) => format!("{n} objects"),
     };

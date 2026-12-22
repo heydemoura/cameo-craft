@@ -102,7 +102,7 @@ fn cut_issues(doc: &Doc, key: SheetKey) -> Vec<CutIssue> {
 fn issue_row(ui: &mut Ui, doc: &Doc, id: u64, message: &str, enabled: bool) -> bool {
     let Some(shape) = doc.shapes.iter().find(|shape| shape.id == id) else { return false };
     Text::new(message.to_owned()).show(ui);
-    Text::new(shape.name()).shade(Shade::Muted).elide(Elide::Middle).show(ui);
+    Text::new(doc.object_name(shape)).shade(Shade::Muted).elide(Elide::Middle).show(ui);
     Button::new("Locate object").enabled(enabled).show(ui).clicked()
 }
 

@@ -15,6 +15,7 @@ enum Next {
 #[derive(Default)]
 struct Saved {
     shapes: Vec<Shape>,
+    layers: crate::layers::Layers,
     paper: Paper,
     marks: RegMarks,
     print_cut_lines: bool,
@@ -48,7 +49,7 @@ impl Studio {
         // change the file. Comparing the saved content handles undo as well.
         let saved = &self.files.saved;
         self.paper != saved.paper || self.marks != saved.marks || self.print_cut_lines != saved.print_cut_lines
-            || self.doc.shapes != saved.shapes
+            || self.doc.shapes != saved.shapes || self.doc.live_layers() != saved.layers
     }
 
     fn remember(&mut self, path: PathBuf, stamp: FileStamp) {
@@ -56,6 +57,7 @@ impl Studio {
         self.files.stamp = Some(stamp);
         self.files.saved = Saved {
             shapes: self.doc.shapes.clone(),
+            layers: self.doc.live_layers(),
             paper: self.paper,
             marks: self.marks,
             print_cut_lines: self.print_cut_lines,
@@ -291,6 +293,25 @@ mod tests {
         assert!(!s.modified());
         s.replace(Next::New);
         assert_eq!(s.cut_filter, CutFilter::All);
+    }
+
+    #[test]
+    fn layer_edits_participate_in_dirty_state_and_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Layer.cameo");
+        let mut s = design();
+        s.write_project(path.clone(), None);
+        let layer = crate::layers::Layer { name: Some("Border".into()), hidden: true, locked: true };
+        s.doc.set_layer(1, layer.clone());
+        assert!(s.modified());
+        s.doc.undo();
+        assert!(!s.modified());
+        s.doc.redo();
+        s.run(Action::Save);
+        assert!(!s.modified());
+        s.replace(Next::Open(path));
+        assert_eq!(s.doc.layers.get(&1), Some(&layer));
+        assert!(!s.modified());
     }
 
     #[test]

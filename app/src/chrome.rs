@@ -257,9 +257,7 @@ impl Studio {
             }
             Action::EditGroup => {
                 if self.doc.enter_group() {
-                    self.view.cancel_gesture();
-                    self.choose_tool(Tool::Select);
-                    self.note = "Editing group. Press Escape for its parent.".into();
+                    self.began_group_edit();
                 }
             }
             Action::LeaveGroup => {
@@ -276,6 +274,12 @@ impl Studio {
             }
         }
         self.doc.touched();
+    }
+
+    pub(super) fn began_group_edit(&mut self) {
+        self.view.cancel_gesture();
+        self.choose_tool(Tool::Select);
+        self.note = "Editing group. Press Escape for its parent.".into();
     }
 
     /// The Edit menu's clipboard commands (they reach fields first; these run

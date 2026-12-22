@@ -309,7 +309,7 @@ impl View {
             }
         }
         self.textures.retain(|k, _| used.contains(k));
-        let single = if doc.selected.len() == 1 { doc.selection().next().cloned() } else { None };
+        let single = if doc.selected.len() == 1 { doc.selection().next().filter(|shape| !doc.hidden(shape)).cloned() } else { None };
         let editing = !preview && *tool == Tool::Points;
         let draft = match self.drag {
             Drag::Point(p) if editing => self.points.moved(doc, p),
@@ -319,7 +319,7 @@ impl View {
         let mut rot_handle = None;
         let handles = tokens.size.handle;
         space.paint_overlay(ui, |draw, style| {
-            for shape in doc.shapes.iter().filter(|shape| mat.show_artwork && (preview || doc.in_scope(shape))) {
+            for shape in doc.shapes.iter().filter(|shape| mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))) {
                 if let Kind::Picture(p) = &shape.kind
                     && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
                 {
@@ -389,7 +389,7 @@ impl View {
             // Show the selected cut line in Design so edits to its mode and
             // padding can be compared with the artwork on the same canvas.
             for shape in doc.shapes.iter().filter(|s| {
-                !preview && doc.in_scope(s) && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
+                !preview && doc.in_scope(s) && !doc.hidden(s) && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
             }) {
                 match shape.cut_paths() {
                     Ok(paths) => for path in paths {
@@ -503,7 +503,7 @@ impl View {
                     draw.handle(&handle, HandleShape::Square, at, &StateSet::default());
                     handle_pts.push((h, at));
                 }
-            } else if let Some((lo, hi)) = doc.selection_bounds() {
+            } else if let Some((lo, hi)) = doc.selection_bounds_where(|shape| !doc.hidden(shape)) {
                 let bounds = PaintShape::Rect(Rect::from_min_max(to_s(lo), to_s(hi)), CornerRadius::ZERO);
                 draw.stroke(&bounds, StrokeWidth::Thin, accent);
             }
@@ -737,7 +737,7 @@ impl View {
                     if let Some((a, b)) = self.rubber.take() {
                         let r = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
                         for s in &doc.shapes {
-                            if !doc.in_scope(s) { continue; }
+                            if !doc.in_scope(s) || doc.hidden(s) { continue; }
                             let (lo, hi) = s.world_bounds();
                             if lo.0 >= r.0 && lo.1 >= r.1 && hi.0 <= r.2 && hi.1 <= r.3 && !doc.selected.contains(&s.id) {
                                 doc.selected.push(s.id);

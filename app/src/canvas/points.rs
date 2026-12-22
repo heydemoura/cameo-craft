@@ -9,7 +9,7 @@ fn single(doc: &Doc) -> Option<&Shape> {
     if doc.selected.len() != 1 {
         return None;
     }
-    doc.selection().next().filter(|s| editable(s, &doc.scope))
+    doc.selection().next().filter(|s| editable(s, &doc.scope) && !doc.hidden(s) && !doc.locked(s))
 }
 
 pub(super) fn count(c: &Contour) -> usize {

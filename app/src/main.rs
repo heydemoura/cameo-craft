@@ -10,6 +10,7 @@ mod cut_plan;
 mod doc;
 mod files;
 mod inspector;
+mod layers;
 mod machine;
 mod machines;
 mod menus;
@@ -857,10 +858,11 @@ impl Studio {
         }
         self.doc.shapes.iter().filter_map(|shape| {
             let Kind::Picture(picture) = &shape.kind else { return None };
+            if self.doc.locked(shape) { return None; }
             let has_trace = self.doc.shapes.iter().any(|other| {
                 matches!(&other.kind, Kind::Trace(spec) if spec.name == picture.name)
             });
-            (!has_trace).then(|| (shape.id, picture.name.clone()))
+            (!has_trace).then(|| (shape.id, self.doc.object_name(shape)))
         }).collect()
     }
 
@@ -872,7 +874,7 @@ impl Studio {
     /// Insert a cut-only trace directly above its picture without restacking
     /// other artwork. The pair uses ordinary saved groups and one undo step.
     fn trace_picture(&mut self, id: u64, mode: TraceMode) {
-        let Some(index) = self.doc.shapes.iter().position(|s| s.id == id) else { return };
+        let Some(index) = self.doc.shapes.iter().position(|s| s.id == id && !self.doc.locked(s)) else { return };
         let mut shape = self.doc.shapes[index].clone();
         let Kind::Picture(p) = &shape.kind else { return };
         let spec = trace::TraceSpec::new(p.name.clone(), &p.picture.0, mode);

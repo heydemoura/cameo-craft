@@ -7,11 +7,13 @@
 //! like Studio; plain paste puts the copy on top of the stack.
 
 use crate::doc::{Doc, Shape};
+use crate::layers::Layers;
 
 /// The app's clipboard: shape snapshots, oldest first.
 #[derive(Default)]
 pub struct Clipboard {
     shapes: Vec<Shape>,
+    layers: Layers,
 }
 
 impl Clipboard {
@@ -21,6 +23,7 @@ impl Clipboard {
         if sel.is_empty() {
             return Err("Select a shape to copy.".into());
         }
+        self.layers = doc.layers_for(&sel);
         self.shapes = sel;
         Ok(())
     }
@@ -59,7 +62,7 @@ impl Clipboard {
         }
         doc.checkpoint();
         // fresh shape ids and fresh group ids, so a pasted group is its own group
-        let mut copies = doc.fresh_copies(&self.shapes);
+        let mut copies = doc.fresh_copies_from(&self.shapes, &self.layers);
         if let Some((dx, dy)) = offset {
             for c in &mut copies {
                 c.x += dx;
@@ -78,6 +81,7 @@ impl Clipboard {
     /// Clears the clipboard.
     pub fn clear(&mut self) {
         self.shapes.clear();
+        self.layers.clear();
     }
 }
 
