@@ -19,10 +19,6 @@ pub enum Side {
 }
 
 impl Doc {
-    fn selection_shapes(&self) -> Vec<Shape> {
-        self.selection().cloned().collect()
-    }
-
     /// Copies of the selection, `count` of them in a row on `side`, `gap` mm
     /// apart; `mirror` flips each copy across the edge it sits on (so a
     /// mirrored copy to the right reads as a reflection). Returns how many.
@@ -31,7 +27,7 @@ impl Doc {
         if count == 0 {
             return 0;
         }
-        let orig = self.selection_shapes();
+        let orig = self.copy_selection();
         let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
         let step = match side {
             Side::Right => (w + gap, 0.0),
@@ -66,7 +62,7 @@ impl Doc {
         if n < 2 || self.selected.is_empty() {
             return 0;
         }
-        let orig = self.selection_shapes();
+        let orig = self.copy_selection();
         self.checkpoint();
         let mut all = vec![];
         for k in 1..n {
@@ -106,7 +102,7 @@ impl Doc {
             return 0;
         }
         let Some((lo, hi)) = self.selection_bounds() else { return 0 };
-        let orig = self.selection_shapes();
+        let orig = self.copy_selection();
         let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
         self.checkpoint();
         let mut all = vec![];

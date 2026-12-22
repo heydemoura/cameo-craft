@@ -111,6 +111,10 @@ pub(super) enum Action {
     Group,
     #[command(label = "Ungroup", default = "Cmd+Shift+G")]
     Ungroup,
+    #[command(label = "Edit group")]
+    EditGroup,
+    #[command(label = "Parent group")]
+    LeaveGroup,
 }
 
 pub(super) fn appearance(mode: Mode) -> RootEnv {
@@ -142,11 +146,10 @@ impl Studio {
         ] {
             set(command.into(), CommandState::new().enabled(!self.preview && enabled));
         }
-        // Menu state refreshes every frame. Group needs two distinct top-level
-        // units, without building every group's full member list.
+        let depth = self.doc.scope.len();
         let mut selection = self.doc.selection();
         let can_group = self.doc.selected.len() > 1 && selection.next().is_some_and(|first| {
-            first.group.is_empty() || selection.any(|s| s.group.first() != first.group.first())
+            first.group.len() == depth || selection.any(|shape| shape.group.get(depth) != first.group.get(depth))
         });
         for (action, enabled) in [
             (Action::Save, !self.cutting), (Action::SaveAs, !self.cutting), (Action::Setup, !self.cutting),
@@ -156,7 +159,9 @@ impl Studio {
             (Action::FlipX, selected), (Action::FlipY, selected), (Action::Front, selected),
             (Action::Forward, selected), (Action::Backward, selected), (Action::Back, selected),
             (Action::Group, can_group),
-            (Action::Ungroup, selected && self.doc.selection().any(|x| !x.group.is_empty())),
+            (Action::Ungroup, selected && self.doc.selection().any(|x| x.group.len() > depth)),
+            (Action::EditGroup, !self.preview && self.doc.selected_group().is_some()),
+            (Action::LeaveGroup, !self.preview && depth > 0),
         ] {
             set(action.into(), CommandState::new().enabled(enabled));
         }
@@ -231,8 +236,9 @@ impl Studio {
             Action::SelectByColor => {
                 use crate::doc::Channel;
                 let other = if self.channel == Channel::Fill { Channel::Line } else { Channel::Fill };
-                if !self.doc.shapes.iter().any(|x| x.color(self.channel).is_some())
-                    && self.doc.shapes.iter().any(|x| x.color(other).is_some())
+                let mut shapes = self.doc.shapes.iter().filter(|shape| self.doc.in_scope(shape));
+                if !shapes.clone().any(|shape| shape.color(self.channel).is_some())
+                    && shapes.any(|shape| shape.color(other).is_some())
                 {
                     self.channel = other;
                 }
@@ -247,6 +253,20 @@ impl Studio {
             Action::Group => {
                 if !self.doc.group_selected() {
                     self.note = "Select two or more objects to group.".into();
+                }
+            }
+            Action::EditGroup => {
+                if self.doc.enter_group() {
+                    self.view.cancel_gesture();
+                    self.choose_tool(Tool::Select);
+                    self.note = "Editing group. Press Escape for its parent.".into();
+                }
+            }
+            Action::LeaveGroup => {
+                if self.doc.leave_group() {
+                    self.view.cancel_gesture();
+                    self.choose_tool(Tool::Select);
+                    self.note = if self.doc.scope.is_empty() { "Editing the full design.".into() } else { "Editing parent group.".into() };
                 }
             }
             Action::Ungroup => {

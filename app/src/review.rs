@@ -173,7 +173,11 @@ pub(super) fn locate_object(s: &mut Studio, ctx: &craft::egui::Context) {
         && let Some(shape) = s.doc.shapes.iter().find(|shape| shape.id == id)
     {
         let bounds = shape.world_bounds();
+        let outside_scope = !s.doc.in_scope(shape);
         s.set_preview(false);
+        if outside_scope {
+            s.doc.scope.clear();
+        }
         s.doc.select_unit(id, false);
         s.choose_tool(super::Tool::Select);
         s.view.focus_object(bounds);

@@ -144,7 +144,7 @@ impl Doc {
     /// `add` keeps the current selection. Returns how many leaves matched;
     /// none leaves the selection alone.
     pub fn select_by_color(&mut self, c: Channel, v: Option<Rgb>, add: bool) -> usize {
-        let hits: Vec<u64> = self.shapes.iter().filter(|s| s.color(c) == v).map(|s| s.id).collect();
+        let hits: Vec<u64> = self.shapes.iter().filter(|s| self.in_scope(s) && s.color(c) == v).map(|s| s.id).collect();
         if hits.is_empty() {
             return 0;
         }
@@ -408,6 +408,8 @@ fn inside(p: Pt, c: &[Pt]) -> bool {
 pub struct Doc {
     pub shapes: Vec<Shape>,
     pub selected: Vec<u64>,
+    /// The group currently open for editing. View state only.
+    pub(super) scope: Vec<u64>,
     next_id: u64,
     undo: Vec<(Vec<Shape>, Vec<u64>)>,
     redo: Vec<(Vec<Shape>, Vec<u64>)>,
@@ -463,6 +465,12 @@ impl Doc {
         if let Some(s) = self.undo.pop() {
             self.redo.push((std::mem::take(&mut self.shapes), std::mem::take(&mut self.selected)));
             (self.shapes, self.selected) = s;
+            self.reconcile_scope();
+            let previous = self.selected.clone();
+            self.complete_groups();
+            if previous.len() == self.selected.len() && previous.iter().all(|id| self.selected.contains(id)) {
+                self.selected = previous;
+            }
             self.revision += 1;
         }
     }
@@ -471,6 +479,12 @@ impl Doc {
         if let Some(s) = self.redo.pop() {
             self.undo.push((std::mem::take(&mut self.shapes), std::mem::take(&mut self.selected)));
             (self.shapes, self.selected) = s;
+            self.reconcile_scope();
+            let previous = self.selected.clone();
+            self.complete_groups();
+            if previous.len() == self.selected.len() && previous.iter().all(|id| self.selected.contains(id)) {
+                self.selected = previous;
+            }
             self.revision += 1;
         }
     }
@@ -478,7 +492,20 @@ impl Doc {
     pub fn add(&mut self, s: Shape) {
         self.checkpoint();
         self.selected = vec![s.id];
-        self.shapes.push(s);
+        self.insert_in_scope(self.append_index(), s);
+    }
+
+    pub(super) fn in_scope(&self, shape: &Shape) -> bool {
+        shape.group.starts_with(&self.scope)
+    }
+
+    pub(super) fn insert_in_scope(&mut self, at: usize, mut shape: Shape) {
+        shape.group.splice(..0, self.scope.iter().copied());
+        self.shapes.insert(at, shape);
+    }
+
+    pub(super) fn append_index(&self) -> usize {
+        self.shapes.iter().rposition(|shape| self.in_scope(shape)).map_or(self.shapes.len(), |last| last + 1)
     }
 
     pub fn is_selected(&self, id: u64) -> bool {
@@ -505,7 +532,7 @@ impl Doc {
 
     /// Topmost shape at `p`.
     pub fn pick(&self, p: Pt, tol: f64) -> Option<u64> {
-        self.shapes.iter().rev().find(|s| s.hit(p, tol)).map(|s| s.id)
+        self.shapes.iter().rev().find(|s| self.in_scope(s) && s.hit(p, tol)).map(|s| s.id)
     }
 
     pub fn delete_selected(&mut self) {
@@ -515,6 +542,7 @@ impl Doc {
         self.checkpoint();
         let sel = std::mem::take(&mut self.selected);
         self.shapes.retain(|s| !sel.contains(&s.id));
+        self.reconcile_scope();
     }
 
     /// Copies of `shapes` with new ids; each group among them becomes a
@@ -522,7 +550,18 @@ impl Doc {
     /// A copy of the shapes and selection with no history, to preview an
     /// operation on without touching the document.
     pub fn scratch(&self) -> Doc {
-        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), next_id: self.next_id, ..Doc::default() }
+        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(), next_id: self.next_id, ..Doc::default() }
+    }
+
+    /// Clipboard and duplicate sources belong to the units relative to the
+    /// current group. The enclosing group is supplied at insertion time.
+    pub(super) fn copy_selection(&self) -> Vec<Shape> {
+        self.selection().cloned().map(|mut shape| {
+            if shape.group.starts_with(&self.scope) {
+                shape.group.drain(..self.scope.len());
+            }
+            shape
+        }).collect()
     }
 
     pub fn fresh_copies(&mut self, shapes: &[Shape]) -> Vec<Shape> {
@@ -544,9 +583,13 @@ impl Doc {
     }
 
     /// Adds `copies` on top and selects them (no undo step: the caller makes one).
-    pub fn push_selected(&mut self, copies: Vec<Shape>) {
+    pub fn push_selected(&mut self, mut copies: Vec<Shape>) {
         self.selected = copies.iter().map(|s| s.id).collect();
-        self.shapes.extend(copies);
+        for shape in &mut copies {
+            shape.group.splice(..0, self.scope.iter().copied());
+        }
+        let at = self.append_index();
+        self.shapes.splice(at..at, copies);
         self.revision += 1;
     }
 
@@ -555,7 +598,7 @@ impl Doc {
             return;
         }
         self.checkpoint();
-        let sel: Vec<Shape> = self.selection().cloned().collect();
+        let sel = self.copy_selection();
         let mut copies = self.fresh_copies(&sel);
         for s in &mut copies {
             s.x += 5.0;
@@ -592,7 +635,7 @@ impl Doc {
     }
 
     pub fn select_all(&mut self) {
-        self.selected = self.shapes.iter().map(|s| s.id).collect();
+        self.selected = self.shapes.iter().filter(|s| self.in_scope(s)).map(|s| s.id).collect();
         self.revision += 1;
     }
 

@@ -319,7 +319,7 @@ impl View {
         let mut rot_handle = None;
         let handles = tokens.size.handle;
         space.paint_overlay(ui, |draw, style| {
-            for shape in doc.shapes.iter().filter(|_| mat.show_artwork) {
+            for shape in doc.shapes.iter().filter(|shape| mat.show_artwork && (preview || doc.in_scope(shape))) {
                 if let Kind::Picture(p) = &shape.kind
                     && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
                 {
@@ -389,7 +389,7 @@ impl View {
             // Show the selected cut line in Design so edits to its mode and
             // padding can be compared with the artwork on the same canvas.
             for shape in doc.shapes.iter().filter(|s| {
-                !preview && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
+                !preview && doc.in_scope(s) && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
             }) {
                 match shape.cut_paths() {
                     Ok(paths) => for path in paths {
@@ -469,7 +469,7 @@ impl View {
                 return;
             }
             if editing {
-                if let Some(s) = single.as_ref().filter(|s| points::editable(s)) {
+                if let Some(s) = single.as_ref().filter(|s| points::editable(s, &doc.scope)) {
                     let handle = style.handle();
                     let world = draft.unwrap_or_else(|| s.world());
                     for c in &world {
@@ -737,6 +737,7 @@ impl View {
                     if let Some((a, b)) = self.rubber.take() {
                         let r = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
                         for s in &doc.shapes {
+                            if !doc.in_scope(s) { continue; }
                             let (lo, hi) = s.world_bounds();
                             if lo.0 >= r.0 && lo.1 >= r.1 && hi.0 <= r.2 && hi.1 <= r.3 && !doc.selected.contains(&s.id) {
                                 doc.selected.push(s.id);
@@ -787,7 +788,8 @@ impl View {
                 changed = true;
             }
         }
-        if keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
+        let canvas_cancel = doc.scope.is_empty() || *tool != Tool::Select || !matches!(self.drag, Drag::None);
+        if canvas_cancel && keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
             if matches!(self.drag, Drag::Freehand(_) | Drag::Point(_)) {
                 self.drag = Drag::None;
             }

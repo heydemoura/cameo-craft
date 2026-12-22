@@ -404,6 +404,17 @@ impl Studio {
         }
     }
 
+    fn leave_group_on_escape(&mut self, ctx: &egui::Context) {
+        use craft::ui::runtime::keys::{Intent, with_window_intents};
+        if !self.preview && self.tool == Tool::Select && !self.doc.scope.is_empty()
+            && !self.prompt_pending() && !self.file_busy()
+            && with_window_intents(ctx, false, |window| window.take(Intent::Cancel))
+        {
+            self.run(chrome::Action::LeaveGroup);
+            ctx.request_repaint();
+        }
+    }
+
     /// Swap workspaces, not documents. Each keeps its own dock, grid and camera.
     fn set_preview(&mut self, preview: bool) {
         if preview == self.preview || self.cutting {
@@ -714,7 +725,7 @@ impl Studio {
             (s.x, s.y) = ((x0 + offset).min(x1 - s.w), (y0 + offset).min(y1 - s.h));
             s.output = doc::Output::Skip;
             ids.push(s.id);
-            self.doc.shapes.push(s);
+            self.doc.insert_in_scope(self.doc.append_index(), s);
         }
         let n = ids.len();
         self.doc.selected = ids;
@@ -1608,6 +1619,8 @@ impl ShellApp for Studio {
         }
         self.dialogs_host.run(ui);
         let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
+        // Escape left over by dialogs, fields and an active canvas tool closes one group level.
+        self.leave_group_on_escape(&ctx);
         if self.files.close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }

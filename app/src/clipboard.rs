@@ -17,7 +17,7 @@ pub struct Clipboard {
 impl Clipboard {
     /// Copies the selection into the clipboard, replacing its content.
     pub fn copy(&mut self, doc: &Doc) -> Result<(), String> {
-        let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+        let sel = doc.copy_selection();
         if sel.is_empty() {
             return Err("Select a shape to copy.".into());
         }
@@ -28,10 +28,7 @@ impl Clipboard {
     /// Copies the selection and removes it from the document.
     pub fn cut(&mut self, doc: &mut Doc) -> Result<(), String> {
         self.copy(doc)?;
-        let ids: Vec<u64> = self.shapes.iter().map(|s| s.id).collect();
-        doc.checkpoint();
-        doc.shapes.retain(|s| !ids.contains(&s.id));
-        doc.selected.clear();
+        doc.delete_selected();
         Ok(())
     }
 

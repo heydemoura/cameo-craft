@@ -125,7 +125,7 @@ pub fn combine(doc: &mut Doc, op: Combine) -> Result<(), String> {
     let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
     // the result takes the place of the topmost input
     let at = doc.shapes.iter().rposition(|s| ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
-    doc.shapes.insert(at, shape);
+    doc.insert_in_scope(at, shape);
     doc.shapes.retain(|s| !ids.contains(&s.id));
     doc.selected = vec![id];
     Ok(())
@@ -162,8 +162,7 @@ pub fn offset(doc: &mut Doc, mm: f64, round: bool) -> Result<(), String> {
     for shape in &mut made {
         shape.id = doc.next_id();
     }
-    doc.selected = made.iter().map(|s| s.id).collect();
-    doc.shapes.extend(made);
+    doc.push_selected(made);
     Ok(())
 }
 
@@ -438,7 +437,7 @@ pub fn subtract_all(doc: &mut Doc) -> Result<(), String> {
     shape.output = base.output;
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
-    doc.shapes.insert(at, shape);
+    doc.insert_in_scope(at, shape);
     // the bottom and the subtracted shapes are consumed; middle shapes stay
     let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
     doc.shapes.retain(|s| !ids.contains(&s.id));
@@ -470,7 +469,7 @@ pub fn crop(doc: &mut Doc) -> Result<(), String> {
     shape.output = base.output;
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
-    doc.shapes.insert(at, shape);
+    doc.insert_in_scope(at, shape);
     // only the crop window and the cropped shape are consumed; middle shapes stay
     doc.shapes.retain(|s| s.id != top.id && s.id != bottom);
     let untouched: Vec<u64> = sel.iter().map(|s| s.id).filter(|id| *id != top.id && *id != bottom).collect();
@@ -551,7 +550,7 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
     for (i, s) in made.into_iter().enumerate() {
         let at_i = (at - ids.len() + i).min(doc.shapes.len());
         new_ids.push(s.id);
-        doc.shapes.insert(at_i, s);
+        doc.insert_in_scope(at_i, s);
     }
     doc.selected = new_ids;
     Ok(())
@@ -624,7 +623,7 @@ pub fn stipple(doc: &mut Doc, spacing: f64, radius: f64) -> Result<(), String> {
     let at = doc.shapes.iter().rposition(|s| doc.selected.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
     let sel_ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
     for (i, sh) in made.iter().enumerate() {
-        doc.shapes.insert((at + i).min(doc.shapes.len()), sh.clone());
+        doc.insert_in_scope((at + i).min(doc.shapes.len()), sh.clone());
     }
     doc.selected = made.iter().map(|s| s.id).collect();
     let _ = sel_ids;
@@ -668,7 +667,7 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
     let mut sel_new = vec![];
     for (i, sh) in made.into_iter().enumerate() {
         sel_new.push(sh.id);
-        doc.shapes.insert((at + i).min(doc.shapes.len()), sh);
+        doc.insert_in_scope((at + i).min(doc.shapes.len()), sh);
     }
     // the untouched selections stay selected alongside the new pieces
     let untouched: Vec<u64> = sel.iter().map(|s| s.id).filter(|id| !split_ids.contains(id)).collect();

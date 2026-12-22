@@ -127,9 +127,20 @@ It draws a badge, traces a heart and checks both edits.
 uv run examples/mcp_check.py /path/to/cameo-craft
 ```
 
+## Edit inside a group
+
+Select a group in **Objects** and choose **Edit group**. Use its disclosure
+arrow to browse its contents, or open a nested group to work one level deeper.
+Selection and stacking shortcuts apply to the children of the open group.
+Choose **Parent group** or press Escape to return to the previous level.
+
+Design shows the group you are editing. Cut Preview and the print sheet
+still include the full design.
+
 ## Edit points
 
-Choose **Draw → Edit points** (**N**) and select one ungrouped vector shape.
+Choose **Draw → Edit points** (**N**) and select one vector shape. If it
+belongs to a group, open that group first.
 Drag a square to move it, or click an edge to add a point. For precise placement,
 select a point and enter **X** and **Y** in millimetres under **Properties**.
 The arrow keys move it 1 mm, or 10 mm with Shift. **Delete** removes the

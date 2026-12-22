@@ -1,15 +1,15 @@
 //! Vertex editing. A closing copy of the first point never gets its own handle.
 use super::{Contour, Doc, Kind, Pt, Shape, closed, rotate};
 
-pub(crate) fn editable(shape: &Shape) -> bool {
-    shape.group.is_empty() && !matches!(shape.kind, Kind::Text(_) | Kind::Trace(_) | Kind::Picture(_))
+pub(crate) fn editable(shape: &Shape, scope: &[u64]) -> bool {
+    shape.group == scope && !matches!(shape.kind, Kind::Text(_) | Kind::Trace(_) | Kind::Picture(_))
 }
 
 fn single(doc: &Doc) -> Option<&Shape> {
     if doc.selected.len() != 1 {
         return None;
     }
-    doc.selection().next().filter(|s| editable(s))
+    doc.selection().next().filter(|s| editable(s, &doc.scope))
 }
 
 pub(super) fn count(c: &Contour) -> usize {
@@ -146,6 +146,7 @@ impl Editor {
         edited.y = y - edited.h / 2.;
         (edited.flip_x, edited.flip_y, edited.rot) = (s.flip_x, s.flip_y, s.rot);
         (edited.fill, edited.line, edited.output) = (s.fill, s.line, s.output);
+        edited.group.clone_from(&s.group);
         doc.checkpoint();
         self.focus = focus.map(|v| (edited.id, doc.revision, v));
         *doc.selection_mut().next().unwrap() = edited;
@@ -272,9 +273,10 @@ mod tests {
         use crate::trace::{TraceMode, TraceSpec};
         let raster = craft::trace::Raster::from_fn(10, 10, |_, _| [0, 0, 0, 255]);
         let mut s = Shape::drawn(1, Kind::Polygon(6), 0., 0., 10., 10.);
-        assert!(editable(&s));
+        assert!(editable(&s, &[]));
         s.group.push(2);
-        assert!(!editable(&s));
+        assert!(!editable(&s, &[]));
+        assert!(editable(&s, &[2]));
         for kind in [
             Kind::Text(crate::text::TextSpec::new("Text")),
             Kind::Trace(TraceSpec::new("Trace".into(), &raster, TraceMode::Silhouettes)),

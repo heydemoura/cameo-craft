@@ -128,33 +128,6 @@ pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
 
 // ---------------------------------------------------------------- Objects
 
-/// One row of the Objects tree: a whole unit (a shape, or an outer group).
-struct Unit {
-    /// The outer group's id, or `None` for a loose shape.
-    group: Option<u64>,
-    /// Member shape ids, frontmost first.
-    members: Vec<u64>,
-}
-
-/// The document's units, frontmost first.
-fn units_front_first(s: &Studio) -> Vec<Unit> {
-    let mut out: Vec<Unit> = vec![];
-    let mut at: HashMap<u64, usize> = HashMap::new();
-    for sh in s.doc.shapes.iter().rev() {
-        match sh.group.first() {
-            Some(&g) => match at.get(&g) {
-                Some(&i) => out[i].members.push(sh.id),
-                None => {
-                    at.insert(g, out.len());
-                    out.push(Unit { group: Some(g), members: vec![sh.id] });
-                }
-            },
-            None => out.push(Unit { group: None, members: vec![sh.id] }),
-        }
-    }
-    out
-}
-
 fn glyph(kind: &Kind) -> &'static str {
     match kind {
         Kind::Rect => "rectangle",
@@ -226,52 +199,62 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         Text::new("Draw a shape or drop an image, PDF or SVG onto the page.").shade(Shade::Muted).show(ui);
         return;
     }
-    let units = units_front_first(s);
-    let shape = |id: u64| s.doc.shapes.iter().find(|x| x.id == id);
+    let objects_id = ui.make_persistent_id("objects-tree");
+    // In isolation, a focused tree uses Escape to go up instead of deselecting rows.
+    if craft::ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root == objects_id) {
+        s.leave_group_on_escape(ui.ctx());
+    }
+    let mut children: HashMap<Option<u64>, Vec<u64>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut groups: HashMap<u64, Vec<&Shape>> = HashMap::new();
+    let mut leaves = HashMap::new();
+    for shape in s.doc.shapes.iter().rev().filter(|shape| s.doc.in_scope(shape)) {
+        let mut parent = None;
+        for &group in &shape.group[s.doc.scope.len()..] {
+            groups.entry(group).or_default().push(shape);
+            if seen.insert(group) {
+                children.entry(parent).or_default().push(group);
+            }
+            parent = Some(group);
+        }
+        children.entry(parent).or_default().push(shape.id);
+        leaves.insert(shape.id, shape);
+    }
     let mut rows = Rows { rows: vec![], names: vec![], open: vec![] };
-    // what each row shows: icon, label, output
     let mut look: HashMap<u64, (&'static str, String, &'static str)> = HashMap::new();
     let mut members_of: HashMap<u64, Vec<u64>> = HashMap::new();
-    let mut picked: Vec<u64> = vec![];
-    for u in &units {
-        let members: Vec<&Shape> = u.members.iter().filter_map(|m| shape(*m)).collect();
-        let Some(first) = members.first() else { continue };
-        let selected = u.members.iter().all(|m| s.doc.is_selected(*m));
-        match u.group {
-            None => {
-                rows.rows.push((first.id, 0, false));
-                rows.names.push(first.name());
-                rows.open.push(false);
-                look.insert(first.id, (glyph(&first.kind), first.name(), output_label(std::iter::once(*first))));
-                if selected {
-                    picked.push(first.id);
-                }
+    let mut picked = vec![];
+    let mut todo: Vec<(u64, usize)> = children.remove(&None).unwrap_or_default().into_iter().rev().map(|id| (id, 0)).collect();
+    while let Some((id, depth)) = todo.pop() {
+        if let Some(members) = groups.get(&id) {
+            let open = s.expanded.contains(&id);
+            let name = format!("Group · {}", members.len());
+            rows.rows.push((id, depth, true));
+            rows.names.push(name.clone());
+            rows.open.push(open);
+            look.insert(id, ("layers", name, output_label(members.iter().copied())));
+            members_of.insert(id, members.iter().map(|shape| shape.id).collect());
+            if depth == 0 && members.iter().all(|shape| s.doc.is_selected(shape.id)) {
+                picked.push(id);
             }
-            Some(g) => {
-                let open = s.expanded.contains(&g);
-                let name = format!("Group · {}", members.len());
-                rows.rows.push((g, 0, true));
-                rows.names.push(name.clone());
-                rows.open.push(open);
-                look.insert(g, ("layers", name, output_label(members.iter().copied())));
-                members_of.insert(g, u.members.clone());
-                if selected {
-                    picked.push(g);
-                }
-                if open {
-                    for m in &members {
-                        rows.rows.push((m.id, 1, false));
-                        rows.names.push(m.name());
-                        rows.open.push(false);
-                        look.insert(m.id, (glyph(&m.kind), m.name(), output_label(std::iter::once(*m))));
-                    }
-                }
+            if open && let Some(child_ids) = children.get(&Some(id)) {
+                todo.extend(child_ids.iter().rev().map(|&child| (child, depth + 1)));
+            }
+        } else if let Some(shape) = leaves.get(&id) {
+            let name = shape.name();
+            rows.rows.push((id, depth, false));
+            rows.names.push(name.clone());
+            rows.open.push(false);
+            look.insert(id, (glyph(&shape.kind), name, output_label(std::iter::once(*shape))));
+            if depth == 0 && s.doc.is_selected(id) {
+                picked.push(id);
             }
         }
     }
     let before = picked.clone();
     let mut sel = Selection::new(picked, before.first().copied(), before.first().copied());
     let out = List::<u64>::new("Objects")
+        .id(objects_id)
         .tree(true)
         .natural_height(true)
         .select(SelectMode::Multi)
@@ -292,7 +275,7 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         }
     }
     if sel.items != before {
-        // a group row or any member row selects the whole outer group
+        // A row selects its direct child unit in the current editing scope.
         let mut ids: Vec<u64> = vec![];
         for k in &sel.items {
             match members_of.get(k) {
@@ -309,18 +292,35 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
 /// The Objects footer: stacking order, then Group and Ungroup.
 pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
     let any = !s.doc.selected.is_empty();
-    let grouped = s.doc.selection().any(|x| !x.group.is_empty());
+    let grouped = s.doc.selection().any(|x| x.group.len() > s.doc.scope.len());
     let units = s.doc.units().len();
-    for (action, glyph) in [
-        (Action::Back, "align_edge_bottom"),
-        (Action::Backward, "arrow_down"),
-        (Action::Forward, "arrow_up"),
-        (Action::Front, "align_edge_top"),
-    ] {
-        IconButton::command(icon(glyph), action).enabled(any).show(ui);
-    }
-    Button::command(Action::Group).enabled(units >= 2).show(ui);
-    Button::command(Action::Ungroup).enabled(grouped).show(ui);
+    craft::ui::layout_components::Stack::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for (action, glyph) in [
+                (Action::Back, "align_edge_bottom"),
+                (Action::Backward, "arrow_down"),
+                (Action::Forward, "arrow_up"),
+                (Action::Front, "align_edge_top"),
+            ] {
+                IconButton::command(icon(glyph), action).enabled(any).show(ui);
+            }
+            Button::command(Action::Group).enabled(units >= 2).show(ui);
+            Button::command(Action::Ungroup).enabled(grouped).show(ui);
+        });
+        if !s.doc.scope.is_empty() || s.doc.selected_group().is_some() {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                if !s.doc.scope.is_empty() {
+                    Button::command(Action::LeaveGroup).show(ui);
+                }
+                if s.doc.selected_group().is_some() {
+                    Button::command(Action::EditGroup).show(ui);
+                }
+                if !s.doc.scope.is_empty() {
+                    Text::new(if s.doc.scope.len() == 1 { "Editing group" } else { "Editing nested group" }).shade(Shade::Muted).show(ui);
+                }
+            });
+        }
+    });
 }
 
 // ---------------------------------------------------------------- Design
@@ -328,7 +328,7 @@ pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
 fn point_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Edit points").show(ui, |ui, _| {
         let single = s.doc.selection().next().filter(|_| s.doc.selected.len() == 1);
-        if let Some(shape) = single.filter(|shape| crate::canvas::points::editable(shape)) {
+        if let Some(shape) = single.filter(|shape| crate::canvas::points::editable(shape, &s.doc.scope)) {
             Text::new(shape.name()).role(TypeRole::Title).elide(Elide::Middle).show(ui);
             if let Some((index, count, (x, y))) = s.view.points.details(&s.doc) {
                 Text::new(format!("Point {index} of {count}")).role(TypeRole::BodyStrong).show(ui);
@@ -349,7 +349,7 @@ fn point_panel(ui: &mut Ui, s: &mut Studio) {
                 Text::new("Click a point to edit its position or remove it. Zoom in to separate nearby points.").shade(Shade::Muted).show(ui);
             }
         } else {
-            Text::new("Choose one ungrouped vector shape. Text, pictures and live traces keep their own editing tools.").shade(Shade::Muted).show(ui);
+            Text::new("Choose one vector shape. Open its group first if needed. Text, pictures and live traces keep their own editing tools.").shade(Shade::Muted).show(ui);
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Delete point").enabled(s.view.points.can_delete(&s.doc)).show(ui).clicked() {
@@ -410,7 +410,7 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     let linked = {
         let mut selection = s.doc.selection();
         match (selection.next(), selection.next(), selection.next()) {
-            (Some(a), Some(b), None) if !a.group.is_empty() && a.group == b.group => {
+            (Some(a), Some(b), None) if a.group.len() == s.doc.scope.len() + 1 && a.group == b.group => {
                 match (&a.kind, &b.kind) {
                     (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some(b.clone()),
                     _ => None,
@@ -794,7 +794,7 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
         let mut pick = None;
         let mut totals = HashMap::new();
         let selected: std::collections::HashSet<_> = s.doc.selected.iter().copied().collect();
-        for shape in &s.doc.shapes {
+        for shape in s.doc.shapes.iter().filter(|shape| s.doc.in_scope(shape)) {
             let (count, all_selected) = totals.entry(shape.color(ch)).or_insert((0usize, true));
             *count += 1;
             *all_selected &= selected.contains(&shape.id);
@@ -812,7 +812,7 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
                 }
             }
         });
-        if doc_colors.is_empty() {
+        if totals.keys().all(Option::is_none) {
             Text::new(format!("No shape has a {} colour yet.", ch_word(ch))).shade(Shade::Muted).show(ui);
         } else {
             Text::new("Click a colour to select its shapes. Shift adds to the selection.").shade(Shade::Muted).show(ui);

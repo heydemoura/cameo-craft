@@ -56,6 +56,8 @@ fn model(preview: bool) -> MenuBar {
                 Separator,
                 item(Action::Group),
                 item(Action::Ungroup),
+                item(Action::EditGroup),
+                item(Action::LeaveGroup),
             ],
         ));
     }

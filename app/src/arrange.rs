@@ -1,12 +1,13 @@
 //! Arranging the selection: groups, stacking order, align, distribute and
 //! rotate. A group is a list of group ids on each member (outermost first);
-//! the selection always holds whole groups, and the operations below move
-//! each *unit* (an outermost group, or a shape on its own) as one piece.
+//! the selection holds direct children of the group being edited. Each
+//! child group moves as one piece until opened for editing.
 
 // The UI for these lands with the Arrange designs.
 #![allow(dead_code)]
 
-use crate::doc::{Doc, Pt, rotate};
+use crate::doc::{Doc, Pt, Shape, rotate};
+use std::collections::{HashMap, HashSet};
 
 pub mod nesting;
 
@@ -33,29 +34,59 @@ fn union(a: (Pt, Pt), b: (Pt, Pt)) -> (Pt, Pt) {
 }
 
 impl Doc {
-    fn key_of(&self, id: u64) -> Option<Key> {
-        let s = self.shapes.iter().find(|s| s.id == id)?;
-        Some(s.group.first().map_or(Key::Shape(s.id), |&g| Key::Group(g)))
+    fn key(shape: &Shape, scope: &[u64]) -> Option<Key> {
+        let local = shape.group.strip_prefix(scope)?;
+        Some(local.first().map_or(Key::Shape(shape.id), |&id| Key::Group(id)))
     }
 
-    fn members(&self, k: Key) -> Vec<u64> {
-        self.shapes
-            .iter()
-            .filter(|s| match k {
-                Key::Group(g) => s.group.first() == Some(&g),
-                Key::Shape(i) => s.id == i,
-            })
-            .map(|s| s.id)
-            .collect()
+    fn key_of(&self, id: u64) -> Option<Key> {
+        Self::key(self.shapes.iter().find(|shape| shape.id == id)?, &self.scope)
+    }
+
+    fn members(&self, key: Key) -> Vec<u64> {
+        self.shapes.iter().filter(|shape| Self::key(shape, &self.scope) == Some(key))
+            .map(|shape| shape.id).collect()
+    }
+
+    pub(super) fn selected_group(&self) -> Option<u64> {
+        let Key::Group(group) = self.key_of(*self.selected.first()?)? else { return None };
+        let selected: HashSet<_> = self.selected.iter().copied().collect();
+        self.shapes.iter()
+            .filter(|shape| selected.contains(&shape.id))
+            .all(|shape| Self::key(shape, &self.scope) == Some(Key::Group(group)))
+            .then_some(group)
+    }
+
+    pub(super) fn enter_group(&mut self) -> bool {
+        let Some(group) = self.selected_group() else { return false };
+        self.scope.push(group);
+        self.selected.clear();
+        self.touched();
+        true
+    }
+
+    pub(super) fn leave_group(&mut self) -> bool {
+        let Some(group) = self.scope.pop() else { return false };
+        self.selected = self.members(Key::Group(group));
+        self.touched();
+        true
+    }
+
+    /// Undo, cut and delete can remove the group that was being edited.
+    pub(super) fn reconcile_scope(&mut self) {
+        while !self.scope.is_empty() && !self.shapes.iter().any(|shape| self.in_scope(shape)) {
+            self.scope.pop();
+        }
     }
 
     /// The selection as units (each a list of shape ids), bottom to top.
     pub fn units(&self) -> Vec<Vec<u64>> {
         let mut keys: Vec<Key> = vec![];
         for s in self.shapes.iter().filter(|s| self.selected.contains(&s.id)) {
-            let k = s.group.first().map_or(Key::Shape(s.id), |&g| Key::Group(g));
-            if !keys.contains(&k) {
-                keys.push(k);
+            if let Some(key) = Self::key(s, &self.scope)
+                && !keys.contains(&key)
+            {
+                keys.push(key);
             }
         }
         keys.into_iter().map(|k| self.members(k)).collect()
@@ -108,8 +139,9 @@ impl Doc {
         self.checkpoint();
         let g = self.next_id();
         let ids: Vec<u64> = units.concat();
+        let depth = self.scope.len();
         for s in self.shapes.iter_mut().filter(|s| ids.contains(&s.id)) {
-            s.group.insert(0, g);
+            s.group.insert(depth, g);
         }
         self.gather(&ids);
         true
@@ -118,13 +150,14 @@ impl Doc {
     /// Ungroups the outermost level of each selected group.
     pub fn ungroup_selected(&mut self) -> bool {
         let sel = self.selected.clone();
-        if !self.shapes.iter().any(|s| sel.contains(&s.id) && !s.group.is_empty()) {
+        let depth = self.scope.len();
+        if !self.selection().any(|shape| shape.group.len() > depth) {
             return false;
         }
         self.checkpoint();
         for s in self.shapes.iter_mut().filter(|s| sel.contains(&s.id)) {
-            if !s.group.is_empty() {
-                s.group.remove(0);
+            if s.group.len() > depth {
+                s.group.remove(depth);
             }
         }
         true
@@ -141,86 +174,71 @@ impl Doc {
         self.shapes = rest;
     }
 
-    /// Moves each selected unit to the top of the stack.
-    pub fn bring_to_front(&mut self) {
-        if self.selected.is_empty() {
+    fn sibling_order(&self) -> Vec<Key> {
+        let mut seen = HashSet::new();
+        self.shapes.iter().filter_map(|shape| Self::key(shape, &self.scope))
+            .filter(|key| seen.insert(*key)).collect()
+    }
+
+    fn selected_keys(&self) -> HashSet<Key> {
+        self.selected.iter().filter_map(|&id| self.key_of(id)).collect()
+    }
+
+    fn reorder(&mut self, before: &[Key], after: &[Key]) {
+        if before == after {
             return;
         }
         self.checkpoint();
-        let units = self.units();
-        let picked: Vec<u64> = units.concat();
-        self.gather(&picked);
-        // gather leaves the block at the topmost member's place; move it to the very end
-        let picked_set: std::collections::HashSet<u64> = picked.iter().copied().collect();
-        let (picked, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shapes).into_iter().partition(|s| picked_set.contains(&s.id));
-        let mut rest = rest;
-        rest.extend(picked);
-        self.shapes = rest;
-    }
-
-    /// Moves each selected unit to the bottom of the stack.
-    pub fn send_to_back(&mut self) {
-        if self.selected.is_empty() {
-            return;
-        }
-        self.checkpoint();
-        let units = self.units();
-        let picked: Vec<u64> = units.concat();
-        let picked_set: std::collections::HashSet<u64> = picked.iter().copied().collect();
-        let (picked, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shapes).into_iter().partition(|s| picked_set.contains(&s.id));
-        // keep the block's internal order at the bottom
-        let mut out = picked;
-        out.extend(rest);
-        self.shapes = out;
-    }
-
-    /// Moves each selected unit one place up (`true`) or down the stack,
-    /// past one whole unit.
-    pub fn step(&mut self, forward: bool) {
-        if self.selected.is_empty() {
-            return;
-        }
-        // every unit in the drawing, bottom to top
-        let mut order: Vec<Key> = vec![];
-        for s in &self.shapes {
-            let k = s.group.first().map_or(Key::Shape(s.id), |&g| Key::Group(g));
-            if !order.contains(&k) {
-                order.push(k);
+        // Keep unrelated objects in precisely their previous stack slots.
+        let mut units: HashMap<Key, Vec<Shape>> = HashMap::new();
+        let mut slots = Vec::with_capacity(self.shapes.len());
+        for shape in std::mem::take(&mut self.shapes) {
+            if let Some(key) = Self::key(&shape, &self.scope) {
+                units.entry(key).or_default().push(shape);
+                slots.push(None);
+            } else {
+                slots.push(Some(shape));
             }
         }
-        let sel: Vec<Key> = self.selected.iter().filter_map(|&i| self.key_of(i)).collect();
-        let n = order.len();
-        let mut moved = false;
+        let mut reordered = after.iter().flat_map(|key| units.remove(key).unwrap_or_default());
+        self.shapes = slots.into_iter().filter_map(|slot| slot.or_else(|| reordered.next())).collect();
+    }
+
+    pub fn bring_to_front(&mut self) {
+        let before = self.sibling_order();
+        let selected = self.selected_keys();
+        let mut after = before.clone();
+        after.sort_by_key(|key| selected.contains(key));
+        self.reorder(&before, &after);
+    }
+
+    pub fn send_to_back(&mut self) {
+        let before = self.sibling_order();
+        let selected = self.selected_keys();
+        let mut after = before.clone();
+        after.sort_by_key(|key| !selected.contains(key));
+        self.reorder(&before, &after);
+    }
+
+    /// Moves the selected units past one sibling in the current group.
+    pub fn step(&mut self, forward: bool) {
+        let before = self.sibling_order();
+        let selected = self.selected_keys();
+        let mut after = before.clone();
         if forward {
-            for i in (0..n.saturating_sub(1)).rev() {
-                if sel.contains(&order[i]) && !sel.contains(&order[i + 1]) {
-                    order.swap(i, i + 1);
-                    moved = true;
+            for i in (0..after.len().saturating_sub(1)).rev() {
+                if selected.contains(&after[i]) && !selected.contains(&after[i + 1]) {
+                    after.swap(i, i + 1);
                 }
             }
         } else {
-            for i in 1..n {
-                if sel.contains(&order[i]) && !sel.contains(&order[i - 1]) {
-                    order.swap(i, i - 1);
-                    moved = true;
+            for i in 1..after.len() {
+                if selected.contains(&after[i]) && !selected.contains(&after[i - 1]) {
+                    after.swap(i, i - 1);
                 }
             }
         }
-        if !moved {
-            return;
-        }
-        self.checkpoint();
-        let mut shapes = std::mem::take(&mut self.shapes);
-        let mut out = Vec::with_capacity(shapes.len());
-        for k in order {
-            let (m, rest): (Vec<_>, Vec<_>) = shapes.into_iter().partition(|s| match k {
-                Key::Group(g) => s.group.first() == Some(&g),
-                Key::Shape(i) => s.id == i,
-            });
-            out.extend(m);
-            shapes = rest;
-        }
-        self.shapes = out;
+        self.reorder(&before, &after);
     }
 
     /// Lines the units up on one edge or centre line: of `to` (the page)
@@ -349,6 +367,81 @@ mod tests {
             ids.push(id);
         }
         (d, ids)
+    }
+
+    #[test]
+    fn nested_scope_edits_a_single_child_and_round_trips_without_a_scope() {
+        let (mut doc, ids) = doc(&[
+            (5., 5., 12., 12.), (30., 30., 10., 10.), (50., 30., 10., 10.),
+            (75., 30., 10., 10.), (100., 30., 10., 10.),
+        ]);
+        doc.shapes[1].group = vec![7, 8];
+        doc.shapes[2].group = vec![7, 8];
+        doc.shapes[3].group = vec![7];
+        doc.shapes[1].fill = Some([15, 90, 120]);
+        doc.shapes[2].output = crate::doc::Output::Skip;
+        let original = doc.shapes.clone();
+        let print = |doc: &Doc| crate::print_sheet::sheet_pdf(doc, &Default::default(), 210., 297., false);
+        let cut = doc.cut_contours();
+        let ink = print(&doc);
+
+        doc.select_unit(ids[1], false);
+        assert_eq!(doc.selected, ids[1..4]);
+        assert!(doc.enter_group());
+        assert_eq!(doc.scope, [7]);
+        assert_eq!(doc.cut_contours(), cut);
+        assert_eq!(print(&doc), ink);
+        assert!(doc.pick((10., 10.), 1.).is_none());
+        doc.select_unit(ids[1], false);
+        assert_eq!(doc.selected, ids[1..3]);
+        assert!(doc.enter_group());
+        assert_eq!(doc.scope, [7, 8]);
+
+        doc.select_unit(ids[1], false);
+        assert_eq!(doc.selected, [ids[1]]);
+        doc.checkpoint();
+        doc.nudge((0., 8.));
+        doc.bring_to_front();
+        assert_eq!(doc.shapes.iter().map(|shape| shape.id).collect::<Vec<_>>(),
+            [ids[0], ids[2], ids[1], ids[3], ids[4]]);
+        assert_eq!(doc.shapes[2].y, 38.);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Nested.cameo");
+        crate::project::write(&path, &doc, Default::default(), Default::default(), false).unwrap();
+        let (saved, ..) = crate::project::read(&path).unwrap();
+        assert_eq!(saved.shapes, doc.shapes);
+        assert!(saved.scope.is_empty());
+        assert_eq!(saved.shapes[2].fill, Some([15, 90, 120]));
+        assert_eq!(saved.shapes[1].output, crate::doc::Output::Skip);
+        assert!(doc.leave_group());
+        assert_eq!(doc.selected, [ids[2], ids[1]]);
+        assert!(doc.leave_group());
+        doc.undo();
+        assert_eq!(doc.selected, ids[1..4], "history must not select a partial group outside isolation");
+        doc.undo();
+        assert_eq!(doc.shapes, original);
+    }
+
+    #[test]
+    fn duplicate_inside_scope_keeps_the_parent_and_uses_a_fresh_child_id() {
+        let (mut doc, ids) = doc(&[(5., 5., 12., 12.), (30., 30., 10., 10.), (55., 30., 10., 10.)]);
+        doc.shapes[1].group = vec![7];
+        doc.shapes[2].group = vec![7];
+        // As with a loaded document, reserve IDs already assigned to groups.
+        doc = Doc::from_shapes(doc.shapes);
+        doc.select_unit(ids[1], false);
+        assert!(doc.enter_group());
+        doc.select_unit(ids[1], false);
+        doc.duplicate_selected();
+        assert_eq!(doc.shapes[3].group, [7]);
+        assert_ne!(doc.shapes[3].id, ids[1]);
+        assert_eq!(doc.scope, [7]);
+        doc.select_all();
+        assert_eq!(doc.selected.len(), 3);
+        assert!(!doc.is_selected(ids[0]));
+        doc.delete_selected();
+        assert!(doc.scope.is_empty());
+        assert_eq!(doc.shapes.len(), 1);
     }
 
     fn close(a: f64, b: f64) -> bool {
