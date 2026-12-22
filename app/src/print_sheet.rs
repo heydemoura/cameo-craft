@@ -3,6 +3,7 @@
 
 use crate::doc::{Doc, Kind, Pt, Shape};
 use crate::regmarks::{Guides, RegMarks};
+use crate::bleed::{blank, image_corners};
 
 /// Points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
@@ -22,21 +23,6 @@ pub struct SheetImage {
     pub has_alpha: bool,
     /// The alpha channel when `has_alpha` (width×height bytes).
     pub alpha: Vec<u8>,
-}
-
-/// Three corners in raster order, including the image's rotation and flips.
-/// Printing and registration checks must use the same pixel-to-page map.
-fn image_corners(s: &Shape) -> [Pt; 3] {
-    let mut corners = s.corners();
-    if s.flip_x {
-        corners.swap(0, 1);
-        corners.swap(2, 3);
-    }
-    if s.flip_y {
-        corners.swap(0, 3);
-        corners.swap(1, 2);
-    }
-    [corners[0], corners[1], corners[3]]
 }
 
 /// Embed placed pictures in document order with their page transforms.
@@ -90,11 +76,25 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
     // walk the shapes in document order: pictures and vectors interleave,
     // so stacking is preserved (a picture between two vectors stays put)
     let mut pic_i = 0usize;
+    let mut bleeds = vec![];
     for s in doc.shapes.iter() {
-        if matches!(s.kind, crate::doc::Kind::Picture(_)) {
+        if let Kind::Picture(p) = &s.kind {
             if let Some(img) = images.get(pic_i) {
                 draw_picture(&mut content, img, pic_i, h);
                 pic_i += 1;
+                if let Some(ink) = p.bleed.ink(&p.picture, (s.w, s.h)) {
+                    let [tl, tr, bl] = ink.frame(s);
+                    let overlay = SheetImage {
+                        rgb: ink.rgba.iter().flat_map(|px| px[..3].iter().copied()).collect(),
+                        alpha: ink.rgba.iter().map(|px| px[3]).collect(),
+                        width: ink.width as u32,
+                        height: ink.height as u32,
+                        tl, tr, bl,
+                        has_alpha: true,
+                    };
+                    draw_picture(&mut content, &overlay, images.len() + bleeds.len(), h);
+                    bleeds.push(overlay);
+                }
             }
             continue;
         }
@@ -122,7 +122,11 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         content.push_str("Q\n");
     }
 
-    let content_bytes = content.into_bytes();
+    let images: Vec<_> = images.iter().chain(&bleeds).collect();
+    pdf(w, h, content.as_bytes(), &images, false)
+}
+
+fn pdf(w: f64, h: f64, content_bytes: &[u8], images: &[&SheetImage], scale_labels: bool) -> Vec<u8> {
     let mut objects: Vec<Vec<u8>> = vec![];
     // 1: catalog, 2: pages, 3: page, 4: content stream, 5+: one image per Picture
     let first_image_obj = 5usize;
@@ -134,17 +138,16 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         let list: Vec<String> = (0..images.len()).map(|i| format!("/Im{i} {} 0 R", first_image_obj + i)).collect();
         format!(" /XObject << {} >>", list.join(" "))
     };
+    let font = if scale_labels { " /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>" } else { "" };
     objects.push(format!(
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Contents 4 0 R /Resources <<{xobjects} >> >>",
-        w = w,
-        h = h
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.2} {h:.2}] /Contents 4 0 R /Resources <<{xobjects}{font} >> >>",
     ).into_bytes());
     objects.push(format!("<< /Length {} >>\nstream\n", content_bytes.len()).into_bytes());
     // SMask object numbers: one per image that has transparency, after all
     // the images. Images without a mask have no SMask object.
     let mut next_smask = first_image_obj + images.len();
     let mut smask_objects: Vec<Option<u32>> = vec![];
-    for img in images {
+    for &img in images {
         if img.has_alpha {
             smask_objects.push(Some(next_smask as u32));
             next_smask += 1;
@@ -186,7 +189,7 @@ pub fn sheet_pdf_with(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, images:
         out.extend_from_slice(obj);
         if i == 3 {
             // the content stream object: data goes right after "stream\n"
-            out.extend_from_slice(&content_bytes);
+            out.extend_from_slice(content_bytes);
             out.extend_from_slice(b"\nendstream\n");
         } else if i >= 4 {
             // objects 0..3 are catalog/pages/page/content; 4+ are the images
@@ -259,7 +262,6 @@ fn fits_guides(shape: &Shape, guides: Guides) -> bool {
         let v = y as f64 / image.height as f64;
         (a.0 + u * (b.0 - a.0) + v * (c.0 - a.0), a.1 + u * (b.1 - a.1) + v * (c.1 - a.1))
     };
-    let blank = |px: &[u8; 4]| px[3] == 0 || px[..3] == [255; 3];
     for (y, row) in image.rgba.as_chunks::<4>().0.chunks_exact(image.width as usize).enumerate() {
         let mut x = 0;
         while x < row.len() {
@@ -280,11 +282,43 @@ fn fits_guides(shape: &Shape, guides: Guides) -> bool {
     true
 }
 
+fn bleed_fits_guides(shape: &Shape, guides: Guides) -> bool {
+    let Kind::Picture(p) = &shape.kind else { return true };
+    let Some(ink) = p.bleed.ink(&p.picture, (shape.w, shape.h)) else { return true };
+    let point = ink.point_map(shape);
+    let clear = |start, end, y, bottom| {
+        let tl = point(start, y);
+        guides.allows(&[tl, point(end, y), point(end, bottom), point(start, bottom), tl])
+    };
+    if clear(0, ink.width, 0, ink.height) {
+        return true;
+    }
+    // Check actual ink, including the full area of pixels in each run.
+    for (y, row) in ink.rgba.chunks_exact(ink.width).enumerate() {
+        let mut x = 0;
+        while x < row.len() {
+            if blank(&row[x]) {
+                x += 1;
+                continue;
+            }
+            let start = x;
+            while x < row.len() && !blank(&row[x]) {
+                x += 1;
+            }
+            if !clear(start, x, y, y + 1) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SheetIssue {
     Marks(String),
     Padding { id: u64, reason: String },
     RegistrationZone { id: u64, name: String },
+    BleedRegistration { id: u64, name: String },
 }
 
 /// Keep issue IDs for locating objects in Design. Report each object at most
@@ -306,8 +340,12 @@ pub(super) fn sheet_issues(doc: &Doc, marks: &RegMarks, size: Pt, print_cut_line
                 Err(reason) => issues.push(SheetIssue::Padding { id: shape.id, reason }),
             }
         }
-        if let Some(guides) = guides && (!fits_guides(shape, guides) || !cuts_clear) {
-            issues.push(SheetIssue::RegistrationZone { id: shape.id, name: shape.name() });
+        if let Some(guides) = guides {
+            if !fits_guides(shape, guides) || !cuts_clear {
+                issues.push(SheetIssue::RegistrationZone { id: shape.id, name: doc.object_name(shape) });
+            } else if !bleed_fits_guides(shape, guides) {
+                issues.push(SheetIssue::BleedRegistration { id: shape.id, name: doc.object_name(shape) });
+            }
         }
     }
     issues
@@ -317,17 +355,56 @@ pub(super) fn sheet_issues(doc: &Doc, marks: &RegMarks, size: Pt, print_cut_line
 pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_lines: bool) -> Result<(), String> {
     let issues = sheet_issues(doc, marks, (w, h), print_cut_lines);
     let mut names = vec![];
+    let mut bleed = vec![];
     for issue in issues {
         match issue {
             SheetIssue::Marks(reason) | SheetIssue::Padding { reason, .. } => return Err(reason),
             SheetIssue::RegistrationZone { name, .. } => names.push(name),
+            SheetIssue::BleedRegistration { name, .. } => bleed.push(name),
         }
     }
-    if names.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")))
+    let mut messages = vec![];
+    if !names.is_empty() {
+        messages.push(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")));
     }
+    if !bleed.is_empty() {
+        messages.push(format!("Reduce Print bleed or move {} clear of the reserved registration areas.", bleed.join(", ")));
+    }
+    if messages.is_empty() { Ok(()) } else { Err(messages.join(" ")) }
+}
+
+/// Printable scale target with two orthogonal sides measured between
+/// the centres of their end ticks. Registration and artwork are absent.
+pub(super) fn scale_check(size: Pt) -> Result<Vec<u8>, String> {
+    use std::fmt::Write as _;
+    let (w, h) = size;
+    if !w.is_finite() || !h.is_finite() || w.min(h) < 70.0 {
+        return Err("Choose paper at least 70 mm wide and tall for the scale check.".into());
+    }
+    let span = if w.min(h) >= 120.0 { 100.0 } else { 50.0 };
+    let start = ((w - span) / 2.0, (h - span) / 2.0 + 3.0);
+    let point = |(x, y)| to_pt_f((x, y), h * PT_PER_MM);
+    let (x, y) = start;
+    let mut stream = String::from("0 G 0 g 0 J 0.6 w\n");
+    let mut line = |a, b| {
+        let (ax, ay) = point(a);
+        let (bx, by) = point(b);
+        writeln!(stream, "{ax:.5} {ay:.5} m {bx:.5} {by:.5} l S").unwrap();
+    };
+    line((x, y), (x + span, y));
+    line((x, y), (x, y + span));
+    for delta in [0.0, span] {
+        line((x + delta, y - 2.0), (x + delta, y + 2.0));
+        line((x - 2.0, y + delta), (x + 2.0, y + delta));
+    }
+    let mut label = |xy, text: &str| {
+        let (tx, ty) = point(xy);
+        writeln!(stream, "BT /F1 9 Tf {tx:.5} {ty:.5} Td ({text}) Tj ET").unwrap();
+    };
+    label((x, y - 6.0), r"Print at actual size \(100%\)");
+    label((x + 6.0, y + 8.0), &format!("Each side measures {span:.0} mm."));
+    label((x + 6.0, y + 14.0), "Measure between tick centres.");
+    Ok(pdf(w * PT_PER_MM, h * PT_PER_MM, stream.as_bytes(), &[], true))
 }
 
 /// [`write_pdf`] with the cut lines drawn too.
@@ -510,6 +587,84 @@ mod tests {
         let id = d.next_id();
         d.shapes.push(Shape::new(id, Kind::Picture(pic), frame).unwrap());
         d
+    }
+
+    #[test]
+    fn bleed_adds_edge_colour_to_pdf_without_affecting_the_blade_outline() {
+        let raster = craft::trace::Raster::from_fn(40, 40, |x, y| {
+            if !(8..32).contains(&x) || !(8..32).contains(&y) { [0; 4] }
+            else if x < 20 { [220, 31, 18, 255] } else { [27, 76, 153, 255] }
+        });
+        let trace = crate::trace::TraceSpec::new("stickers.png".into(), &raster, crate::trace::TraceMode::Silhouettes);
+        let mut d = picture_doc(raster);
+        (d.shapes[0].x, d.shapes[0].y, d.shapes[0].w, d.shapes[0].h) = (50., 60., 20., 20.);
+        d.shapes.push(Shape::new(2, Kind::Trace(trace), vec![vec![
+            (54., 64.), (66., 64.), (66., 76.), (54., 76.), (54., 64.),
+        ]]).unwrap());
+        let contours = d.cut_contours();
+        let pdf = |doc: &Doc| sheet_pdf(doc, &RegMarks::default(), 100., 100., false);
+        let before = pdf(&d);
+        let Kind::Picture(picture) = &mut d.shapes[0].kind else { panic!() };
+        picture.bleed.mm = 1.5;
+        let after = pdf(&d);
+        assert_eq!(d.cut_contours(), contours);
+
+        let folder = tempfile::tempdir().unwrap();
+        let sample = |name: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let (raster, size) = {
+                let mut pages = crate::picture::load_pdf(&path).unwrap();
+                let page = pages.remove(0);
+                (page.raster, page.size_mm)
+            };
+            let x = (53.25 / size.0 * f64::from(raster.width)) as usize;
+            let y = (70.0 / size.1 * f64::from(raster.height)) as usize;
+            raster.rgba.as_chunks::<4>().0[y * raster.width as usize + x]
+        };
+        assert_eq!(sample("without-bleed.pdf", &before), [255; 4]);
+        let [r, g, b, _] = sample("with-bleed.pdf", &after);
+        assert!(r > 200 && g < 50 && b < 40, "expected the red edge colour, got {r}/{g}/{b}");
+
+        let Kind::Trace(trace) = &mut d.shapes[1].kind else { panic!() };
+        trace.padding.mm = 1.;
+        assert_ne!(d.cut_contours(), contours);
+        assert_eq!(pdf(&d), after);
+    }
+
+    #[test]
+    fn bleed_only_violations_are_reported_at_each_reserved_corner() {
+        let marks = RegMarks { enabled: true, ..Default::default() };
+        let size = (210., 297.);
+        for (i, ((left, top), (right, bottom))) in marks.guides(size).unwrap().hatched().into_iter().skip(2).enumerate() {
+            let mut doc = picture_doc(craft::trace::Raster::from_fn(48, 48, |_, _| [26, 102, 150, 255]));
+            let shape = &mut doc.shapes[0];
+            shape.x = if left < size.0 / 2.0 { right + 1.0 } else { left - 7.0 };
+            shape.y = top.max(marks.inset_mm).midpoint(bottom.min(size.1 - marks.inset_mm)) - 3.0;
+            (shape.w, shape.h) = (6.0, 6.0);
+            check_artwork(&doc, &marks, size.0, size.1, false).unwrap();
+            let Kind::Picture(pic) = &mut doc.shapes[0].kind else { panic!() };
+            pic.bleed.mm = 2.0;
+            assert!(matches!(sheet_issues(&doc, &marks, size, false).as_slice(),
+                [SheetIssue::BleedRegistration { id: 1, .. }]), "corner {i}");
+            assert!(check_artwork(&doc, &marks, size.0, size.1, false).unwrap_err().contains("Reduce Print bleed"));
+        }
+    }
+
+    #[test]
+    fn scale_check_draws_two_exactly_measurable_axes() {
+        for (size, mm) in [((210., 297.), 100.), ((105., 148.), 50.)] {
+            let bytes = scale_check(size).unwrap();
+            let text = std::str::from_utf8(&bytes[15..]).unwrap();
+            let lines = text.split("stream\n").nth(1).unwrap().lines().skip(1).take(2);
+            for line in lines {
+                let terms: Vec<f64> = line.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+                let length = (terms[2] - terms[0]).hypot(terms[3] - terms[1]);
+                assert!((length - mm * PT_PER_MM).abs() < 0.00002);
+            }
+            assert!(text.contains(&format!("Each side measures {mm} mm.")));
+        }
+        assert!(scale_check((60., 100.)).is_err());
     }
 
     #[test]

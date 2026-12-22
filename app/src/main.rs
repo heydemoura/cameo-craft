@@ -18,6 +18,7 @@ mod menus;
 mod mcp;
 mod about;
 mod arrange;
+mod bleed;
 mod ops;
 mod picture;
 mod regmarks;
@@ -201,6 +202,7 @@ enum Ask {
     TraceImage(TraceMode),
     PlacePicture,
     SaveSheet,
+    SaveScale,
     SaveSvg,
 }
 
@@ -232,6 +234,7 @@ struct Studio {
     svg_import: Option<svg_io::PendingImport>,
     trace_refocus: Option<u64>,
     padding_gesture: Option<craft::behavior::GestureId>,
+    bleed_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
     agents: mcp::Agents,
     doc: Doc,
@@ -340,6 +343,7 @@ impl Studio {
             svg_import: None,
             trace_refocus: None,
             padding_gesture: None,
+            bleed_gesture: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
             agents: Default::default(),
             doc: Doc::default(),
@@ -773,6 +777,16 @@ impl Studio {
         }
     }
 
+    fn save_scale_check(&mut self, path: PathBuf) {
+        let result = print_sheet::scale_check(self.paper.area()).and_then(|pdf| {
+            craft::atomic::atomic_write(&path, &pdf).map_err(|error| error.to_string())
+        });
+        match result {
+            Ok(()) => self.note = "Scale check saved. Print at actual size and measure both sides.".into(),
+            Err(reason) => self.report_sheet_problem(format!("Couldn’t save the scale check. {reason}")),
+        }
+    }
+
     fn open_svg(&mut self, path: PathBuf) {
         match svg_io::PendingImport::open(&path) {
             Ok(import) => self.svg_import = Some(import),
@@ -1088,12 +1102,15 @@ fn num(ui: &mut Ui, label: &str, value: f64) -> Option<f64> {
 }
 
 /// The settings of a traced picture.
-fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &mut Shape) {
+fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &mut Shape, picture: Option<u64>) {
     let mut t = spec.clone();
     let modes = [Entry::new(TraceMode::Lines, "Image lines"), Entry::new(TraceMode::Silhouettes, "Silhouettes")];
     Segmented::new("Trace mode", Bind::bound(&mut t.mode), &modes).show(ui);
     if edited.is_cut() {
         inspector::padding_field(ui, s, edited.id, spec.padding.mm);
+    }
+    if let Some(id) = picture {
+        inspector::bleed_field(ui, s, id);
     }
     let (label, target) = match t.mode {
         TraceMode::Lines => ("Threshold", &mut t.threshold),
@@ -1362,7 +1379,16 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
         if traces.len() > 1 {
             Text::new(format!("Trace · {name}")).show(ui);
         }
+        let picture = s.doc.shapes.iter().find(|shape| shape.id == id && !shape.group.is_empty()).and_then(|trace| {
+            let mut matches = s.doc.shapes.iter().filter(|shape| shape.group == trace.group
+                && matches!(&shape.kind, Kind::Picture(picture) if picture.name == *name));
+            let picture = matches.next()?;
+            matches.next().is_none().then_some(picture.id)
+        });
         inspector::padding_field(ui, s, id, mm);
+        if let Some(picture) = picture {
+            inspector::bleed_field(ui, s, picture);
+        }
     }
     Switch::new(Bind::bound(&mut s.show_artwork)).label("Show artwork").show(ui);
     Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show mat grid").show(ui);
@@ -1406,9 +1432,13 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
         if s.marks.enabled {
             Text::new("The white sheet shows the paper size. Check your printer’s margins in the print dialog.").show(ui);
         }
+        Text::new("Print at actual size (100%). Measure both sides of the scale check before printing your design.").show(ui);
         Row::new().wrap(true).show(ui, |ui, _| {
             Button::command(chrome::Action::Print).variant(Variant::PRIMARY).enabled(s.print_job.is_none()).show(ui);
             Button::command(chrome::Action::SaveSheet).enabled(s.print_job.is_none()).show(ui);
+            if Button::new("Save scale check PDF…").enabled(w.min(h) >= 70.0 && s.print_job.is_none()).show(ui).clicked() {
+                s.ask = Some(Ask::SaveScale);
+            }
         });
     });
     Section::new("Drawing options").initially_open(false).show(ui, |ui, _| {
@@ -1540,6 +1570,7 @@ impl ShellApp for Studio {
                     .title("Add an image or PDF to the canvas")
                     .filter("Images and PDFs", &[images, &["pdf"]].concat()),
                 Ask::SaveSheet => FileDialog::save().title("Save the print sheet as PDF").filter("PDF", &["pdf"]).file_name("print-sheet.pdf"),
+                Ask::SaveScale => FileDialog::save().title("Save print scale check").filter("PDF", &["pdf"]).file_name("print-scale-check.pdf"),
                 Ask::SaveSvg => FileDialog::save().title("Export SVG paths").filter("SVG", &["svg"]).file_name(PathBuf::from(self.save_name()).with_extension("svg").to_string_lossy()),
             };
             self.dialogs(&ctx).ask(dialog, ask);
@@ -1596,6 +1627,7 @@ impl ShellApp for Studio {
                 match (ask, answer) {
                     (Ask::SaveProject, answer) => self.save_answer(answer),
                     (Ask::SaveSheet, Answer::Saved { path, .. }) => self.save_sheet(path),
+                    (Ask::SaveScale, Answer::Saved { path, .. }) => self.save_scale_check(path),
                     (Ask::SaveSvg, Answer::Saved { path, .. }) => self.save_svg(path),
                     (ask, Answer::Paths(paths)) => {
                         if let Some(p) = paths.into_iter().next() {
@@ -1605,6 +1637,7 @@ impl ShellApp for Studio {
                                 Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),
                                 Ask::SaveSheet => self.save_sheet(p),
+                                Ask::SaveScale => self.save_scale_check(p),
                                 Ask::SaveSvg => self.save_svg(p),
                             }
                         }

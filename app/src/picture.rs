@@ -26,6 +26,7 @@ const MM_PER_INCH: f64 = 25.4;
 pub struct PictureSpec {
     pub name: String,
     pub picture: Picture,
+    pub bleed: crate::bleed::Bleed,
 }
 
 /// A picture ready to place: its pixels and its size on paper, mm.
@@ -37,7 +38,7 @@ pub struct Placed {
 
 impl PictureSpec {
     pub fn new(name: String, raster: Raster) -> PictureSpec {
-        PictureSpec { name, picture: Picture(Arc::new(raster)) }
+        PictureSpec { name, picture: Picture(Arc::new(raster)), bleed: Default::default() }
     }
 
     /// The picture's frame, in pixels, as the shape's outline.

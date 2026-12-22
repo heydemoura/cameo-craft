@@ -214,6 +214,17 @@ Nearby outlines in the same trace can join when their margins overlap. In
 **Image lines**, padding also shrinks holes. You can adjust the margin again
 in **Cut Preview**. For multiple traces, select the one you want in Design first.
 
+Use **Print bleed** beside **Cut padding** to extend a picture’s edge
+colours into the surrounding transparent or white areas. Enclosed details
+keep their original colours. The amber guide shows the extra
+ink. The PDF prints it in the artwork’s own colours. Bleed leaves the blade
+path in place. Cut padding changes the blade path independently. The sheet
+checks flag any added ink that crosses a reserved registration area.
+
+In **Page Setup → Print**, choose **Save scale check PDF** for a sheet with
+horizontal and vertical measurement lines. Print it at actual size (100%)
+and measure both lines between the tick centres before printing the design.
+
 Use **Cut Preview** to see the mat and red cut paths. **Passes** lists the
 blade passes in send order and shows each path count and the total number of
 traversals. Select a pass to emphasize its paths. Select an excluded colour,

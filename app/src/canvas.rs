@@ -5,6 +5,7 @@ mod freehand;
 pub(crate) mod points;
 
 use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
+use std::sync::Arc;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
@@ -137,6 +138,7 @@ pub struct View {
     pub ghosts: Vec<Contour>,
     /// Uploaded pictures, by their raster's address.
     textures: std::collections::HashMap<usize, TextureHandle>,
+    bleed_textures: std::collections::HashMap<u64, (Arc<crate::bleed::Ink>, TextureHandle)>,
 }
 
 impl Default for View {
@@ -156,6 +158,7 @@ impl Default for View {
             new_text: None,
             ghosts: vec![],
             textures: Default::default(),
+            bleed_textures: Default::default(),
             error: None,
         }
     }
@@ -298,6 +301,7 @@ impl View {
 
         // pictures: upload each raster once, drop the ones no longer used
         let mut used = std::collections::HashSet::new();
+        let mut used_bleed = std::collections::HashSet::new();
         for shape in &doc.shapes {
             if let Kind::Picture(p) = &shape.kind {
                 let key = std::sync::Arc::as_ptr(&p.picture.0) as usize;
@@ -307,9 +311,21 @@ impl View {
                     let image = ColorImage::from_rgba_unmultiplied([r.width as usize, r.height as usize], &r.rgba);
                     ui.ctx().load_texture(format!("picture-{key}"), image, TextureOptions::LINEAR)
                 });
+                if mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))
+                    && let Some(ink) = p.bleed.ink(&p.picture, (shape.w, shape.h))
+                {
+                    used_bleed.insert(shape.id);
+                    if self.bleed_textures.get(&shape.id).is_none_or(|(current, _)| !Arc::ptr_eq(current, &ink)) {
+                        let pixels = ink.rgba.iter().map(|px| Color32::from_rgba_unmultiplied(232, 157, 37, px[3].min(180))).collect();
+                        let overlay = ColorImage::new([ink.width, ink.height], pixels);
+                        let tex = ui.ctx().load_texture(format!("print-bleed-{}", shape.id), overlay, TextureOptions::NEAREST);
+                        self.bleed_textures.insert(shape.id, (ink, tex));
+                    }
+                }
             }
         }
         self.textures.retain(|k, _| used.contains(k));
+        self.bleed_textures.retain(|id, _| used_bleed.contains(id));
         let single = if doc.selected.len() == 1 { doc.selection().next().filter(|shape| !doc.hidden(shape)).cloned() } else { None };
         let editing = !preview && *tool == Tool::Points;
         let draft = match self.drag {
@@ -324,14 +340,13 @@ impl View {
                 if let Kind::Picture(p) = &shape.kind
                     && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
                 {
-                    let [tl, tr, br, bl] = shape.corners().map(to_s);
-                    let quad = match (shape.flip_x, shape.flip_y) {
-                        (false, false) => [tl, tr, br, bl],
-                        (true, false) => [tr, tl, bl, br],
-                        (false, true) => [bl, br, tr, tl],
-                        (true, true) => [br, bl, tl, tr],
-                    };
-                    draw.texture_quad(quad, tex.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)));
+                    let [tl, tr, bl] = crate::bleed::image_corners(shape).map(to_s);
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                    draw.texture_quad([tl, tr, tr + (bl - tl), bl], tex.id(), uv);
+                    if let Some((ink, texture)) = self.bleed_textures.get(&shape.id) {
+                        let [tl, tr, bl] = ink.frame(shape).map(to_s);
+                        draw.texture_quad([tl, tr, tr + (bl - tl), bl], texture.id(), uv);
+                    }
                     continue;
                 }
                 let world = match &draft {

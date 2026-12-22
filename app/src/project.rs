@@ -5,6 +5,7 @@
 //! require a version bump and a reader for the previous layout.
 //! v2 appends CurvedText to Source. Other projects still use v1.
 //! v3 appends layer metadata to the manifest, leaving the object layout intact.
+//! v4 adds a picture source with print bleed and retains the v3 layer section.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -28,7 +29,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 3;
+const VERSION: u8 = 4;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -75,6 +76,7 @@ enum Source {
         threshold: u8, noise: u32, smooth: f64, invert: bool,
     },
     CurvedText { spec: TextSpec, curve: f64 },
+    PictureWithBleed { name: String, image: usize, mm: f64 },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,6 +112,9 @@ impl Object {
             Kind::Path(name) => Source::Path(name.clone()),
             Kind::Text(t) if t.curve != 0.0 => Source::CurvedText { spec: t.clone(), curve: t.curve },
             Kind::Text(t) => Source::Text(t.clone()),
+            Kind::Picture(p) if p.bleed.mm != 0.0 => Source::PictureWithBleed {
+                name: p.name.clone(), image: index(&p.picture, None), mm: p.bleed.mm,
+            },
             Kind::Picture(p) => Source::Picture { name: p.name.clone(), image: index(&p.picture, None) },
             Kind::Trace(t) => Source::Trace {
                 name: t.name.clone(), image: index(&t.picture, Some(&t.contrast)), mode: t.mode,
@@ -136,7 +141,11 @@ impl Object {
             Source::CurvedText { spec, curve } => Kind::Text(TextSpec { curve, ..spec }),
             Source::Picture { name, image } => {
                 let p = images.get(image).context("Missing picture")?;
-                Kind::Picture(PictureSpec { name, picture: p.picture.clone() })
+                Kind::Picture(PictureSpec { name, picture: p.picture.clone(), bleed: Default::default() })
+            }
+            Source::PictureWithBleed { name, image, mm } => {
+                let p = images.get(image).context("Missing picture")?;
+                Kind::Picture(PictureSpec { name, picture: p.picture.clone(), bleed: crate::bleed::Bleed::with_mm(mm) })
             }
             Source::Trace { name, image, mode, padding_mm, min_contrast, threshold, noise, smooth, invert } => {
                 let p = images.get(image).context("Missing trace image")?;
@@ -166,7 +175,11 @@ impl Object {
 
 impl Project {
     fn version(&self) -> u8 {
-        if self.shapes.iter().any(|s| matches!(s.kind, Source::CurvedText { .. })) { 2 } else { 1 }
+        self.shapes.iter().map(|shape| match shape.kind {
+            Source::PictureWithBleed { .. } => 4,
+            Source::CurvedText { .. } => 2,
+            _ => 1,
+        }).max().unwrap_or(1)
     }
 
     // Check before allocating pixel buffers and before replacing a previous
@@ -210,6 +223,10 @@ impl Project {
                     ensure!(lo.0 < hi.0 && lo.1 < hi.1, "Invalid trace bounds");
                 }
                 Source::Picture { image, .. } => ensure!(*image < self.images.len(), "Invalid picture source"),
+                Source::PictureWithBleed { image, mm, .. } => {
+                    ensure!(*image < self.images.len(), "Invalid picture source");
+                    ensure!((0.0..=crate::bleed::MAX_MM).contains(mm), "Invalid print bleed");
+                }
                 _ => {}
             }
         }
@@ -237,13 +254,11 @@ pub fn write_checked(
     project.validate().map_err(|e| e.to_string())?;
     let mut manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
     let layers = doc.live_layers();
-    let version = if layers.is_empty() {
-        project.version()
-    } else {
+    let version = project.version().max(if layers.is_empty() { 1 } else { 3 });
+    if version >= 3 {
         let entries: Vec<_> = layers.iter().collect();
         manifest = postcard::to_extend(&entries, manifest).map_err(|e| e.to_string())?;
-        3
-    };
+    }
     if manifest.len() > MAX_MANIFEST {
         return Err("The project has too many paths to save.".into());
     }
@@ -305,9 +320,9 @@ fn decode(input: impl Read) -> Result<Contents> {
     let mut manifest = vec![0; len];
     stream.read_exact(&mut manifest)?;
     let (project, rest) = postcard::take_from_bytes::<Project>(&manifest).map_err(|_| anyhow::anyhow!("Invalid project manifest"))?;
-    ensure!(version[0] >= project.version(), "Unsupported content in a v1 project");
+    ensure!(version[0] >= project.version(), "Unsupported content in project version {}", version[0]);
     let paper = project.validate()?;
-    let layers = if version[0] == 3 {
+    let layers = if version[0] >= 3 {
         read_layers(&project, rest)?
     } else {
         ensure!(rest.is_empty(), "Unexpected data in project manifest");
@@ -481,6 +496,33 @@ mod tests {
         assert_eq!(trace::outline(t).unwrap(), outlines);
         assert_eq!(t.padding.mm, 2.4);
         assert_eq!(loaded.shapes[2].cut_paths(), doc.shapes[2].cut_paths());
+    }
+
+    #[test]
+    fn picture_bleed_round_trips_with_existing_layers_and_keeps_legacy_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Bleed.cameo");
+        let save = |doc: &Doc| write(&file, doc, Paper::default(), RegMarks::default(), false).unwrap();
+        let picture = PictureSpec::new("Label".into(), Raster::from_fn(12, 12, |_, _| [93, 14, 175, 255]));
+        let mut doc = Doc::from_shapes(vec![Shape::new(1, Kind::Picture(picture.clone()), picture.outline()).unwrap()]);
+        doc.set_layer(1, Layer { name: Some("Purple label".into()), ..Layer::default() });
+        save(&doc);
+        let legacy = std::fs::read(&file).unwrap();
+        assert_eq!(legacy[MAGIC.len()], 3);
+        doc.checkpoint();
+        let Kind::Picture(p) = &mut doc.shapes[0].kind else { panic!() };
+        p.bleed.mm = 1.25;
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap()[MAGIC.len()], 4);
+        let reopened = read(&file).unwrap().0;
+        let Kind::Picture(p) = &reopened.shapes[0].kind else { panic!() };
+        assert_eq!(p.bleed.mm, 1.25);
+        assert_eq!(p.picture.0.as_ref(), picture.picture.0.as_ref());
+        assert_eq!(reopened.shapes[0].world(), doc.shapes[0].world());
+        assert_eq!(reopened.layers, doc.layers);
+        doc.undo();
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap(), legacy);
     }
 
     #[test]

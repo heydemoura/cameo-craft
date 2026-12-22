@@ -180,6 +180,7 @@ impl Studio {
         self.rep_ghosts.clear();
         self.rep_added = 0;
         self.padding_gesture = None;
+        self.bleed_gesture = None;
         self.trace_request = None;
         self.svg_import = None;
         self.trace_refocus = None;

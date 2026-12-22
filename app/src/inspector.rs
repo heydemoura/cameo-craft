@@ -128,6 +128,35 @@ pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
     }
 }
 
+pub(super) fn bleed_field(ui: &mut Ui, s: &mut Studio, id: u64) {
+    let Some(shape) = s.doc.shapes.iter().find(|shape| shape.id == id) else { return };
+    let Kind::Picture(p) = &shape.kind else { return };
+    let before = p.bleed.mm;
+    let enabled = !s.cutting && !s.doc.locked(shape);
+    let mut mm = before;
+    let mut gesture = None;
+    FieldGroup::new("Print edge colour").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Print bleed").show(ui, |ui, _| {
+            let out = SliderField::new("Print bleed", Bind::bound(&mut mm), 0.0..=crate::bleed::MAX_MM)
+                .layout(SliderFieldLayout::Inline).field_sizing(Sizing::Content)
+                .unit("mm").step(0.25).typed_decimals(2).field_decimals(FieldDecimals::AtMost(2))
+                .enabled(enabled).show(ui);
+            gesture = out.edit.events.iter().find_map(EditEvent::id);
+        });
+    });
+    if enabled && mm != before && (0.0..=crate::bleed::MAX_MM).contains(&mm) {
+        let new_step = gesture.is_none() || gesture != s.bleed_gesture;
+        s.bleed_gesture = gesture;
+        s.edit_step(new_step, |doc| {
+            doc.checkpoint();
+            if let Some(Shape { kind: Kind::Picture(p), .. }) = doc.shapes.iter_mut().find(|shape| shape.id == id) {
+                p.bleed = crate::bleed::Bleed::with_mm(mm);
+            }
+        });
+    }
+    Text::new("Amber shows added print ink. The red blade path keeps its position.").shade(Shade::Muted).show(ui);
+}
+
 // ---------------------------------------------------------------- Objects
 
 fn glyph(kind: &Kind) -> &'static str {
@@ -460,20 +489,20 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
         match (selection.next(), selection.next(), selection.next()) {
             (Some(a), Some(b), None) if a.group.len() == s.doc.scope.len() + 1 && a.group == b.group => {
                 match (&a.kind, &b.kind) {
-                    (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some(b.clone()),
+                    (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some((a.id, b.clone())),
                     _ => None,
                 }
             }
             _ => None,
         }
     };
-    if let Some(trace) = linked
+    if let Some((picture, trace)) = linked
         && let Kind::Trace(spec) = &trace.kind
     {
         let mut detached = false;
         Section::new("Edit cut line").initially_open(true).show(ui, |ui, _| {
             let mut edited = trace.clone();
-            super::trace_fields(ui, s, spec, &mut edited);
+            super::trace_fields(ui, s, spec, &mut edited, Some(picture));
             if edited != trace {
                 s.doc.checkpoint();
                 if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == trace.id) {
@@ -494,7 +523,10 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     // The trace choice should be reachable without scrolling past all transforms.
     let mut edited = single.clone();
     if let (Some(Shape { kind: Kind::Trace(spec), .. }), Some(shape)) = (&single, &mut edited) {
-        super::trace_fields(ui, s, spec, shape);
+        super::trace_fields(ui, s, spec, shape, None);
+    }
+    if let Some(Shape { kind: Kind::Picture(_), id, .. }) = &single {
+        bleed_field(ui, s, *id);
     }
 
     let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);

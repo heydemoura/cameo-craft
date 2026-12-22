@@ -147,6 +147,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
                     }
                     SheetIssue::Padding { id, reason } => (*id, reason.as_str()),
                     SheetIssue::RegistrationZone { id, .. } => (*id, "Move the object inside the registration border and clear of the hatched corners."),
+                    SheetIssue::BleedRegistration { id, .. } => (*id, "Reduce Print bleed or move the image clear of the reserved registration areas."),
                 };
                 if issue_row(ui, &s.doc, id, message, enabled) {
                     locate = Some(id);
