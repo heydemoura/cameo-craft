@@ -97,6 +97,17 @@ pub fn parse_numbers(reply: &[u8]) -> Vec<i64> {
         .collect()
 }
 
+/// Dimensions from a single complete U reply, in feed and carriage order.
+pub fn parse_mat_units(reply: &[u8]) -> Result<(i64, i64)> {
+    let Some(bytes) = reply.strip_suffix(&[ETX]) else { bail!("Incomplete mat unit reply") };
+    let Some((feed, carriage)) = std::str::from_utf8(bytes)?.split_once(',') else {
+        bail!("Expected two dimensions in the mat unit reply");
+    };
+    let positive = |field: &str| field.trim().parse::<i64>().ok().filter(|&n| n > 0)
+        .ok_or_else(|| anyhow::anyhow!("Invalid dimension in the mat unit reply"));
+    Ok((positive(feed)?, positive(carriage)?))
+}
+
 pub fn mm_to_su(mm: f64) -> i64 {
     (mm * SU_PER_MM).round() as i64
 }

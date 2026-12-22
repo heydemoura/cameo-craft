@@ -335,6 +335,10 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         };
         Text::new(details).elide(Elide::End).show(ui);
         Text::new(m.detail()).shade(Shade::Muted).elide(Elide::End).show(ui);
+        if m.usb() {
+            Notice::new(Tone::Warn, "Physical cutting with Cameo Craft still needs verification.")
+                .title("Experimental CAMEO 2 USB").show(ui);
+        }
     } else if !empty {
         Text::new("Select the cutter you want to use.").show(ui);
     }
@@ -474,6 +478,18 @@ mod tests {
             s.machine_mut().status = status;
             assert!(s.prepare(Job::Test).is_err());
         }
+    }
+
+    #[test]
+    fn usb_completion_asks_for_a_visual_check() {
+        let mut s = Studio::new();
+        s.machines.merge(scan(vec![wired("7")]));
+        s.select_machine(1);
+        connected(&mut s, 1);
+        s.cutting = true;
+        s.machine_event(Event::JobDone(Ok(())));
+        assert!(!s.cutting);
+        assert_eq!(s.note, "USB transfer finished. Check the cut on the machine.");
     }
 
     #[test]

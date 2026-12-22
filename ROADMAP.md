@@ -239,13 +239,15 @@ Both mat sizes are selectable. The Alpha checks the 12 × 12 reply but only logs
 
 Capture the larger mat’s reported dimensions on the Alpha. Add tests for both a matching response and a mismatch that stops dispatch. Retain the existing small-mat check.
 
+The [mat report command](core/README.md#collecting-alpha-hardware-evidence) captures the raw unit reply and tool-holder codes from a connected Alpha. The larger mat still needs a real capture.
+
 [Mat sizes](https://github.com/heydemoura/cameo-craft/blob/9a23b3719788aa41575fc20f39b20b8d16aa1da2/core/src/job.rs#L34-L41)
 
 ### CAMEO 2 over USB · Experimental
 
-The release documents offline protocol coverage. Physical cutting still needs confirmation. Manual blade setup, mat position and home position require operator checks.
+The [experimental USB prerelease](https://github.com/heydemoura/cameo-craft/releases/tag/v0.2.1-cameo2.1) shipped with offline protocol tests. Physical CAMEO 2 testing was deferred because the maintainer has no CAMEO 2. The app requires manual blade, mat and home-position checks.
 
-Record a supervised test square and measured sample, then verify interruption and reconnect without replay. Keep “Stop sending” distinct from stopping buffered motion. Retain manual checks and exclude Alpha-only registration.
+Before promoting USB support beyond experimental, collect a supervised test square and measured sample, plus interruption and reconnect results. “Stop sending” interrupts transmission. Buffered motion remains under the cutter’s touchscreen controls.
 
 [USB limits](https://github.com/heydemoura/cameo-craft/blob/9a23b3719788aa41575fc20f39b20b8d16aa1da2/README.md#cameo-2-over-usb)
 

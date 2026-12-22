@@ -14,6 +14,8 @@ enum Reply {
     AlreadyPaused,
     MalformedHolder,
     BadMat,
+    MalformedMat,
+    SimulatedLongMat,
     UnloadedAfterScan,
 }
 
@@ -53,7 +55,12 @@ fn fixture(mode: Reply) -> (Cutter, tokio::task::JoinHandle<Vec<String>>) {
                             reply.send(format!("{model}    \x03").into_bytes()).unwrap();
                         }
                         "U" => {
-                            let units = if matches!(mode, Reply::BadMat) { "10,10" } else { "6100,6100" };
+                            let units = match mode {
+                                Reply::BadMat => "10,10",
+                                Reply::MalformedMat => "6100,?,6100",
+                                Reply::SimulatedLongMat => "12200,6100",
+                                _ => "6100,6100",
+                            };
                             reply.send(format!("{units}\x03").into_bytes()).unwrap();
                         }
                         _ if cmd.starts_with("TB124,") => {
@@ -110,16 +117,38 @@ async fn successful_search_gates_both_passes_and_keeps_registered_origin() {
 
 #[tokio::test]
 async fn failed_scan_stop_or_lost_mat_never_starts_a_path() {
-    for reason in [Reply::Missing, Reply::Idle, Reply::Cancel, Reply::UnloadedAfterScan, Reply::BadMat, Reply::WrongModel] {
+    for reason in [Reply::Missing, Reply::Idle, Reply::Cancel, Reply::UnloadedAfterScan, Reply::BadMat, Reply::MalformedMat, Reply::WrongModel] {
         let (result, log, events) = run(reason, true).await;
         assert!(result.is_err());
         assert!(!events.iter().any(|e| matches!(e, Progress::MarksRead | Progress::Batch { .. })));
         assert!(!log.iter().any(|c| c.starts_with(['M','D'])));
-        if matches!(reason, Reply::BadMat | Reply::WrongModel) {
+        if matches!(reason, Reply::BadMat | Reply::MalformedMat | Reply::WrongModel) {
             assert!(!log.iter().any(|c| c.starts_with("TB124")));
         } else {
             assert_eq!(log.iter().filter(|c| *c == "stop").count(), 2);
         }
+    }
+}
+
+#[tokio::test]
+async fn mat_report_returns_the_raw_replies_without_motion_or_tool_setup() {
+    let (mut cutter, recorder) = fixture(Reply::SimulatedLongMat);
+    let report = cutter.report_mat(Mat::M12x24).await.unwrap();
+    assert_eq!(report.model, "CAMEO 5 ALPHA V1.02");
+    assert_eq!(report.holders, b" 2, 0\x03");
+    assert_eq!(report.units, b"12200,6100\x03");
+    assert_eq!(Mat::M12x24.expected_u(), None);
+    drop(cutter);
+    assert_eq!(recorder.await.unwrap(), ["status", "FG", "tool", "status", "TG2", "FN0", "TB50,0", "status", "U"]);
+}
+
+#[tokio::test]
+async fn mat_report_leaves_busy_and_other_models_unconfigured() {
+    for (mode, expected) in [(Reply::AlreadyPaused, &["status"][..]), (Reply::WrongModel, &["status", "FG"][..])] {
+        let (mut cutter, recorder) = fixture(mode);
+        assert!(cutter.report_mat(Mat::M12x24).await.is_err());
+        drop(cutter);
+        assert_eq!(recorder.await.unwrap(), expected);
     }
 }
 

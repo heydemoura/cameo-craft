@@ -6,6 +6,7 @@ Bluetooth protocol reverse-engineered and verified live on CAMEO 5 ALPHA V1.02
 
 ```
 cameo5a info                          # model, tool, status, position (read-only)
+cameo5a mat-report --mat 12x24        # Alpha firmware, both holder replies and mat units
 cameo5a status
 cameo5a stop                          # ESC 09 twice
 cameo5a cut design.svg --dry-run      # print the exact BLE writes, no connection
@@ -21,6 +22,23 @@ checks; ESC is an enum of only 05/09/15, so the firmware-update ESC 11 and other
 dangerous codes can't be sent. `cut` checks status, that holder 1 has the
 AutoBlade, and the `U` unit reply (6100,6100 for 12x12) before cutting. Ctrl-C
 sends stop.
+
+### Collecting Alpha hardware evidence
+
+For the long-mat check, load the correct mat, close any other cutter app,
+and run `cameo5a mat-report --mat 12x24` while the cutter reports Ready.
+Run it again with `--mat 12x12` after loading the 12 × 12 mat to capture a
+comparison from the same firmware. Use `--name` to select the intended
+cutter when several are visible. The command configures the selected mat
+profile and reads the firmware, tool-holder and unit replies. It sends
+zero path, registration-scan and blade-setup commands.
+
+Keep the model, mat profile, and both hex replies. The 12 × 12 check uses
+the observed unit baseline. The 12 × 24 report stays diagnostic until a
+matching reply is recorded on a physical Alpha. For the pen check,
+capture one holder reply with holder 2 empty and another with a pen fitted
+in the appropriate adapter. A numeric code in a simulated reply is only
+test data.
 
 ## Desktop app
 
