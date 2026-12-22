@@ -9,7 +9,7 @@ use machine::{Scan, Target};
 use std::borrow::Cow;
 use std::sync::mpsc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Setup {
     pub mat: JobMat,
     pub material: usize,
@@ -52,6 +52,10 @@ impl Machine {
 
     pub fn usb(&self) -> bool {
         self.target.as_ref().is_some_and(Target::is_usb)
+    }
+
+    pub fn target_key(&self) -> Option<(bool, &str)> {
+        self.target.as_ref().map(|target| (target.is_usb(), target.id()))
     }
 
     pub fn name(&self) -> String {
@@ -380,7 +384,7 @@ mod tests {
         s.select_machine(2);
         s.machine_mut().setup.speed = 22.;
         s.machine_mut().setup.mat = JobMat::M12x24;
-        s.confirm = Some(Job::Test);
+        s.confirm = Some(crate::cut_plan::Confirmation::capture(&s, Job::Test));
         s.mark_read = Some(MarkRead::Checked);
         s.select_machine(1);
         assert!(s.confirm.is_none() && s.mark_read.is_none());

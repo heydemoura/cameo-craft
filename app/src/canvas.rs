@@ -168,6 +168,8 @@ pub struct Mat {
     pub inches: bool,
     pub show_artwork: bool,
     pub cut_filter: crate::doc::CutFilter,
+    pub blade_overlap: f64,
+    pub highlight: Option<crate::cut_plan::Row>,
     pub guides: Option<crate::regmarks::Guides>,
 }
 
@@ -366,10 +368,22 @@ impl View {
                     let bounds = Rect::from_min_max(to_s((0.0, 0.0)), to_s((sheet.x1, sheet.y1)));
                     draw.data_fill(&PaintShape::Rect(bounds, CornerRadius::ZERO), wash);
                 }
+                use crate::cut_plan::Row;
+                let active = matches!(mat.highlight, Some(Row::Pass(_)));
+                let reference = mat.highlight.filter(|row| !matches!(row, Row::Pass(_)));
                 for path in mat.cut_filter.paths(doc) {
-                    let pts: Vec<_> = path.into_iter().map(to_s).collect();
+                    let pts: Vec<_> = cameo5a::job::with_overlap(&path, mat.blade_overlap).into_iter().map(to_s).collect();
+                    let width = if active { StrokeWidth::Heavy } else if reference.is_some() { StrokeWidth::Thin } else { StrokeWidth::Thick };
                     draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
-                    draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
+                    draw.stroke_path(pts, width, style.color(colors.data.red));
+                }
+                if let Some(row) = reference {
+                    let ink = DataColor::new(Color32::from_rgb(30, 64, 131));
+                    for contour in crate::cut_plan::reference_paths(row, doc, mat.cut_filter) {
+                        let pts: Vec<_> = contour.into_iter().map(to_s).collect();
+                        draw.dashed(&pts, draw.dashes(), StrokeWidth::Heavy, paper);
+                        draw.dashed(&pts, draw.dashes(), StrokeWidth::Thick, ink);
+                    }
                 }
             }
             // Show the selected cut line in Design so edits to its mode and

@@ -183,7 +183,12 @@ Nearby outlines in the same trace can join when their margins overlap. In
 **Image lines**, padding also shrinks holes. You can adjust the margin again
 in **Cut Preview**. For multiple traces, select the one you want in Design first.
 
-Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
+Use **Cut Preview** to see the mat and red cut paths. **Passes** lists the
+blade passes in send order and shows each path count and the total number of
+traversals. Select a pass to emphasize its paths. Select an excluded colour,
+Sketch, Skip, or Print only row to see its dashed outline. The destination
+and Send controls are pinned at the bottom of the panel. Changes to the job
+close an open confirmation, so review the updated passes before sending. Turn off
 **Show artwork** to inspect just the paths. Pictures and objects set to Skip
 stay out of the cut. **Design** returns to your page.
 

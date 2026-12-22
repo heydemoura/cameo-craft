@@ -183,6 +183,7 @@ impl Studio {
         self.review = Default::default();
         self.mark_read = None;
         self.confirm = None;
+        self.highlighted_pass = None;
     }
 
     pub(super) fn save_project(&mut self, save_as: bool) {

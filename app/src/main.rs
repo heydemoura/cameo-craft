@@ -6,6 +6,7 @@ mod chrome;
 mod clipboard;
 mod color;
 mod cut_colour;
+mod cut_plan;
 mod doc;
 mod files;
 mod inspector;
@@ -105,6 +106,7 @@ impl PanelSpecs<Panel> for Specs {
         let spec = PanelSpec::new(name).icon(icon(glyph).into());
         match p {
             Panel::Canvas => spec.canvas(),
+            Panel::Send => spec.footer(),
             Panel::Tools => spec.grid(DockGrid::rail(Tool::ALL.len())),
             Panel::Objects => spec.footer().heights(DockHeights::new(self.row * 5.0).compact(self.row * 3.0)),
             _ => spec,
@@ -243,7 +245,8 @@ struct Studio {
     cutting: bool,
     paused: bool,
     progress: Option<(usize, usize)>,
-    confirm: Option<Job>,
+    confirm: Option<cut_plan::Confirmation>,
+    highlighted_pass: Option<cut_plan::Row>,
     mark_read: Option<MarkRead>,
     note: String,
     dialogs: Option<Dialogs<Ask>>,
@@ -349,6 +352,7 @@ impl Studio {
             paused: false,
             progress: None,
             confirm: None,
+            highlighted_pass: None,
             mark_read: None,
             note: String::new(),
             dialogs: None,
@@ -406,6 +410,7 @@ impl Studio {
             return;
         }
         self.preview = preview;
+        self.highlighted_pass = None;
         self.trace_refocus = None;
         self.confirm = None;
         self.mark_read = None;
@@ -479,14 +484,31 @@ impl Studio {
         }
     }
 
+    fn pass_plan(&self) -> Result<cut_plan::Plan, String> {
+        cut_plan::Plan::new(&self.doc, self.cut_filter, self.machine().setup.passes)
+    }
+
     fn job_contours(&self, job: Job) -> Vec<doc::Contour> {
-        let once = match job {
-            Job::Design => self.cut_filter.paths(&self.doc),
+        match job {
+            Job::Design => self.pass_plan().map(|plan| plan.ordered_paths()).unwrap_or_default(),
             Job::Test => test_cut(),
-            Job::ReadMarks => return vec![],
-        };
-        let n = if job == Job::Test { 1 } else { self.machine().setup.passes.round().max(1.0) as usize };
-        (0..n).flat_map(|_| once.clone()).collect()
+            Job::ReadMarks => vec![],
+        }
+    }
+
+    fn invalidate_confirmation(&mut self) {
+        if self.confirm.as_ref().is_some_and(|pending| !pending.matches(self)) {
+            self.confirm = None;
+            self.checked_setup = false;
+            self.note = "The job changed. Review it before sending.".into();
+        }
+    }
+
+    fn confirm_job(&mut self) {
+        self.invalidate_confirmation();
+        if let Some(pending) = self.confirm.take() {
+            self.start(pending.job);
+        }
     }
 
     /// Why a cut can't start now, if it can't.
@@ -931,8 +953,12 @@ impl DockPanels<Panel> for Bodies<'_> {
     }
 
     fn footer(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
-        if *p == Panel::Objects {
-            inspector::objects_footer(ui, self.0);
+        match p {
+            Panel::Objects => inspector::objects_footer(ui, self.0),
+            Panel::Send => {
+                Stack::new().id_salt("send controls").show(ui, |ui, _| cut_controls(ui, self.0));
+            }
+            _ => {},
         }
     }
 
@@ -965,6 +991,8 @@ impl DockPanels<Panel> for Bodies<'_> {
             inches: !s.preview && s.paper.inches(),
             show_artwork: !s.preview || s.show_artwork,
             cut_filter: s.cut_filter,
+            blade_overlap: s.settings().overlap,
+            highlight: s.highlighted_pass,
             guides: s.page_guides(),
         };
         s.view.show(ui, rect, &mut s.doc, &surface, &mut s.tool);
@@ -1149,15 +1177,15 @@ fn send_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Machines").show(ui, |ui, _| machines::panel(ui, s));
     Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
     Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
+    cut_plan::panel(ui, s);
     review::panel(ui, s);
     Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
-    Section::fixed("Cut").show(ui, |ui, _| cut_controls(ui, s));
 }
 
 fn cut_settings(ui: &mut Ui, s: &mut Studio) {
     let entries: Vec<Entry<usize>> = MATERIALS.iter().enumerate().map(|(i, m)| Entry::new(i, m.name)).collect();
     let usb = s.machine().usb();
-    let enabled = !s.cutting && s.confirm.is_none();
+    let enabled = !s.cutting;
     let s = &mut s.machine_mut().setup;
     let before = s.material;
     ui.add_enabled_ui(enabled, |ui| {
@@ -1196,6 +1224,11 @@ fn cut_settings(ui: &mut Ui, s: &mut Studio) {
 }
 
 fn cut_controls(ui: &mut Ui, s: &mut Studio) {
+    s.invalidate_confirmation();
+    if s.confirm.is_none() {
+        Text::new(s.machine().name()).role(craft::ui::style::TypeRole::BodyStrong)
+            .elide(craft::ui::display::Elide::End).show(ui);
+    }
     if s.cutting {
         if let Some(MarkRead::Preparing | MarkRead::Reading) = s.mark_read {
             let message = if matches!(s.mark_read, Some(MarkRead::Preparing)) {
@@ -1217,18 +1250,20 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         if s.paused {
             Notice::new(Tone::Warn, "Paused on the machine. Resume there, or press Stop.").show(ui);
         }
-    } else if let Some(job) = s.confirm {
+    } else if let Some(job) = s.confirm.as_ref().map(|pending| pending.job) {
         let question = match job {
             Job::Test if s.machine().usb() => "Cut a 10 mm test square?".to_owned(),
-            Job::Design if s.machine().usb() => format!("Cut {}?", s.cut_filter.summary(&s.doc)),
             Job::ReadMarks => "Read all four marks? The mat will move. Nothing will be cut.".to_owned(),
             Job::Test => "Cut a 10 mm test square? Check that the mat with your material is loaded.".to_owned(),
             Job::Design => {
-                let what = s.cut_filter.summary(&s.doc);
+                let what = s.cut_filter.label();
+                let (paths, passes) = s.pass_plan().map_or((0, 0), |plan| (plan.once.len(), plan.passes));
+                let path_text = if paths == 1 { "path" } else { "paths" };
+                let pass_text = if passes == 1 { "pass" } else { "passes" };
                 if s.marks.enabled {
-                    format!("Read all four marks, then cut {what}? If any mark is unreadable, the job stops before cutting.")
+                    format!("Read four marks, then cut {paths} {path_text} in {passes} {pass_text} ({what})? An unreadable mark stops the job before cutting.")
                 } else {
-                    format!("Cut {what}? Check that the mat with your material is loaded.")
+                    format!("Cut {paths} {path_text} in {passes} {pass_text} ({what})? Check that the mat with your material is loaded.")
                 }
             }
         };
@@ -1248,8 +1283,7 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         Row::new().wrap(true).show(ui, |ui, _| {
             let action = if job == Job::ReadMarks { "Read now" } else { "Cut now" };
             if Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked() {
-                s.confirm = None;
-                s.start(job);
+                s.confirm_job();
             }
             if Button::new("Cancel").show(ui).clicked() {
                 s.confirm = None;
@@ -1272,16 +1306,15 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Send to machine").variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
                 s.checked_setup = false;
-                s.confirm = Some(Job::Design);
+                s.confirm = Some(cut_plan::Confirmation::capture(s, Job::Design));
             }
             let (check, title) = if s.marks.enabled { (Job::ReadMarks, "Read marks") } else { (Job::Test, "Test cut") };
             if Button::new(title).enabled(s.blocked(check).is_none()).show(ui).clicked() {
                 s.checked_setup = false;
-                s.confirm = Some(check);
+                s.confirm = Some(cut_plan::Confirmation::capture(s, check));
             }
         });
     }
-    if !s.machine().usb() || s.cutting { stop_button(ui, s); }
 }
 
 fn stop_button(ui: &mut Ui, s: &mut Studio) {
@@ -1712,6 +1745,82 @@ mod tests {
         assert_eq!(s.doc.selected, selected);
         s.cut_filter = CutFilter::All;
         assert_eq!(s.cut_filter.paths(&s.doc).len(), 3);
+    }
+
+    #[test]
+    fn six_paths_repeat_in_the_order_captured_by_the_cutter_link() {
+        let mut s = ready_sheet();
+        s.marks.enabled = false;
+        let mut expected = vec![];
+        let selected = Some([75, 124, 168]);
+        s.doc = Doc::default();
+        for i in 0..8 {
+            let id = s.doc.next_id();
+            let mut square = Shape::drawn(id, Kind::Rect, 15. + 24. * i as f64, 20., 10., 10.);
+            square.fill = selected;
+            if i == 2 {
+                square.fill = Some([162, 64, 39]);
+            } else if i == 5 {
+                square.output = doc::Output::Skip;
+            } else {
+                expected.extend(square.world());
+            }
+            s.doc.add(square);
+        }
+        s.cut_filter = CutFilter::One(doc::Channel::Fill, selected);
+        s.machine_mut().setup.passes = 2.;
+        let plan = s.pass_plan().unwrap();
+        assert_eq!(plan.once, expected);
+        assert_eq!(plan.once.len(), 6);
+        let (link, mut commands, _) = machine::test_link();
+        s.machine_mut().link = Some(link);
+        s.confirm = Some(cut_plan::Confirmation::capture(&s, Job::Design));
+        s.confirm_job();
+        let Cmd::Cut { contours, settings, registration: None } = commands.try_recv().unwrap() else { panic!("expected one design cut") };
+        assert_eq!(contours, [expected.clone(), expected.clone()].concat());
+        assert_eq!(contours.len(), 12);
+        assert!(commands.try_recv().is_err());
+        let job = cameo5a::job::build(&settings, &contours).unwrap();
+        let starts = |paths: &[doc::Contour]| paths.iter().map(|path| {
+            let first = cameo5a::job::with_overlap(path, settings.overlap)[0];
+            let (feed, carriage) = cameo5a::job::su(first);
+            format!("M{feed},{carriage}")
+        }).collect::<Vec<_>>();
+        let expected_starts = starts(&expected);
+        let actual_starts: Vec<_> = job.body.into_iter().filter(|cmd| cmd.starts_with('M') && cmd != "M0,0").collect();
+        assert_eq!(actual_starts, [expected_starts.clone(), expected_starts].concat());
+    }
+
+    #[test]
+    fn a_changed_job_or_unready_device_cannot_use_the_old_confirmation() {
+        let edits: [fn(&mut Studio); 6] = [
+            |s| s.doc.nudge((2., 0.)),
+            |s| s.cut_filter = CutFilter::One(doc::Channel::Fill, Some(doc::INK)),
+            |s| s.machine_mut().setup.speed = 10.,
+            |s| s.machine_mut().setup.passes = 2.,
+            |s| s.machine_mut().setup.mat = JobMat::M12x24,
+            |s| s.marks.enabled = false,
+        ];
+        for edit in edits {
+            let mut s = ready_sheet();
+            let (link, mut commands, _) = machine::test_link();
+            s.machine_mut().link = Some(link);
+            s.confirm = Some(cut_plan::Confirmation::capture(&s, Job::Design));
+            s.checked_setup = true;
+            edit(&mut s);
+            s.confirm_job();
+            assert!(s.confirm.is_none() && !s.checked_setup && !s.cutting);
+            assert!(s.note.contains("job changed"));
+            assert!(commands.try_recv().is_err());
+        }
+        let mut s = ready_sheet();
+        let (link, mut commands, _) = machine::test_link();
+        s.machine_mut().link = Some(link);
+        s.confirm = Some(cut_plan::Confirmation::capture(&s, Job::Design));
+        s.machine_mut().status = Some(Status::NoMat);
+        s.confirm_job();
+        assert!(commands.try_recv().is_err());
+        assert!(s.note.contains("Load the mat"));
     }
 
     #[test]

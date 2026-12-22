@@ -19,7 +19,7 @@ impl CutFilter {
         }
     }
 
-    fn label(self) -> String {
+    pub(super) fn label(self) -> String {
         let channel = match self.channel() {
             None => return "all colours".into(),
             Some(Channel::Fill) => "fill",
@@ -40,7 +40,7 @@ impl CutFilter {
 }
 
 pub(super) fn controls(ui: &mut Ui, s: &mut Studio) {
-    let enabled = !s.cutting && s.confirm.is_none();
+    let enabled = !s.cutting;
     let entries = [
         Entry::new(None, "All"),
         Entry::new(Some(Channel::Fill), "Fill"),
@@ -75,11 +75,6 @@ pub(super) fn controls(ui: &mut Ui, s: &mut Studio) {
         });
     }
     let paths = s.cut_filter.paths(&s.doc);
-    if !matches!(s.cut_filter, CutFilter::Choose(_)) {
-        let n = paths.len();
-        let noun = if n == 1 { "path" } else { "paths" };
-        Text::new(format!("{} · {n} {noun} in red", s.cut_filter.summary(&s.doc))).show(ui);
-    }
     let trace_targets = s.preview_trace_targets();
     if !trace_targets.is_empty() {
         Notice::new(Tone::Info, "This artwork prints without cutting. Add an outline to cut it.").show(ui);

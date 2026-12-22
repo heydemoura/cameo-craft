@@ -632,14 +632,16 @@ pub enum CutFilter {
 }
 
 impl CutFilter {
+    pub(super) fn includes(self, shape: &Shape) -> bool {
+        shape.is_cut() && match self {
+            Self::All => true,
+            Self::Choose(_) => false,
+            Self::One(channel, colour) => shape.color(channel) == colour,
+        }
+    }
+
     pub fn shapes(self, doc: &Doc) -> impl Iterator<Item = &Shape> {
-        doc.shapes.iter().filter(move |shape| {
-            shape.is_cut() && match self {
-                Self::All => true,
-                Self::Choose(_) => false,
-                Self::One(channel, colour) => shape.color(channel) == colour,
-            }
-        })
+        doc.shapes.iter().filter(move |shape| self.includes(shape))
     }
 
     pub fn paths(self, doc: &Doc) -> Vec<Contour> {
