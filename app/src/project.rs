@@ -7,6 +7,7 @@
 //! v3 appends layer metadata to the manifest, leaving the object layout intact.
 //! v4 adds a picture source with print bleed and retains the v3 layer section.
 //! v5 adds editable text on a path, with its guide and saved placement.
+//! v6 appends metadata for a locked mat-photo reference after the layer section.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -30,7 +31,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 5;
+const VERSION: u8 = 6;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -79,6 +80,13 @@ enum Source {
     CurvedText { spec: TextSpec, curve: f64 },
     PictureWithBleed { name: String, image: usize, mm: f64 },
     TextOnPath { spec: TextSpec, fit: crate::text_path::Fit },
+}
+
+#[derive(Serialize, Deserialize)]
+struct MatPhoto {
+    name: String,
+    image: usize,
+    calibration: Option<crate::mat_photo::Calibration>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -254,9 +262,15 @@ pub fn write_checked(
     path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_lines: bool, expected: Option<FileStamp>,
 ) -> Result<FileStamp, String> {
     let mut pixels = vec![];
+    let shapes = doc.shapes.iter().map(|s| Object::capture(s, &mut pixels)).collect();
+    let photo = doc.mat_photo.as_ref().map(|photo| {
+        let image = pixels.len();
+        pixels.push(Pixels { picture: photo.picture.clone(), contrast: None });
+        MatPhoto { name: photo.name.clone(), image, calibration: photo.calibration }
+    });
     let project = Project {
         paper: paper.label(), size_mm: paper.area(), inches: paper.inches(), marks, print_cut_lines,
-        shapes: doc.shapes.iter().map(|s| Object::capture(s, &mut pixels)).collect(),
+        shapes,
         images: pixels.iter().map(|p| Image {
             width: p.picture.0.width, height: p.picture.0.height, has_contrast: p.contrast.is_some(),
         }).collect(),
@@ -264,10 +278,13 @@ pub fn write_checked(
     project.validate().map_err(|e| e.to_string())?;
     let mut manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
     let layers = doc.live_layers();
-    let version = project.version().max(if layers.is_empty() { 1 } else { 3 });
+    let version = project.version().max(if photo.is_some() { 6 } else if layers.is_empty() { 1 } else { 3 });
     if version >= 3 {
         let entries: Vec<_> = layers.iter().collect();
         manifest = postcard::to_extend(&entries, manifest).map_err(|e| e.to_string())?;
+    }
+    if let Some(photo) = &photo {
+        manifest = postcard::to_extend(photo, manifest).map_err(|e| e.to_string())?;
     }
     if manifest.len() > MAX_MANIFEST {
         return Err("The project has too many paths to save.".into());
@@ -332,11 +349,23 @@ fn decode(input: impl Read) -> Result<Contents> {
     let (project, rest) = postcard::take_from_bytes::<Project>(&manifest).map_err(|_| anyhow::anyhow!("Invalid project manifest"))?;
     ensure!(version[0] >= project.version(), "Unsupported content in project version {}", version[0]);
     let paper = project.validate()?;
-    let layers = if version[0] >= 3 {
+    let (layers, rest) = if version[0] >= 3 {
         read_layers(&project, rest)?
     } else {
+        (Layers::new(), rest)
+    };
+    let photo: Option<MatPhoto> = if version[0] >= 6 {
+        let (photo, tail): (MatPhoto, _) = postcard::take_from_bytes(rest).context("Invalid mat photo reference")?;
+        ensure!(tail.is_empty(), "Unexpected data in project manifest");
+        let image = project.images.get(photo.image).context("Missing mat photo pixels")?;
+        ensure!(!image.has_contrast, "Invalid mat photo image");
+        if let Some(calibration) = photo.calibration {
+            calibration.fit((image.width.into(), image.height.into())).map_err(anyhow::Error::msg)?;
+        }
+        Some(photo)
+    } else {
         ensure!(rest.is_empty(), "Unexpected data in project manifest");
-        Layers::new()
+        None
     };
     let mut images = vec![];
     for image in project.images {
@@ -358,12 +387,14 @@ fn decode(input: impl Read) -> Result<Contents> {
     let shapes = project.shapes.into_iter().map(|s| s.restore(&images)).collect::<Result<Vec<_>>>()?;
     let mut doc = Doc::from_shapes(shapes);
     doc.layers = layers;
+    doc.mat_photo = photo.map(|photo| crate::mat_photo::Reference {
+        name: photo.name, picture: images[photo.image].picture.clone(), calibration: photo.calibration,
+    });
     Ok((doc, paper, project.marks, project.print_cut_lines))
 }
 
-fn read_layers(project: &Project, bytes: &[u8]) -> Result<Layers> {
+fn read_layers<'a>(project: &Project, bytes: &'a [u8]) -> Result<(Layers, &'a [u8])> {
     let (entries, rest) = postcard::take_from_bytes::<Vec<(u64, Layer)>>(bytes).context("Invalid layer metadata")?;
-    ensure!(rest.is_empty(), "Unexpected data in project manifest");
     let ids: HashSet<_> = project.shapes.iter().flat_map(|shape| std::iter::once(shape.id).chain(shape.group.iter().copied())).collect();
     let mut layers = Layers::new();
     for (id, layer) in entries {
@@ -373,7 +404,7 @@ fn read_layers(project: &Project, bytes: &[u8]) -> Result<Layers> {
         ensure!(layers.insert(id, layer).is_none(), "Repeated layer metadata");
     }
     layers.retain(|_, layer| *layer != Layer::default());
-    Ok(layers)
+    Ok((layers, rest))
 }
 
 #[cfg(test)]

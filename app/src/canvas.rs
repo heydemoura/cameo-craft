@@ -145,6 +145,7 @@ pub struct View {
     /// A text just placed, for the properties panel to focus.
     pub new_text: Option<u64>,
     pub guide_pick: Option<u64>,
+    pub photo_hit: Option<Pt>,
     guide_drag: Option<GuideDrag>,
     /// A problem to show in the status bar (e.g. no fonts).
     pub error: Option<String>,
@@ -172,6 +173,7 @@ impl Default for View {
             rubber: None,
             new_text: None,
             guide_pick: None,
+            photo_hit: None,
             guide_drag: None,
             ghosts: vec![],
             edit_overlay: None,
@@ -192,6 +194,7 @@ pub struct Mat<'a> {
     pub mirror_cut: bool,
     pub blade_overlap: f64,
     pub batch: Option<(&'a [Contour], Option<usize>)>,
+    pub photo: Option<crate::mat_photo_ui::ViewPhoto<'a>>,
     pub highlight: Option<crate::cut_plan::Row>,
     pub guides: Option<crate::regmarks::Guides>,
     pub edit_preview: bool,
@@ -345,6 +348,27 @@ impl View {
                 }
             }
         }
+        let mut photo_raw = None;
+        let mut photo_quad = None;
+        if let Some(photo) = &mat.photo {
+            let raster = &photo.reference.picture.0;
+            let key = Arc::as_ptr(raster) as usize;
+            used.insert(key);
+            let texture = self.textures.entry(key).or_insert_with(|| {
+                let pixels = ColorImage::from_rgba_unmultiplied([raster.width as usize, raster.height as usize], &raster.rgba);
+                ui.ctx().load_texture(format!("mat-photo-{key}"), pixels, TextureOptions::LINEAR)
+            });
+            let (w, h) = photo.reference.size();
+            let corners = [(0., 0.), (w, 0.), (w, h), (0., h)];
+            if let Some(points) = photo.raw_points {
+                let (origin, zoom) = photo.reference.preview_box(mat.page);
+                let map = |(x, y): Pt| (origin.0 + x * zoom, origin.1 + y * zoom);
+                photo_raw = Some((origin, zoom, (w, h)));
+                photo_quad = Some((texture.id(), corners.map(map).map(to_s), points.iter().copied().map(map).map(to_s).collect::<Vec<_>>()));
+            } else if let Some(fit) = photo.reference.fit() {
+                photo_quad = Some((texture.id(), corners.map(|p| fit.map(p)).map(to_s), vec![]));
+            }
+        }
         self.textures.retain(|k, _| used.contains(k));
         self.bleed_textures.retain(|id, _| used_bleed.contains(id));
         let single = if doc.selected.len() == 1 { doc.selection().next().filter(|shape| !doc.hidden(shape)).cloned() } else { None };
@@ -375,6 +399,19 @@ impl View {
             _ => None,
         };
         space.paint_overlay(ui, |draw, style| {
+            if let Some((texture, corners, marks)) = &photo_quad {
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                draw.texture_quad(*corners, *texture, uv);
+                if photo_raw.is_some() {
+                    let ink = style.color(colors.data.red);
+                    for &at in marks {
+                        let ring = PaintShape::Circle(at, handles.md * 0.75);
+                        draw.stroke(&ring, StrokeWidth::Heavy, paper);
+                        draw.stroke(&ring, StrokeWidth::Thick, ink);
+                    }
+                    return;
+                }
+            }
             for shape in doc.shapes.iter().filter(|shape| mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))) {
                 if let Kind::Picture(p) = &shape.kind
                     && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
@@ -660,6 +697,19 @@ impl View {
         let click = shown.click_at().filter(|_| primary.is_some());
         let started = primary.filter(|_| matches!(phase, PressPhase::DragStart { .. })).map(|start| start.origin);
         let shift = press.mods.shift;
+        if let Some((origin, zoom, size)) = photo_raw {
+            if hover.is_some() {
+                cursor::request(ui.ctx(), CursorIcon::Crosshair.into(), CursorPriority::Tool);
+            }
+            if let Some(p) = click {
+                let (x, y) = to_m(p);
+                let (px, py) = ((x - origin.0) / zoom, (y - origin.1) / zoom);
+                if (0.0..=size.0).contains(&px) && (0.0..=size.1).contains(&py) {
+                    self.photo_hit = Some((px, py));
+                }
+            }
+            return false;
+        }
         if let Some(id) = self.guide_pick {
             if hover.is_some() {
                 cursor::request(ui.ctx(), CursorIcon::Crosshair.into(), CursorPriority::Tool);

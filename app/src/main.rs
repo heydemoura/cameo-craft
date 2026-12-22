@@ -9,6 +9,8 @@ mod cut_colour;
 mod cut_plan;
 mod mat_batch;
 mod mat_batch_ui;
+mod mat_photo;
+mod mat_photo_ui;
 mod doc;
 mod files;
 mod recovery;
@@ -211,6 +213,8 @@ enum Ask {
     PlacePicture,
     SaveSheet,
     SaveScale,
+    MatPhoto,
+    SavePhotoGrid,
     SaveSvg,
 }
 
@@ -262,6 +266,7 @@ struct Studio {
     checked_setup: bool,
     cutting: bool,
     batch: mat_batch::State,
+    mat_photo: mat_photo_ui::State,
     paused: bool,
     progress: Option<(usize, usize)>,
     confirm: Option<cut_plan::Confirmation>,
@@ -377,6 +382,7 @@ impl Studio {
             checked_setup: false,
             cutting: false,
             batch: Default::default(),
+            mat_photo: Default::default(),
             paused: false,
             progress: None,
             confirm: None,
@@ -429,6 +435,7 @@ impl Studio {
         if tool != self.tool {
             self.cancel_edit_preview();
             self.view.guide_pick = None;
+            self.mat_photo.cancel();
         }
         if self.tool != tool && (tool == Tool::Points || self.tool == Tool::Points) {
             self.view.cancel_gesture();
@@ -456,6 +463,7 @@ impl Studio {
             return;
         }
         self.preview = preview;
+        self.mat_photo.cancel();
         self.view.guide_pick = None;
         self.cancel_edit_preview();
         if preview {
@@ -591,6 +599,9 @@ impl Studio {
 
     /// Check again at confirmation and send exactly what was checked.
     fn prepare(&self, job: Job) -> Result<Cmd, String> {
+        if self.doc.mat_photo.is_some() {
+            return Err(mat_photo::OUTPUT_LOCK.into());
+        }
         if self.cutting {
             return Err("Wait for the current job to finish.".into());
         }
@@ -852,6 +863,13 @@ impl Studio {
         match result {
             Ok(()) => self.note = "Scale check saved. Print at actual size and measure both sides.".into(),
             Err(reason) => self.report_sheet_problem(format!("Couldn’t save the scale check. {reason}")),
+        }
+    }
+
+    fn save_photo_grid(&mut self, path: PathBuf) {
+        match craft::atomic::atomic_write(&path, &print_sheet::photo_grid()) {
+            Ok(()) => self.note = "Calibration grid saved. Print at actual size and measure both sides.".into(),
+            Err(reason) => self.report_sheet_problem(format!("Couldn’t save the calibration grid. {reason}")),
         }
     }
 
@@ -1121,6 +1139,7 @@ impl DockPanels<Panel> for Bodies<'_> {
         }
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
+        let photo = s.doc.mat_photo.clone();
         let surface = Mat {
             page: if s.preview && s.batch.draft.is_some() { s.mat_area() } else { s.paper.area() },
             cut_area: s.preview.then(|| s.mat_area()),
@@ -1132,6 +1151,7 @@ impl DockPanels<Panel> for Bodies<'_> {
                 .and_then(|batch| s.job_setup(Job::Mat(batch.selected)).ok())
                 .map_or(s.settings().overlap, |setup| Studio::blade_settings(setup).overlap),
             highlight: s.highlighted_pass,
+            photo: if s.preview { None } else { photo.as_ref().and_then(|photo| s.mat_photo.view(photo)) },
             batch: if s.preview {
                 s.batch.draft.as_ref().map(|batch| {
                     let paths = if batch.current(s) || s.batch.running.is_some() { &batch.sheet().paths[..] } else { &[] };
@@ -1142,6 +1162,10 @@ impl DockPanels<Panel> for Bodies<'_> {
             edit_preview: s.edit_preview.is_some(),
         };
         s.view.show(ui, rect, &mut s.doc, &surface, &mut s.tool);
+        if let Some(hit) = s.view.photo_hit.take() {
+            s.mat_photo.hit(hit);
+            ui.ctx().request_repaint();
+        }
         if let Some(e) = s.view.error.take() {
             s.note = e;
         }
@@ -1328,7 +1352,11 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
 }
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
-    mat_batch_ui::panel(ui, s);
+    if s.doc.mat_photo.is_some() {
+        Notice::new(Tone::Warn, mat_photo::OUTPUT_LOCK).title("Mat photo reference").show(ui);
+    } else {
+        mat_batch_ui::panel(ui, s);
+    }
     Section::fixed("Machines").show(ui, |ui, _| machines::panel(ui, s));
     Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
     if s.batch.draft.is_none() {
@@ -1534,6 +1562,7 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
 }
 
 fn page_setup(ui: &mut Ui, s: &mut Studio) {
+    mat_photo_ui::panel(ui, s);
     let before = s.paper;
     Section::fixed("Paper").show(ui, |ui, _| paper::controls(ui, &mut s.paper));
     if s.paper != before {
@@ -1692,6 +1721,8 @@ impl ShellApp for Studio {
                     .filter("Cameo Craft projects and artwork", &[images, &[project::EXT, "svg", "pdf"]].concat()),
                 Ask::SaveProject => FileDialog::save().title("Save Cameo Craft project").filter("Cameo Craft project", &[project::EXT]).file_name(self.save_name()),
                 Ask::TraceImage(_) => FileDialog::open().title("Trace an image").filter("Images", images),
+                Ask::MatPhoto => FileDialog::open().title("Open a mat photo").filter("Images", images),
+                Ask::SavePhotoGrid => FileDialog::save().title("Save the mat photo calibration grid").filter("PDF", &["pdf"]).file_name("mat-photo-grid.pdf"),
                 Ask::PlacePicture => FileDialog::open()
                     .title("Add an image or PDF to the canvas")
                     .filter("Images and PDFs", &[images, &["pdf"]].concat()),
@@ -1714,6 +1745,7 @@ impl ShellApp for Studio {
         }
 
         self.agent_events(&ctx);
+        self.mat_photo.check_source(self.doc.mat_photo.as_ref());
         self.rep_seen = false;
         self.edit_seen = false;
         AppShell::new(WindowKey::main())
@@ -1742,6 +1774,7 @@ impl ShellApp for Studio {
             .show(ui, self);
         review::locate_object(self, &ctx);
         self.update_text_guides(&ctx);
+        self.cancel_photo_on_escape(&ctx);
         self.cancel_guide_on_escape(&ctx);
 
         if !self.rep_seen && !self.view.ghosts.is_empty() {
@@ -1762,11 +1795,14 @@ impl ShellApp for Studio {
                     (Ask::SaveProject, answer) => self.save_answer(answer),
                     (Ask::SaveSheet, Answer::Saved { path, .. }) => self.save_sheet(path),
                     (Ask::SaveScale, Answer::Saved { path, .. }) => self.save_scale_check(path),
+                    (Ask::SavePhotoGrid, Answer::Saved { path, .. }) => self.save_photo_grid(path),
                     (Ask::SaveSvg, Answer::Saved { path, .. }) => self.save_svg(path),
                     (ask, Answer::Paths(paths)) => {
                         if let Some(p) = paths.into_iter().next() {
                             match ask {
                                 Ask::Open => self.open_any(p),
+                                Ask::MatPhoto => self.load_mat_photo(p),
+                                Ask::SavePhotoGrid => self.save_photo_grid(p),
                                 Ask::SaveProject => unreachable!(),
                                 Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),

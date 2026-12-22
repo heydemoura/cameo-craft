@@ -426,6 +426,7 @@ pub struct Doc {
     /// The group currently open for editing. View state only.
     pub(super) scope: Vec<u64>,
     pub(crate) layers: Layers,
+    pub(crate) mat_photo: Option<crate::mat_photo::Reference>,
     next_id: u64,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
@@ -434,6 +435,7 @@ pub struct Doc {
 }
 
 struct Snapshot {
+    mat_photo: Option<crate::mat_photo::Reference>,
     shapes: Vec<Shape>,
     selected: Vec<u64>,
     layers: Layers,
@@ -454,7 +456,7 @@ impl Doc {
 
     /// Saves the current state as an undo step. Call before an edit.
     pub fn checkpoint(&mut self) {
-        self.undo.push(Snapshot { shapes: self.shapes.clone(), selected: self.selected.clone(), layers: self.live_layers() });
+        self.undo.push(Snapshot { mat_photo: self.mat_photo.clone(), shapes: self.shapes.clone(), selected: self.selected.clone(), layers: self.live_layers() });
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -499,6 +501,7 @@ impl Doc {
 
     fn restore(&mut self, snapshot: Snapshot) -> Snapshot {
         let previous = Snapshot {
+            mat_photo: std::mem::replace(&mut self.mat_photo, snapshot.mat_photo),
             shapes: std::mem::replace(&mut self.shapes, snapshot.shapes),
             selected: std::mem::replace(&mut self.selected, snapshot.selected),
             layers: std::mem::replace(&mut self.layers, snapshot.layers),
@@ -572,7 +575,7 @@ impl Doc {
     /// A copy of the shapes and selection with no history, to preview an
     /// operation on without touching the document.
     pub fn scratch(&self) -> Doc {
-        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(), layers: self.layers.clone(), next_id: self.next_id, ..Doc::default() }
+        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(), layers: self.layers.clone(), mat_photo: self.mat_photo.clone(), next_id: self.next_id, ..Doc::default() }
     }
 
     /// Installs a reviewed scratch edit as a single step. The caller has

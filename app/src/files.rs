@@ -17,6 +17,7 @@ enum Next {
 struct Saved {
     shapes: Vec<Shape>,
     layers: crate::layers::Layers,
+    mat_photo: Option<crate::mat_photo::Reference>,
     paper: Paper,
     marks: RegMarks,
     print_cut_lines: bool,
@@ -53,7 +54,7 @@ impl Studio {
         // change the file. Comparing the saved content handles undo as well.
         let saved = &self.files.saved;
         self.files.recovered.is_some() || self.paper != saved.paper || self.marks != saved.marks || self.print_cut_lines != saved.print_cut_lines
-            || self.doc.shapes != saved.shapes || self.doc.live_layers() != saved.layers
+            || self.doc.shapes != saved.shapes || self.doc.live_layers() != saved.layers || self.doc.mat_photo != saved.mat_photo
     }
 
     fn remember(&mut self, path: PathBuf, stamp: FileStamp) {
@@ -64,6 +65,7 @@ impl Studio {
         self.files.saved = Saved {
             shapes: self.doc.shapes.clone(),
             layers: self.doc.live_layers(),
+            mat_photo: self.doc.mat_photo.clone(),
             paper: self.paper,
             marks: self.marks,
             print_cut_lines: self.print_cut_lines,
@@ -227,6 +229,7 @@ impl Studio {
         self.view = View::default();
         self.text_paths = Default::default();
         self.batch = Default::default();
+        self.mat_photo = Default::default();
         self.cancel_edit_preview();
         self.other_view = View::for_cutting();
         self.show_artwork = true;

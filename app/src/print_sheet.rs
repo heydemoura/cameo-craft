@@ -407,6 +407,45 @@ pub(super) fn scale_check(size: Pt) -> Result<Vec<u8>, String> {
     Ok(pdf(w * PT_PER_MM, h * PT_PER_MM, stream.as_bytes(), &[], true))
 }
 
+/// A separate A4 target for measuring optical scale and physical placement.
+pub(super) fn photo_grid() -> Vec<u8> {
+    use std::fmt::Write as _;
+    let (w, h) = (210.0, 297.0);
+    let target = crate::mat_photo::Target::default();
+    let (x, y) = target.origin;
+    let (width, height) = target.span;
+    let point = |p| to_pt_f(p, h * PT_PER_MM);
+    let mut stream = String::from("0.75 G 0 J 0.35 w\n");
+    let line = |a, b| {
+        let (ax, ay) = point(a);
+        let (bx, by) = point(b);
+        format!("{ax:.5} {ay:.5} m {bx:.5} {by:.5} l S\n")
+    };
+    for i in 0..=6 {
+        let u = x + i as f64 * width / 6.0;
+        let v = y + i as f64 * height / 6.0;
+        stream.push_str(&line((u, y), (u, y + height)));
+        stream.push_str(&line((x, v), (x + width, v)));
+    }
+    stream.push_str("0 G 0 g 0.85 w\n");
+    for (x, y) in target.points() {
+        stream.push_str(&line((x - 3.0, y), (x + 3.0, y)));
+        stream.push_str(&line((x, y - 3.0), (x, y + 3.0)));
+    }
+    let mut label = |xy, text: &str| {
+        let (tx, ty) = point(xy);
+        writeln!(stream, "BT /F1 10 Tf {tx:.5} {ty:.5} Td ({text}) Tj ET").unwrap();
+    };
+    for ((x, y), name) in target.points().into_iter().zip(["TL", "TR", "BR", "BL", "C"]) {
+        label((x + 4.0, y - 3.0), name);
+    }
+    label((x, y + height + 12.0), "Cameo Craft mat photo calibration grid");
+    label((x, y + height + 19.0), r"Print at actual size \(100%\).");
+    label((x, y + height + 26.0), &format!("Measure both sides between cross centres. Nominal span: {width:.0} mm."));
+    label((x, y + height + 33.0), "Pick the four corner cross centres clockwise from top left, then the centre.");
+    pdf(w * PT_PER_MM, h * PT_PER_MM, stream.as_bytes(), &[], true)
+}
+
 /// [`write_pdf`] with the cut lines drawn too.
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
     check_artwork(doc, marks, w_mm, h_mm, print_cut_lines)?;

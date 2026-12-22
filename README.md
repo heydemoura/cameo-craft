@@ -432,6 +432,30 @@ ink to your print. Check them in **Cut Preview** with **Show artwork**
 off. To try another size or spacing, **Undo** once and create the template
 again. Resizing the finished template also scales its holes.
 
+## Align a mat photo reference
+
+In **Design → Page Setup → Mat photo reference**, open an ordinary photo
+of a measured rectangle on your mat. **Save calibration grid** creates an
+A4 grid with corner and centre crosses. Print at actual size, measure the
+rectangle and note where the first cross sits relative to the mat's origin.
+Set those measurements and pick the four corners clockwise from top left,
+then the centre. Use **Enter photo coordinates** for keyboard entry in pixels.
+A steep camera angle or lens distortion may require retaking
+the photo straight above the mat.
+
+Cameo Craft fits the corners and checks the centre independently. It rejects
+an error above 0.75 mm at any of the marks. A successful alignment shows
+the scale and measured errors. **Show locked photo** toggles the reference.
+The project saves the photo and calibration, and PDF output uses only the
+regular artwork and print settings.
+
+Cutter output for mat-photo projects remains disabled pending a physical
+accuracy check. For that check, use the calibration grid and record the
+distance from each corner and centre cross to its measured machine mark.
+The acceptance threshold is **1.0 mm maximum** across the five points.
+Record the cutter, mat, measured width and height, the five distances and
+the photo.
+
 ## Nest designs on the page
 
 Select at least two objects and go to **Properties → Align → Nesting**.
