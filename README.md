@@ -142,6 +142,19 @@ It draws a badge, traces a heart and checks both edits.
 uv run examples/mcp_check.py /path/to/cameo-craft
 ```
 
+## Recent projects and draft recovery
+
+Use **File → Open recent** to reopen a project you opened or saved.
+While you edit, each window keeps its own local draft. After an interruption,
+choose **Recover** to open an unsaved copy. The original project stays in
+place. The recovery dialog shows when the draft was written and when its
+original was last saved. Use **File → Recover drafts** to return later, or open
+a new window to recover another draft beside the first.
+
+**Discard** removes the selected draft from recovery. Saving a project or
+choosing **Don’t Save** when closing clears that window’s draft. Restored
+copies open offline with agent sharing off.
+
 ## Edit inside a group
 
 Select a group in **Objects** and choose **Edit group**. Use its disclosure

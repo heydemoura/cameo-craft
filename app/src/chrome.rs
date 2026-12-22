@@ -49,6 +49,10 @@ pub(super) enum Action {
     NewWindow,
     #[command(label = "Open…", icon = "folder_open", default = "Cmd+O")]
     Open,
+    #[command(label = "Open recent…")]
+    OpenRecent,
+    #[command(label = "Recover drafts…")]
+    RecoverDrafts,
     #[command(label = "Save", icon = "save", default = "Cmd+S")]
     Save,
     #[command(label = "Save As…", default = "Cmd+Shift+S")]
@@ -190,6 +194,8 @@ impl Studio {
             }
             Action::New => return self.new_project(),
             Action::Open => self.ask = Some(Ask::Open),
+            Action::OpenRecent => self.open_recent(),
+            Action::RecoverDrafts => self.offer_drafts_for_ui(),
             Action::Save | Action::SaveAs => return self.save_project(action == Action::SaveAs),
             Action::TraceSelected => {
                 self.trace_request = self.selected_picture().map(|p| TraceSource::Placed(p.id));

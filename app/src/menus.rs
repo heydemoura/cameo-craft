@@ -17,7 +17,7 @@ fn model(preview: bool) -> MenuBar {
     let mut file = vec![];
     if !preview { file.push(item(Action::New)); }
     file.push(item(Action::NewWindow));
-    if !preview { file.extend([item(Action::Open), item(Action::Place), item(Action::Trace)]); }
+    if !preview { file.extend([item(Action::Open), item(Action::OpenRecent), item(Action::RecoverDrafts), item(Action::Place), item(Action::Trace)]); }
     file.push(Separator);
     file.extend([item(Action::Save), item(Action::SaveAs), Separator, item(Action::Setup), item(Action::Print), item(Action::SaveSheet)]);
     if !preview { file.push(item(Action::SaveSvg)); }
@@ -133,7 +133,7 @@ impl Menus {
 
 impl Studio {
     pub(super) fn poll_menus(&mut self, ctx: &Context) {
-        let modal = self.file_busy() || self.prompt_pending() || !self.dialogs_host.is_empty();
+        let modal = self.file_busy() || self.prompt_pending() || self.recovery.showing() || !self.dialogs_host.is_empty();
         if let Some(native) = &mut self.menus.native {
             native.poll(ctx);
             native.set_gate(menu::Gate::default().modal(modal).text_editing(WindowHost::of(ctx).typing()));

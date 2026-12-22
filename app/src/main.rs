@@ -9,6 +9,7 @@ mod cut_colour;
 mod cut_plan;
 mod doc;
 mod files;
+mod recovery;
 mod inspector;
 mod layers;
 mod machine;
@@ -239,6 +240,7 @@ struct Studio {
     agents: mcp::Agents,
     doc: Doc,
     files: files::Files,
+    recovery: recovery::Recovery,
     menus: menus::Menus,
     windows: windows::Windows,
     command_states: Tracked<CommandStates>,
@@ -348,6 +350,7 @@ impl Studio {
             agents: Default::default(),
             doc: Doc::default(),
             files: files::Files::default(),
+            recovery: recovery::Recovery::default(),
             menus: menus::Menus::default(),
             windows: windows::Windows::default(),
             command_states: Tracked::new(CommandStates::new()),
@@ -1468,7 +1471,7 @@ impl ShellApp for Studio {
     /// Dispatch shortcuts, menu items and toolbar commands once, after Craft routes field edits.
     fn output(&mut self, output: FrameOutput) {
         for fired in output.fired {
-            if self.prompt_pending() || self.file_busy() { break; }
+            if self.prompt_pending() || self.file_busy() || self.recovery.showing() { break; }
             if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
                 eprintln!("fired {:?}", fired.command);
             }
@@ -1532,11 +1535,11 @@ impl ShellApp for Studio {
         }
         // Defer external file-open requests so a pending or running colour pass
         // cannot gain paths from an incoming SVG.
-        while !self.preview && !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() {
+        while !self.preview && !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() && !self.recovery.showing() {
             let p = self.open_args.remove(0);
             self.open_any(p);
         }
-        if std::mem::take(&mut self.auto_connect) {
+        if !self.recovery.showing() && std::mem::take(&mut self.auto_connect) {
             self.find_machines(&ctx, true);
         }
         if std::env::var_os("CAMEO_DEBUG_KEYS").is_some() {
@@ -1579,7 +1582,7 @@ impl ShellApp for Studio {
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
-            if self.prompt_pending() || self.file_busy() { break; }
+            if self.prompt_pending() || self.file_busy() || self.recovery.showing() { break; }
             if self.preview {
                 self.note = "Switch to Design to place artwork.".into();
                 break;
@@ -1652,6 +1655,8 @@ impl ShellApp for Studio {
         }
         self.dialogs_host.run(ui);
         let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
+        self.recovery_ui(ui);
+        self.autosave(&ctx);
         // Escape left over by dialogs, fields and an active canvas tool closes one group level.
         self.leave_group_on_escape(&ctx);
         if self.files.close {
@@ -1709,6 +1714,7 @@ fn main() {
         let mut studio = Studio::new();
         studio.intake = Some(intake);
         studio.windows.number_window();
+        studio.init_recovery();
         if std::env::args_os().any(|arg| arg == "--light") {
             studio.env = chrome::appearance(craft::theme::Mode::Light);
         }

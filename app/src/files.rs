@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 enum Next {
     New,
     Open(PathBuf),
+    Restore(String),
     Close,
 }
 
@@ -26,6 +27,8 @@ pub(super) struct Files {
     path: Option<PathBuf>,
     stamp: Option<FileStamp>,
     saved: Saved,
+    saved_time: Option<std::time::SystemTime>,
+    recovered: Option<String>,
     pending: Option<Next>,
     after_save: Option<Next>,
     error: Option<String>,
@@ -41,18 +44,21 @@ pub(super) fn is_project(path: &Path) -> bool {
 impl Studio {
     pub(super) fn project_name(&self) -> String {
         self.files.path.as_deref().and_then(Path::file_name)
-            .map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| self.windows.untitled())
+            .map(|s| s.to_string_lossy().into_owned()).or_else(|| self.files.recovered.clone())
+            .unwrap_or_else(|| self.windows.untitled())
     }
 
     pub(super) fn modified(&self) -> bool {
         // Selection, zoom and tool changes also bump Doc::revision but don't
         // change the file. Comparing the saved content handles undo as well.
         let saved = &self.files.saved;
-        self.paper != saved.paper || self.marks != saved.marks || self.print_cut_lines != saved.print_cut_lines
+        self.files.recovered.is_some() || self.paper != saved.paper || self.marks != saved.marks || self.print_cut_lines != saved.print_cut_lines
             || self.doc.shapes != saved.shapes || self.doc.live_layers() != saved.layers
     }
 
     fn remember(&mut self, path: PathBuf, stamp: FileStamp) {
+        self.files.saved_time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        self.files.recovered = None;
         self.files.path = Some(path);
         self.files.stamp = Some(stamp);
         self.files.saved = Saved {
@@ -62,6 +68,28 @@ impl Studio {
             marks: self.marks,
             print_cut_lines: self.print_cut_lines,
         };
+    }
+
+    pub(super) fn draft_origin(&self) -> crate::recovery::Origin {
+        crate::recovery::Origin { name: self.project_name(), saved: self.files.saved_time }
+    }
+
+    pub(super) fn accept_recovered(
+        &mut self, (doc, paper, marks, print_cut_lines): (Doc, Paper, RegMarks, bool),
+        origin: crate::recovery::Origin,
+    ) {
+        self.doc = doc;
+        self.paper = paper;
+        self.marks = marks;
+        self.print_cut_lines = print_cut_lines;
+        self.files = Files { recovered: Some(format!("Recovered {}", origin.name)), saved_time: origin.saved, ..Files::default() };
+        self.machines = Default::default();
+        self.auto_connect = false;
+        self.open_args.clear();
+        self.checked_setup = false;
+        self.progress = None;
+        self.paused = false;
+        self.note = "Draft restored. Save the recovered copy as a project.".into();
     }
 
     pub(super) fn file_busy(&self) -> bool {
@@ -80,7 +108,7 @@ impl Studio {
         }
         let action = match self.files.pending.as_ref()? {
             Next::New => "starting a new design",
-            Next::Open(_) => "opening another design",
+            Next::Open(_) | Next::Restore(_) => "opening another design",
             Next::Close => "closing",
         };
         Some(StandardPrompt::custom(format!("Save changes to “{}” before {action}?", self.project_name()))
@@ -106,7 +134,7 @@ impl Studio {
 
     pub(super) fn allow_close(&mut self) -> bool {
         if self.files.close { return true; }
-        if self.file_busy() || self.prompt_pending() { return false; }
+        if self.file_busy() || self.prompt_pending() || self.recovery.showing() { return false; }
         if self.cutting {
             self.note = "Wait for the machine to finish or stop it before closing.".into();
             return false;
@@ -115,7 +143,7 @@ impl Studio {
             self.files.pending = Some(Next::Close);
             return false;
         }
-        true
+        self.retire_draft()
     }
 
     pub(super) fn new_project(&mut self) {
@@ -126,8 +154,12 @@ impl Studio {
         self.request_replace(Next::Open(path));
     }
 
+    pub(super) fn request_recovery(&mut self, key: String) {
+        self.request_replace(Next::Restore(key));
+    }
+
     fn request_replace(&mut self, next: Next) {
-        if self.preview || self.cutting || self.file_busy() || self.prompt_pending() { return; }
+        if self.preview || self.cutting || self.file_busy() || self.prompt_pending() || self.recovery.showing() { return; }
         if self.modified() {
             self.files.pending = Some(next);
         } else {
@@ -135,13 +167,32 @@ impl Studio {
         }
     }
 
+    fn retire_draft(&mut self) -> bool {
+        match self.recovery.retire() {
+            Ok(()) => true,
+            Err(error) => {
+                self.files.error = Some(format!("Couldn’t retire the local draft. {error}"));
+                false
+            }
+        }
+    }
+
+    fn record_recent(&mut self) {
+        if let Some(path) = &self.files.path
+            && let Err(error) = self.recovery.record(path, self.files.saved_time)
+        {
+            self.note.push_str(&format!(". Couldn’t update Open recent. {error}"));
+        }
+    }
+
     fn replace(&mut self, next: Next) {
         match next {
             Next::Close => {
-                self.files.close = true;
+                self.files.close = self.retire_draft();
                 return;
             }
             Next::New => {
+                if !self.retire_draft() { return; }
                 self.doc = Doc::default();
                 self.paper = Paper::default();
                 self.marks = RegMarks::default();
@@ -151,15 +202,23 @@ impl Studio {
             }
             Next::Open(path) => match project::read_stamped(&path) {
                 Ok((data, stamp)) => {
+                    if !self.retire_draft() { return; }
                     (self.doc, self.paper, self.marks, self.print_cut_lines) = data;
                     self.remember(path, stamp);
                     self.note = format!("Opened {}", self.project_name());
+                    self.record_recent();
                 }
                 Err(e) => {
                     self.files.error = Some(format!("Couldn’t open {}. {e}", path.display()));
                     return;
                 }
             },
+            Next::Restore(key) => {
+                if let Err(error) = self.restore_draft(&key) {
+                    self.files.error = Some(format!("Couldn’t restore the local draft. {error}"));
+                    return;
+                }
+            }
         }
         // Sharing is limited to the design the user explicitly enabled.
         self.agents = Default::default();
@@ -202,7 +261,11 @@ impl Studio {
     }
 
     pub(super) fn save_name(&self) -> String {
-        if self.files.path.is_some() { self.project_name() } else { format!("{}.{}", self.windows.untitled(), project::EXT) }
+        let mut name = PathBuf::from(self.project_name());
+        if !is_project(&name) {
+            name.add_extension(project::EXT);
+        }
+        name.to_string_lossy().into_owned()
     }
 
     pub(super) fn save_answer(&mut self, answer: Answer) {
@@ -229,6 +292,8 @@ impl Studio {
             Ok(stamp) => {
                 self.remember(path, stamp);
                 self.note = format!("Saved {}", self.project_name());
+                self.record_recent();
+                if !self.retire_draft() { return; }
                 if let Some(next) = next { self.replace(next); }
             }
             Err(e) => self.files.error = Some(format!("Couldn’t save {}. {e}", path.display())),
