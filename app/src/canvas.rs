@@ -199,6 +199,17 @@ impl View {
         self.fitted = true;
     }
 
+    /// Focus an issue's object in the design pane using its document bounds.
+    pub fn focus_object(&mut self, ((x, y), (r, b)): (Pt, Pt)) {
+        self.cancel_gesture();
+        self.camera.center = Point::new((x + r) / 2.0, (y + b) / 2.0);
+        let width = f64::from(self.camera.rect.width()).max(160.0);
+        let height = f64::from(self.camera.rect.height()).max(120.0);
+        let zoom = (width / (r - x).max(16.0)).min(height / (b - y).max(16.0)) * 0.7;
+        self.camera.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.fitted = false;
+    }
+
     fn snap_pt(&self, p: Pt) -> Pt {
         snap_to(self.snap, p)
     }
@@ -375,7 +386,7 @@ impl View {
                     },
                 }
             }
-            if !preview && let Some(guides) = mat.guides {
+            if let Some(guides) = mat.guides {
                 // Keep the hatch phase anchored to the page. Clip each band first,
                 // so even at high zoom we only generate the visible diagonals.
                 let origin = to_s((0.0, 0.0));
@@ -412,9 +423,12 @@ impl View {
                     if width < 1.5 * pixel { Pos2::new(snap(pos.x), snap(pos.y)) } else { pos }
                 };
                 let corners = guides.corners().map(|c| c.map(screen));
-                if !preview {
-                    let [tl, tr, br, bl] = corners;
-                    for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
+                let [tl, tr, br, bl] = corners;
+                for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
+                    if preview {
+                        let border = DataColor::new(rgba_color(Srgba::BLACK.to_rgba()).linear_multiply(0.48));
+                        draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, border);
+                    } else {
                         draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, style.color(colors.data.red));
                     }
                 }

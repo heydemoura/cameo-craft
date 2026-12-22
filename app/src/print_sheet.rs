@@ -280,25 +280,54 @@ fn fits_guides(shape: &Shape, guides: Guides) -> bool {
     true
 }
 
-/// Share the page's border and corner exclusions with both output paths.
-pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_lines: bool) -> Result<(), String> {
-    let guides = marks.guides((w, h));
-    if guides.is_some() {
-        marks.validate(w, h)?;
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SheetIssue {
+    Marks(String),
+    Padding { id: u64, reason: String },
+    RegistrationZone { id: u64, name: String },
+}
+
+/// Keep issue IDs for locating objects in Design. Report each object at most
+/// once per issue even when several of its contours cross the same boundary.
+pub(super) fn sheet_issues(doc: &Doc, marks: &RegMarks, size: Pt, print_cut_lines: bool) -> Vec<SheetIssue> {
+    let guides = marks.guides(size);
+    if guides.is_some() && let Err(reason) = marks.validate(size.0, size.1) {
+        return vec![SheetIssue::Marks(reason)];
     }
-    let mut names = vec![];
-    for s in &doc.shapes {
-        let cuts = if s.padded() && (guides.is_some() || print_cut_lines) { s.cut_paths()? } else { vec![] };
-        if let Some(guides) = &guides
-            && (!fits_guides(s, *guides) || cuts.iter().any(|c| !guides.allows(c)))
-        {
-            names.push(s.name());
+
+    let mut issues = vec![];
+    for shape in &doc.shapes {
+        let mut cuts_clear = true;
+        if shape.padded() && (guides.is_some() || print_cut_lines) {
+            match shape.cut_paths() {
+                Ok(paths) => {
+                    cuts_clear = guides.is_none_or(|guides| paths.iter().all(|path| guides.allows(path)));
+                }
+                Err(reason) => issues.push(SheetIssue::Padding { id: shape.id, reason }),
+            }
+        }
+        if let Some(guides) = guides && (!fits_guides(shape, guides) || !cuts_clear) {
+            issues.push(SheetIssue::RegistrationZone { id: shape.id, name: shape.name() });
         }
     }
-    if !names.is_empty() {
-        return Err(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")));
+    issues
+}
+
+/// Print and PDF export use the same issue list as the sheet review.
+pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_lines: bool) -> Result<(), String> {
+    let issues = sheet_issues(doc, marks, (w, h), print_cut_lines);
+    let mut names = vec![];
+    for issue in issues {
+        match issue {
+            SheetIssue::Marks(reason) | SheetIssue::Padding { reason, .. } => return Err(reason),
+            SheetIssue::RegistrationZone { name, .. } => names.push(name),
+        }
     }
-    Ok(())
+    if names.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Move {} inside the red border and clear of the hatched corners.", names.join(", ")))
+    }
 }
 
 /// [`write_pdf`] with the cut lines drawn too.
@@ -444,6 +473,34 @@ mod tests {
         marks.enabled = false;
         d.shapes[0].x = 0.0;
         assert!(check_artwork(&d, &marks, 210.0, 297.0, false).is_ok());
+    }
+
+    #[test]
+    fn sheet_issue_ids_survive_multiple_intersections_and_clear_after_a_move() {
+        let mut d = doc_with_square();
+        let marks = RegMarks { enabled: true, ..Default::default() };
+        d.shapes[0].x = 20.;
+        d.shapes[0].y = 20.;
+        let first = d.shapes[0].id;
+        let second = d.next_id();
+        let mut star = Shape::drawn(second, Kind::Star(5), 170., 20., 30., 40.);
+        star.output = Output::Skip;
+        d.add(star);
+
+        let ids = |d: &Doc| {
+            sheet_issues(d, &marks, (210., 297.), false).into_iter().map(|issue| match issue {
+                SheetIssue::RegistrationZone { id, .. } => id,
+                other => panic!("unexpected issue: {other:?}"),
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&d), [first, second]);
+        assert!(check_artwork(&d, &marks, 210., 297., false).is_err());
+        d.shapes[0].y += 35.;
+        assert_eq!(ids(&d), [second]);
+        d.shapes[1].x -= 30.;
+        d.shapes[1].y += 35.;
+        assert!(ids(&d).is_empty());
+        assert!(check_artwork(&d, &marks, 210., 297., false).is_ok());
     }
 
     fn picture_doc(image: craft::trace::Raster) -> Doc {

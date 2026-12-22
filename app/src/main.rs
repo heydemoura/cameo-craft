@@ -23,6 +23,7 @@ mod paper;
 mod printing;
 mod project;
 mod replicate;
+mod review;
 mod rhinestones;
 mod text;
 mod trace;
@@ -216,6 +217,7 @@ struct Studio {
     other_view: View,
     print_job: Option<std::thread::JoinHandle<Result<String, String>>>,
     sheet_problem: Option<String>,
+    review: review::Review,
     slots: Tracked<Vec<ToolSlot<Tool>>>,
     last_used: Tracked<LastUsed<Tool>>,
     command: String,
@@ -320,6 +322,7 @@ impl Studio {
             other_view: View::for_cutting(),
             print_job: None,
             sheet_problem: None,
+            review: review::Review::default(),
             slots: Tracked::new(slots()),
             last_used: Tracked::new(LastUsed::default()),
             command: String::new(),
@@ -523,9 +526,7 @@ impl Studio {
         if let Some(reason) = self.path_problem(&contours) {
             return Err(reason);
         }
-        if let Some(guides) = self.marks.guides(self.paper.area())
-            && contours.iter().any(|path| !guides.allows(path))
-        {
+        if review::outside_registration(&contours, self.marks, self.paper.area()) {
             return Err("Move cut paths inside the red border and clear of the hatched corners in Design.".into());
         }
         let settings = self.settings();
@@ -553,10 +554,8 @@ impl Studio {
                 _ => "No cut paths. Draw a shape or trace an image in Design.".into(),
             });
         }
-        let (w, h) = self.mat_area();
-        let margin = if self.machine().setup.overlap { 1.0 } else { 0.0 };
-        let out = cs.iter().flatten().any(|&(x, y)| x < margin || y < margin || x > w - margin || y > h - margin);
-        out.then(|| "Part of the design is outside the cut area.".into())
+        review::outside_mat(cs, self.mat_area(), self.machine().setup.overlap)
+            .then(|| "Part of the design is outside the cut area.".into())
     }
 
     fn start(&mut self, job: Job) {
@@ -1150,6 +1149,7 @@ fn send_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Machines").show(ui, |ui, _| machines::panel(ui, s));
     Section::fixed("Cutting mat").show(ui, |ui, _| mat_panel(ui, s));
     Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
+    review::panel(ui, s);
     Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
     Section::fixed("Cut").show(ui, |ui, _| cut_controls(ui, s));
 }
@@ -1335,7 +1335,7 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
             Ok(_) if s.machine().usb() => {
                 Notice::new(Tone::Warn, "Four marks require a CAMEO 5 Alpha. For a plain cut, turn off marks in Page Setup.").show(ui);
             }
-            Ok(_) => { Text::new("Place the printed sheet at the top left of the mat. Send reads all four marks before cutting.").show(ui); }
+            Ok(_) => { Text::new("Place the printed sheet at the top left of the mat. Keep paths inside the registration border and clear of hatched areas.").show(ui); }
         }
     }
 }
@@ -1350,6 +1350,7 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
         }
         s.note.clear();
     }
+    review::panel(ui, s);
     Section::fixed("Registration marks").show(ui, |ui, _| inspector::marks_section(ui, s));
     Section::fixed("Print").show(ui, |ui, _| {
         let (w, h) = s.paper.area();
@@ -1361,6 +1362,9 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
             Notice::new(Tone::Warn, "Artwork beyond the paper edges will be cropped when printed.").show(ui);
         }
         Switch::new(Bind::bound(&mut s.print_cut_lines)).label("Print the cut lines too").show(ui);
+        if s.marks.enabled {
+            Text::new("The white sheet shows the paper size. Check your printer’s margins in the print dialog.").show(ui);
+        }
         Row::new().wrap(true).show(ui, |ui, _| {
             Button::command(chrome::Action::Print).variant(Variant::PRIMARY).enabled(s.print_job.is_none()).show(ui);
             Button::command(chrome::Action::SaveSheet).enabled(s.print_job.is_none()).show(ui);

@@ -154,6 +154,11 @@ as before, and designs without curves still save as v1.
 
 ## Check the cut
 
+When **Sheet checks** lists a print or cut issue, choose **Locate object** to
+find it in Design. The same checks appear in **Page Setup** and **Cut Preview**
+with machine readiness shown separately. Advice about open lines leaves the
+design editable and does not block an intentional line cut.
+
 Select a placed picture and choose **Trace for cutting** to add an aligned
 outline. **Cut Preview** also offers **Trace for cutting** when the sheet has
 eligible print-only pictures and no blade paths. The picture and its new

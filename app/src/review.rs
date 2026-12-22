@@ -1,0 +1,209 @@
+//! Offline checks for the sheet, shared by Page Setup and Cut Preview.
+
+use super::{CutFilter, Doc, JobMat, Kind, Studio};
+use crate::doc::{Contour, Output, Pt};
+use crate::print_sheet::{SheetIssue, sheet_issues};
+use crate::regmarks::RegMarks;
+use craft::egui::Ui;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Elide, Shade, Text};
+use craft::ui::notices::Notice;
+use craft::ui::sections::Section;
+
+#[derive(Clone, Copy, PartialEq)]
+struct SheetKey {
+    revision: u64,
+    size: Pt,
+    marks: RegMarks,
+    mat: JobMat,
+    overlap: bool,
+    filter: CutFilter,
+    print_cut_lines: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Review {
+    cache: Option<(SheetKey, Vec<SheetIssue>, Vec<CutIssue>)>,
+}
+
+#[derive(Debug, PartialEq)]
+enum CutIssue {
+    Sketch(u64),
+    Padding(u64, String),
+    OutsideMat(u64),
+    RegistrationZone(u64),
+    OpenPath(u64),
+}
+
+impl CutIssue {
+    fn object(&self) -> u64 {
+        match self {
+            Self::Sketch(id) | Self::Padding(id, _) | Self::OutsideMat(id)
+            | Self::RegistrationZone(id) | Self::OpenPath(id) => *id,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Sketch(_) => "Sketch output cannot be sent. Choose Cut or Skip.",
+            Self::Padding(_, reason) => reason,
+            Self::OutsideMat(_) => "Move the cut path inside the mat's cut area.",
+            Self::RegistrationZone(_) => "Keep the cut path inside the registration border and clear of the hatched corners.",
+            Self::OpenPath(_) => "The cut path is open. Leave it open if you want to cut a line.",
+        }
+    }
+}
+
+/// Include the same clearance that the dispatcher applies for blade overlap.
+pub(super) fn outside_mat(paths: &[Contour], (w, h): Pt, overlap: bool) -> bool {
+    let margin = if overlap { 1.0 } else { 0.0 };
+    paths.iter().flatten().any(|&(x, y)| {
+        !x.is_finite() || !y.is_finite() || x < margin || y < margin || x > w - margin || y > h - margin
+    })
+}
+
+/// A path can cross a reserved corner even when its endpoints are clear.
+pub(super) fn outside_registration(paths: &[Contour], marks: RegMarks, size: Pt) -> bool {
+    marks.guides(size).is_some_and(|guides| paths.iter().any(|path| !guides.allows(path)))
+}
+
+fn cut_issues(doc: &Doc, key: SheetKey) -> Vec<CutIssue> {
+    let mut issues = vec![];
+    for shape in &doc.shapes {
+        if shape.output == Output::Sketch && !matches!(shape.kind, Kind::Picture(_)) {
+            issues.push(CutIssue::Sketch(shape.id));
+        }
+    }
+    let check_registration = key.marks.enabled && key.marks.validate(key.size.0, key.size.1).is_ok();
+    for shape in key.filter.shapes(doc) {
+        let paths = match shape.cut_paths() {
+            Ok(paths) => paths,
+            Err(reason) => {
+                issues.push(CutIssue::Padding(shape.id, reason));
+                continue;
+            }
+        };
+        if outside_mat(&paths, key.mat.area_mm(), key.overlap) {
+            issues.push(CutIssue::OutsideMat(shape.id));
+        }
+        if check_registration && outside_registration(&paths, key.marks, key.size) {
+            issues.push(CutIssue::RegistrationZone(shape.id));
+        }
+        if paths.iter().any(|path| path.len() > 1 && path.first() != path.last()) {
+            issues.push(CutIssue::OpenPath(shape.id));
+        }
+    }
+    issues
+}
+
+fn issue_row(ui: &mut Ui, doc: &Doc, id: u64, message: &str, enabled: bool) -> bool {
+    let Some(shape) = doc.shapes.iter().find(|shape| shape.id == id) else { return false };
+    Text::new(message.to_owned()).show(ui);
+    Text::new(shape.name()).shade(Shade::Muted).elide(Elide::Middle).show(ui);
+    Button::new("Locate object").enabled(enabled).show(ui).clicked()
+}
+
+pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
+    let key = SheetKey {
+        revision: s.doc.revision,
+        size: s.paper.area(),
+        marks: s.marks,
+        mat: s.machine().setup.mat,
+        overlap: s.machine().setup.overlap,
+        filter: s.cut_filter,
+        print_cut_lines: s.print_cut_lines,
+    };
+    if !s.review.cache.as_ref().is_some_and(|(cached, ..)| *cached == key) {
+        s.review.cache = Some((key, sheet_issues(&s.doc, &s.marks, key.size, key.print_cut_lines), cut_issues(&s.doc, key)));
+    }
+    let Some((_, sheet, cut)) = &s.review.cache else { return };
+    if sheet.is_empty() && cut.is_empty() {
+        return;
+    }
+
+    let mut locate = None;
+    let enabled = !s.cutting && !s.prompt_pending();
+    Section::fixed("Sheet checks").show(ui, |ui, _| {
+        if !sheet.is_empty() {
+            Notice::new(Tone::Warn, format!("Print sheet · {} {}", sheet.len(), if sheet.len() == 1 { "issue" } else { "issues" })).show(ui);
+        }
+        for (index, issue) in sheet.iter().enumerate() {
+            ui.push_id(("print issue", index), |ui| {
+                let (id, message) = match issue {
+                    SheetIssue::Marks(reason) => {
+                        Text::new(reason.clone()).show(ui);
+                        return;
+                    }
+                    SheetIssue::Padding { id, reason } => (*id, reason.as_str()),
+                    SheetIssue::RegistrationZone { id, .. } => (*id, "Move the object inside the registration border and clear of the hatched corners."),
+                };
+                if issue_row(ui, &s.doc, id, message, enabled) {
+                    locate = Some(id);
+                }
+            });
+        }
+
+        let blockers = cut.iter().filter(|issue| !matches!(issue, CutIssue::OpenPath(_))).count();
+        if !cut.is_empty() {
+            let advice = cut.len() - blockers;
+            let summary = match (blockers, advice) {
+                (0, _) => format!("Cut · {advice} to review"),
+                (_, 0) => format!("Cut · {blockers} to fix"),
+                _ => format!("Cut · {blockers} to fix · {advice} to review"),
+            };
+            Notice::new(if blockers > 0 { Tone::Warn } else { Tone::Info }, summary).show(ui);
+        }
+        for (index, issue) in cut.iter().enumerate() {
+            ui.push_id(("cut issue", index), |ui| {
+                if issue_row(ui, &s.doc, issue.object(), issue.message(), enabled) {
+                    locate = Some(issue.object());
+                }
+            });
+        }
+    });
+    if let Some(id) = locate
+        && let Some(shape) = s.doc.shapes.iter().find(|shape| shape.id == id)
+    {
+        let bounds = shape.world_bounds();
+        s.set_preview(false);
+        s.doc.select_unit(id, false);
+        s.choose_tool(super::Tool::Select);
+        s.view.focus_object(bounds);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overview_counts_each_kind_of_cut_issue_once_per_object() {
+        let mut doc = Doc::default();
+        let line = doc.next_id();
+        doc.add(crate::doc::Shape::drawn(line, Kind::Line, 0., 0., 20., 20.));
+        let sketch = doc.next_id();
+        let mut pen = crate::doc::Shape::drawn(sketch, Kind::Rect, 50., 50., 20., 20.);
+        pen.output = Output::Sketch;
+        doc.add(pen);
+        let mut key = SheetKey {
+            revision: doc.revision,
+            size: (210., 297.),
+            marks: RegMarks { enabled: true, ..RegMarks::default() },
+            mat: JobMat::M12x12,
+            overlap: true,
+            filter: CutFilter::All,
+            print_cut_lines: false,
+        };
+        assert_eq!(cut_issues(&doc, key), [
+            CutIssue::Sketch(sketch), CutIssue::OutsideMat(line), CutIssue::RegistrationZone(line), CutIssue::OpenPath(line),
+        ]);
+        key.filter = CutFilter::Choose(crate::doc::Channel::Fill);
+        assert_eq!(cut_issues(&doc, key), [CutIssue::Sketch(sketch)]);
+        key.filter = CutFilter::All;
+        doc.shapes[0].x = 50.;
+        doc.shapes[0].y = 50.;
+        assert_eq!(cut_issues(&doc, key), [CutIssue::Sketch(sketch), CutIssue::OpenPath(line)]);
+    }
+}

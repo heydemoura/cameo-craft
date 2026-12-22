@@ -180,6 +180,7 @@ impl Studio {
         self.padding_gesture = None;
         self.trace_request = None;
         self.trace_refocus = None;
+        self.review = Default::default();
         self.mark_read = None;
         self.confirm = None;
     }
