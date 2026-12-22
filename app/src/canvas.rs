@@ -114,6 +114,18 @@ enum Drag {
     Point(Pt),
 }
 
+#[derive(Clone, Copy)]
+enum GuideHandle { Start, Baseline }
+
+struct GuideDrag {
+    id: u64,
+    handle: GuideHandle,
+    origin: Pt,
+    normal: Pt,
+    initial_offset: f64,
+    checkpointed: bool,
+}
+
 pub struct View {
     camera: CanvasView,
     /// Keep the whole mat in view as the dock changes until the user navigates.
@@ -132,6 +144,8 @@ pub struct View {
     rubber: Option<(Pt, Pt)>,
     /// A text just placed, for the properties panel to focus.
     pub new_text: Option<u64>,
+    pub guide_pick: Option<u64>,
+    guide_drag: Option<GuideDrag>,
     /// A problem to show in the status bar (e.g. no fonts).
     pub error: Option<String>,
     /// Outlines previewed by a panel (Replicate), drawn faintly; never cut.
@@ -157,6 +171,8 @@ impl Default for View {
             points: points::Editor::default(),
             rubber: None,
             new_text: None,
+            guide_pick: None,
+            guide_drag: None,
             ghosts: vec![],
             edit_overlay: None,
             textures: Default::default(),
@@ -188,6 +204,7 @@ impl View {
     pub fn cancel_gesture(&mut self) {
         self.drag = Drag::None;
         self.rubber = None;
+        self.guide_drag = None;
         self.ghosts.clear();
         self.points = points::Editor::default();
         self.pointer = None;
@@ -338,6 +355,24 @@ impl View {
         let mut handle_pts = Vec::new();
         let mut rot_handle = None;
         let handles = tokens.size.handle;
+        let selected_fit = match single.as_ref() {
+            Some(Shape { id, kind: Kind::Text(spec), .. }) if !preview && *tool == Tool::Select
+                && self.guide_pick.is_none() && !mat.edit_preview => spec.path.as_ref().map(|fit| (*id, fit)),
+            _ => None,
+        };
+        let track = selected_fit.and_then(|(_, fit)| fit.track());
+        let path_handles = match (selected_fit, &track) {
+            (Some((_, fit)), Some(track)) => {
+                let (start, _) = track.at(fit.start_mm);
+                let (base, tangent) = track.at((fit.start_mm + 12.0).min(track.length));
+                let normal = (-tangent.1, tangent.0);
+                let gap = view.doc_len(handles.md * 1.6);
+                let distance = if fit.below { fit.offset_mm + gap } else { -fit.offset_mm - gap };
+                let offset = (base.0 + normal.0 * distance, base.1 + normal.1 * distance);
+                Some((to_s(start), to_s(base), to_s(offset), normal))
+            }
+            _ => None,
+        };
         space.paint_overlay(ui, |draw, style| {
             for shape in doc.shapes.iter().filter(|shape| mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))) {
                 if let Kind::Picture(p) = &shape.kind
@@ -488,6 +523,16 @@ impl View {
                     draw.dashed(&points, draw.dashes(), StrokeWidth::Thick, warning);
                 }
             }
+            if let (Some((_, fit)), Some((start, base, offset, _))) = (selected_fit, path_handles) {
+                let points: Vec<_> = fit.points.iter().copied().map(to_s).collect();
+                draw.dashed(&points, draw.dashes(), StrokeWidth::Thick, accent);
+                draw.stroke_path(vec![base, offset], StrokeWidth::Thin, accent);
+                let handle = style.handle();
+                draw.handle(&handle, HandleShape::Circle, start, &StateSet::default());
+                draw.handle(&handle, HandleShape::Square, offset, &StateSet::default());
+                return;
+            }
+            if self.guide_pick.is_some() { return; }
             if *tool == Tool::Freehand {
                 if let Drag::Freehand(stroke) = &self.drag
                     && let Some(path) = stroke.outline(self.smoothing, self.close_path || shown.press.mods.shift)
@@ -605,6 +650,104 @@ impl View {
         let click = shown.click_at().filter(|_| primary.is_some());
         let started = primary.filter(|_| matches!(phase, PressPhase::DragStart { .. })).map(|start| start.origin);
         let shift = press.mods.shift;
+        if let Some(id) = self.guide_pick {
+            if hover.is_some() {
+                cursor::request(ui.ctx(), CursorIcon::Crosshair.into(), CursorPriority::Tool);
+            }
+            if doc.selected.as_slice() != [id] {
+                self.guide_pick = None;
+            } else if let Some(p) = click {
+                if let Some(mut fit) = crate::text_path::pick(doc, to_m(p), tol) {
+                    if let Some(Kind::Text(spec)) = doc.selection().next().map(|s| &s.kind)
+                        && let Some(old) = &spec.path
+                    {
+                        fit.below = old.below;
+                        fit.reversed = old.reversed;
+                        fit.offset_mm = old.offset_mm;
+                        fit.start_mm = fit.track().map_or(0.0, |track| old.start_mm.min(track.length));
+                    }
+                    match crate::text_path::fit_text(doc, id, fit) {
+                        Ok(()) => {
+                            self.guide_pick = None;
+                            self.error = Some("Text fitted to path.".into());
+                            changed = true;
+                        }
+                        Err(reason) => self.error = Some(reason.to_string()),
+                    }
+                } else {
+                    self.error = Some("Click the edge of a vector shape or line.".into());
+                }
+                ui.ctx().request_repaint();
+            }
+            return changed;
+        }
+
+        if let (Some((id, fit)), Some((start, _, offset, normal))) = (selected_fit, path_handles) {
+            if hover.is_some_and(|p| near(start, p) || near(offset, p)) {
+                cursor::request(ui.ctx(), CursorIcon::Grab.into(), CursorPriority::Tool);
+            }
+            if let Some(p) = click && (near(start, p) || near(offset, p)) {
+                if shift && near(start, p) {
+                    let mut fit = fit.clone();
+                    fit.reversed = !fit.reversed;
+                    match crate::text_path::fit_text(doc, id, fit) {
+                        Ok(()) => changed = true,
+                        Err(reason) => self.error = Some(reason.to_string()),
+                    }
+                    ui.ctx().request_repaint();
+                }
+                return changed;
+            }
+            if let Some(p) = started {
+                let handle = if near(start, p) { Some(GuideHandle::Start) }
+                    else if near(offset, p) { Some(GuideHandle::Baseline) } else { None };
+                if let Some(handle) = handle {
+                    self.guide_drag = Some(GuideDrag {
+                        id, handle, origin: to_m(p), normal,
+                        initial_offset: fit.offset_mm * if fit.below { 1.0 } else { -1.0 },
+                        checkpointed: false,
+                    });
+                }
+            }
+        }
+        if let Some(drag) = &mut self.guide_drag {
+            match phase {
+                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
+                    if let (Some((id, _)), Some(track)) = (selected_fit, &track)
+                        && id == drag.id
+                        && let Some(shape) = single.as_ref()
+                        && let Kind::Text(mut spec) = shape.kind.clone()
+                        && let Some(fit) = &mut spec.path
+                    {
+                        let p = to_m(pos);
+                        match drag.handle {
+                            GuideHandle::Start => fit.start_mm = track.nearest(p).0,
+                            GuideHandle::Baseline => {
+                                let shift = (p.0 - drag.origin.0) * drag.normal.0 + (p.1 - drag.origin.1) * drag.normal.1;
+                                let signed = drag.initial_offset + shift;
+                                fit.below = signed > 0.0;
+                                fit.offset_mm = signed.abs().min(200.0);
+                            }
+                        }
+                        match crate::text_path::reshape(shape, spec) {
+                            Ok(edited) if edited != *shape => {
+                                if drag.checkpointed { doc.touched(); } else { doc.checkpoint(); }
+                                drag.checkpointed = true;
+                                if let Some(target) = doc.shapes.iter_mut().find(|s| s.id == id) { *target = edited; }
+                                changed = true;
+                            }
+                            Ok(_) => {}
+                            Err(reason) => self.error = Some(reason.to_string()),
+                        }
+                    }
+                }
+                PressPhase::Release { .. } | PressPhase::Cancel { .. } => self.guide_drag = None,
+                _ => {}
+            }
+            ui.ctx().request_repaint();
+            return changed;
+        }
+
         if editing {
             if let Some(p) = started.or(click) {
                 let radius = view.doc_len(handles.md / 2.0 + tokens.size.hit.slop);

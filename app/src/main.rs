@@ -32,6 +32,8 @@ mod replicate;
 mod review;
 mod rhinestones;
 mod text;
+mod text_path;
+mod text_path_ui;
 mod trace;
 mod svg_io;
 mod weed;
@@ -294,6 +296,7 @@ struct Studio {
     stipple_spacing: Option<f64>,
     edit_preview: Option<edit_preview::Preview>,
     edit_seen: bool,
+    text_paths: text_path_ui::State,
     /// Registration marks for print and cut (printed with the sheet).
     marks: regmarks::RegMarks,
     marks_in_inches: bool,
@@ -399,6 +402,7 @@ impl Studio {
             stipple_spacing: Some(3.0),
             edit_preview: None,
             edit_seen: false,
+            text_paths: Default::default(),
             stipple_radius: Some(0.5),
             stone_diameter: Some(3.2),
             stone_gap: Some(0.8),
@@ -419,6 +423,7 @@ impl Studio {
     fn choose_tool(&mut self, tool: Tool) {
         if tool != self.tool {
             self.cancel_edit_preview();
+            self.view.guide_pick = None;
         }
         if self.tool != tool && (tool == Tool::Points || self.tool == Tool::Points) {
             self.view.cancel_gesture();
@@ -446,6 +451,7 @@ impl Studio {
             return;
         }
         self.preview = preview;
+        self.view.guide_pick = None;
         self.cancel_edit_preview();
         if preview {
             self.materials.refresh();
@@ -809,7 +815,7 @@ impl Studio {
     }
 
     fn prompt_pending(&self) -> bool {
-        self.trace_request.is_some() || self.svg_import.is_some() || self.sheet_problem.is_some() || self.file_prompt_pending()
+        self.trace_request.is_some() || self.svg_import.is_some() || self.sheet_problem.is_some() || self.file_prompt_pending() || self.text_paths.missing.is_some()
     }
 
     /// Keep the trace and print prompts separate even if a background print
@@ -845,6 +851,15 @@ impl Studio {
                         .title("Check the print sheet")
                         .button(PromptChoice::Proceed, "OK"),
                 );
+            } else if self.text_paths.missing.is_some() {
+                host.open(
+                    StandardPrompt::custom("The lettering is still in the design. Choose another path or keep its saved curve.")
+                        .title("Text guide missing")
+                        .button(PromptChoice::Cancel, "Later")
+                        .button(PromptChoice::Alternate, "Choose guide")
+                        .button(PromptChoice::Proceed, "Keep saved curve")
+                        .alternate_role(DialogRole::Alternative),
+                );
             }
             None
         });
@@ -863,7 +878,13 @@ impl Studio {
                 return;
             }
             if self.trace_request.is_none() {
-                self.sheet_problem = None;
+                if self.sheet_problem.take().is_none()
+                    && let Some(id) = self.text_paths.missing.take()
+                    && let DialogResult::Ok(answer) = result
+                    && matches!(answer.choice, PromptChoice::Proceed | PromptChoice::Alternate)
+                {
+                    self.answer_missing_guide(id, answer.choice == PromptChoice::Proceed);
+                }
                 return;
             }
             let mode = match result {
@@ -1204,40 +1225,45 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
     if let Some(v) = num(ui, "Letter spacing (mm)", t.spacing_mm) {
         t.spacing_mm = v.clamp(-50.0, 100.0)
     }
-    let single = !t.text.contains(['\n', '\r']);
+    if text_path_ui::controls(ui, s, edited.id, &mut t) {
+        edited.kind = Kind::Path(format!("Outlines of {}", spec.text));
+        return true;
+    }
     let mut gesture = None;
-    Field::new("Curve").show(ui, |ui, _| {
-        let out = SliderField::new("Curve", Bind::bound(&mut t.curve), -360.0..=360.0)
-            .layout(SliderFieldLayout::Inline)
-            .field_sizing(Sizing::Content)
-            .unit("°")
-            .step(1.0)
-            .enabled(single)
-            .show(ui);
-        gesture = out.edit.events.iter().find_map(craft::behavior::EditEvent::id);
-    });
-    if single {
-        Row::new().wrap(true).show(ui, |ui, _| {
-            for (label, angle) in [("Curve up", 120.0), ("Straight", 0.0), ("Curve down", -120.0)] {
-                if Button::new(label).enabled(t.curve != angle).show(ui).clicked() {
-                    t.curve = angle;
-                }
-            }
+    if t.path.is_none() && s.view.guide_pick != Some(edited.id) {
+        let single = !t.text.contains(['\n', '\r']);
+        Field::new("Curve").show(ui, |ui, _| {
+            let out = SliderField::new("Curve", Bind::bound(&mut t.curve), -360.0..=360.0)
+                .layout(SliderFieldLayout::Inline)
+                .field_sizing(Sizing::Content)
+                .unit("°")
+                .step(1.0)
+                .enabled(single)
+                .show(ui);
+            gesture = out.edit.events.iter().find_map(craft::behavior::EditEvent::id);
         });
-    } else {
-        t.curve = 0.0;
-        Text::new("Curve is available for a single line of text.").show(ui);
+        if single {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                for (label, angle) in [("Curve up", 120.0), ("Straight", 0.0), ("Curve down", -120.0)] {
+                    if Button::new(label).enabled(t.curve != angle).show(ui).clicked() {
+                        t.curve = angle;
+                    }
+                }
+            });
+        } else {
+            t.curve = 0.0;
+            Text::new("Curve is available for a single line of text.").show(ui);
+        }
     }
     let mut new_step = true;
     if t != *spec {
-        match text::outline(&t) {
-            Ok(cs) => {
+        match text_path::reshape(edited, t.clone()) {
+            Ok(shape) => {
                 if t.curve != spec.curve {
                     new_step = gesture.is_none() || gesture != s.curve_gesture;
                     s.curve_gesture = gesture;
                 }
-                edited.rebase(cs);
-                edited.kind = Kind::Text(t);
+                *edited = shape;
             }
             Err(e) => s.note = format!("{e:#}"),
         }
@@ -1631,6 +1657,8 @@ impl ShellApp for Studio {
             })
             .show(ui, self);
         review::locate_object(self, &ctx);
+        self.update_text_guides(&ctx);
+        self.cancel_guide_on_escape(&ctx);
 
         if !self.rep_seen && !self.view.ghosts.is_empty() {
             self.view.ghosts.clear();

@@ -239,6 +239,7 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     // In isolation, a focused tree uses Escape to go up instead of deselecting rows.
     if craft::ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root == objects_id) {
         s.cancel_edit_on_escape(ui.ctx());
+        s.cancel_guide_on_escape(ui.ctx());
         s.leave_group_on_escape(ui.ctx());
     }
     let mut children: HashMap<Option<u64>, Vec<u64>> = HashMap::new();
@@ -533,6 +534,25 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
         bleed_field(ui, s, *id);
     }
 
+    if let Some(sh) = &single && let Kind::Text(spec) = &sh.kind {
+        let mut edited = sh.clone();
+        let mut new_step = true;
+        FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            new_step = super::text_fields(ui, s, spec, &mut edited);
+        });
+        if edited != *sh {
+            if new_step {
+                s.doc.checkpoint();
+            } else {
+                s.doc.touched();
+            }
+            if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
+                *t = edited;
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
     let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
     FieldGroup::new("Position and size").labels(LabelScheme::Inspector).show(ui, |ui, _| {
         if let Some(e) = number(ui, "X", lo.0, "mm", 0.1, true) {
@@ -586,22 +606,13 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
 
     output_select(ui, s);
 
-    if let (Some(sh), Some(mut edited)) = (single, edited) {
-        let mut new_step = true;
-        if let Kind::Text(spec) = &sh.kind {
-            FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                new_step = super::text_fields(ui, s, spec, &mut edited);
-            });
-        }
-        if edited != sh {
-            if new_step {
-                s.doc.checkpoint();
-            } else {
-                s.doc.touched();
-            }
-            if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
-                *t = edited;
-            }
+    if let (Some(sh), Some(edited)) = (single, edited)
+        && !matches!(sh.kind, Kind::Text(_))
+        && edited != sh
+    {
+        s.doc.checkpoint();
+        if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == sh.id) {
+            *shape = edited;
         }
     }
 }

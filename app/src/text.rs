@@ -28,6 +28,8 @@ pub struct TextSpec {
     /// to preserve the positional layout of straight text in v1 projects.
     #[serde(skip)]
     pub curve: f64,
+    #[serde(skip)]
+    pub(crate) path: Option<crate::text_path::Fit>,
 }
 
 impl TextSpec {
@@ -42,6 +44,7 @@ impl TextSpec {
             spacing_mm: 0.0,
             line: 1.2,
             curve: 0.0,
+            path: None,
         }
     }
 }
@@ -99,9 +102,26 @@ fn on_arc(width: f64, midpoint: f64, baseline: f64, sweep: f64) -> Affine {
 
 /// The outline of `spec` in mm, y down, the first baseline at the font's ascent.
 pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
+    layout(spec).map(|(paths, _)| paths)
+}
+
+pub(crate) fn font_warning(spec: &TextSpec) -> Option<String> {
+    use craft::font_catalog::Match;
+    match catalog().resolve(&spec.family, &spec.style) {
+        Some((_, Match::Exact)) => None,
+        Some((face, _)) => Some(format!("{} {} is unavailable. Edits use {}.", spec.family, spec.style, face.style)),
+        None => Some(format!("{} is unavailable. Edits use {}.", spec.family, default_family())),
+    }
+}
+
+pub(crate) fn layout(spec: &TextSpec) -> Result<(Vec<Contour>, f64)> {
     ensure!(spec.curve.abs() <= 360., "Curve must be between −360° and 360°.");
     let sweep = spec.curve.to_radians();
     ensure!(sweep == 0.0 || !spec.text.contains(['\n', '\r']), "Curve needs a single line of text.");
+    ensure!(spec.path.is_none() || (sweep == 0.0 && !spec.text.contains(['\n', '\r'])), "A guide needs a single line of text.");
+    let track = spec.path.as_ref().and_then(|fit| fit.track());
+    ensure!(spec.path.is_none() || track.is_some(), "Choose a guide with a visible path.");
+    let clustered = sweep != 0.0 || track.is_some();
     let c = catalog();
     let (face, _) = c
         .resolve(&spec.family, &spec.style)
@@ -116,6 +136,7 @@ pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
     let m = glyphs.metrics();
     let s = spec.size_mm / m.units_per_em.max(1) as f64;
     let mut out = vec![];
+    let mut advance_mm = 0.0;
     for (i, line) in spec.text.lines().enumerate() {
         let base = m.ascent as f64 * s + i as f64 * spec.line * spec.size_mm;
         let mut buf = UnicodeBuffer::new();
@@ -127,21 +148,27 @@ pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
         // Keep marks attached and ligatures whole. Curve spacing goes
         // between clusters, with no extra spacing at the end of the line.
         let clusters = shaped.glyph_infos().chunk_by(|a, b| a.cluster == b.cluster);
-        let width = if sweep != 0.0 {
+        let width = if clustered {
             let gaps = clusters.clone().count().saturating_sub(1);
             let w = positions.iter().map(advance).sum::<f64>() + gaps as f64 * spec.spacing_mm;
-            ensure!(w > 0.0 && w.is_finite(), "Increase letter spacing to curve this text.");
+            ensure!(w > 0.0 && w.is_finite(), "Increase letter spacing to fit this text.");
             w
         } else {
             0.0
         };
+        advance_mm = width;
         let mut pen = 0.0;
         let mut start = 0;
         for cluster in clusters {
             let group = &positions[start..start + cluster.len()];
             start += cluster.len();
-            let arc = if sweep != 0.0 {
-                let midpoint = pen + group.iter().map(advance).sum::<f64>() / 2.0;
+            let midpoint = pen + group.iter().map(advance).sum::<f64>() / 2.0;
+            let placement = if let (Some(fit), Some(track)) = (&spec.path, &track) {
+                let ((x, y), (tx, ty)) = track.at(fit.start_mm + midpoint);
+                let offset = if fit.below { fit.offset_mm + base } else { -fit.offset_mm };
+                Affine::translate((x - ty * offset, y + tx * offset))
+                    * Affine::rotate(ty.atan2(tx)) * Affine::translate((-midpoint, -base))
+            } else if sweep != 0.0 {
                 on_arc(width, midpoint, base, sweep)
             } else {
                 Affine::IDENTITY
@@ -152,12 +179,12 @@ pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
                 if let Ok(path) = glyphs.outline(info.glyph_id) {
                     // font units, y up → mm, y down
                     let t = Affine::new([s, 0.0, 0.0, -s, x, y]);
-                    push_flat(&mut out, arc * t * path);
+                    push_flat(&mut out, placement * t * path);
                 }
                 // Preserve v1's per-glyph spacing for straight text.
-                pen += advance(pos) + if sweep == 0.0 { spec.spacing_mm } else { 0.0 };
+                pen += advance(pos) + if clustered { 0.0 } else { spec.spacing_mm };
             }
-            if sweep != 0.0 {
+            if clustered {
                 pen += spec.spacing_mm;
             }
         }
@@ -165,7 +192,7 @@ pub fn outline(spec: &TextSpec) -> Result<Vec<Contour>> {
     if out.is_empty() {
         return Err(anyhow!("nothing to cut in that text"));
     }
-    Ok(out)
+    Ok((out, advance_mm))
 }
 
 fn push_flat(out: &mut Vec<Contour>, path: craft::geom::BezPath) {

@@ -196,6 +196,24 @@ the same outlines. Projects with curved text use the new v2 format and
 need a version of Cameo Craft with this feature. Existing v1 files open
 as before, and designs without curves still save as v1.
 
+### Fit text to a custom path
+
+Select a single-line text object, open **Properties → Transform**, and
+choose **Fit to path**. Click a line or vector outline on the canvas. Edit
+the words in the same Text field after fitting them. The guide stays a
+separate object with its own print and cut settings.
+
+Choose the side and direction in Properties. Drag the round handle along
+the guide to set the start, or Shift-click it to reverse the direction.
+Drag the square handle to change the baseline offset or cross to the
+other side. The inspector shows both distances and warns if a label
+extends past the guide or uses a substitute font. **Convert to outlines**
+keeps the lettering as an ordinary vector shape.
+
+A saved project keeps its words, placement and guide. If the guide goes
+away, choose another guide or keep the saved curve. The lettering remains
+editable either way.
+
 ## Check the cut
 
 When **Sheet checks** lists a print or cut issue, choose **Locate object** to

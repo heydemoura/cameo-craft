@@ -6,6 +6,7 @@
 //! v2 appends CurvedText to Source. Other projects still use v1.
 //! v3 appends layer metadata to the manifest, leaving the object layout intact.
 //! v4 adds a picture source with print bleed and retains the v3 layer section.
+//! v5 adds editable text on a path, with its guide and saved placement.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -29,7 +30,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 4;
+const VERSION: u8 = 5;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -77,6 +78,7 @@ enum Source {
     },
     CurvedText { spec: TextSpec, curve: f64 },
     PictureWithBleed { name: String, image: usize, mm: f64 },
+    TextOnPath { spec: TextSpec, fit: crate::text_path::Fit },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -110,6 +112,9 @@ impl Object {
             Kind::Star(n) => Source::Star(*n),
             Kind::Imported(name) => Source::Imported(name.clone()),
             Kind::Path(name) => Source::Path(name.clone()),
+            Kind::Text(spec) if let Some(fit) = &spec.path => {
+                Source::TextOnPath { spec: spec.clone(), fit: fit.clone() }
+            }
             Kind::Text(t) if t.curve != 0.0 => Source::CurvedText { spec: t.clone(), curve: t.curve },
             Kind::Text(t) => Source::Text(t.clone()),
             Kind::Picture(p) if p.bleed.mm != 0.0 => Source::PictureWithBleed {
@@ -138,6 +143,7 @@ impl Object {
             Source::Imported(name) => Kind::Imported(name),
             Source::Path(name) => Kind::Path(name),
             Source::Text(t) => Kind::Text(t),
+            Source::TextOnPath { spec, fit } => Kind::Text(TextSpec { path: Some(fit), ..spec }),
             Source::CurvedText { spec, curve } => Kind::Text(TextSpec { curve, ..spec }),
             Source::Picture { name, image } => {
                 let p = images.get(image).context("Missing picture")?;
@@ -176,6 +182,7 @@ impl Object {
 impl Project {
     fn version(&self) -> u8 {
         self.shapes.iter().map(|shape| match shape.kind {
+            Source::TextOnPath { .. } => 5,
             Source::PictureWithBleed { .. } => 4,
             Source::CurvedText { .. } => 2,
             _ => 1,
@@ -210,8 +217,11 @@ impl Project {
             ensure!(!s.base.is_empty() && s.base.iter().all(|c| c.len() >= 2 && c.iter().all(point_ok)), "Invalid object outline");
             match &s.kind {
                 Source::Star(n) | Source::Polygon(n) => ensure!((3..=10000).contains(n), "Invalid shape"),
-                Source::Text(t) | Source::CurvedText { spec: t, .. } => {
+                Source::Text(t) | Source::CurvedText { spec: t, .. } | Source::TextOnPath { spec: t, .. } => {
                     ensure!(t.size_mm > 0. && t.size_mm.is_finite() && t.line.is_finite() && t.spacing_mm.is_finite(), "Invalid text settings");
+                    if let Source::TextOnPath { fit, .. } = &s.kind {
+                        ensure!(fit.guide != Some(s.id) && fit.valid() && !t.text.contains(['\r', '\n']), "Invalid text guide");
+                    }
                     if let Source::CurvedText { curve, .. } = &s.kind {
                         ensure!(curve.abs() <= 360. && !t.text.contains(['\n', '\r']), "Invalid text curve");
                     }
@@ -385,7 +395,7 @@ mod tests {
         d.add(star);
         let spec = TextSpec {
             text: "Málaga".into(), family: "Missing font".into(), style: "Italic".into(),
-            size_mm: 16., spacing_mm: 0.8, line: 1.2, curve: 0.,
+            size_mm: 16., spacing_mm: 0.8, line: 1.2, curve: 0., path: None,
         };
         let text = Shape::new(d.next_id(), Kind::Text(spec), Kind::Ellipse.outline()).unwrap();
         d.add(text);
@@ -411,7 +421,7 @@ mod tests {
         let file = dir.path().join("Curve.cameo");
         let spec = TextSpec {
             text: "Half moon".into(), family: "Missing".into(), style: "Book".into(),
-            size_mm: 14., spacing_mm: 0.5, line: 1.2, curve: -135.,
+            size_mm: 14., spacing_mm: 0.5, line: 1.2, curve: -135., path: None,
         };
         let shape = Shape::new(1, Kind::Text(spec), Kind::Star(5).outline()).unwrap();
         let mut doc = Doc::from_shapes(vec![shape]);

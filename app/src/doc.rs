@@ -323,6 +323,19 @@ impl Shape {
         true
     }
 
+    /// An outline already shaped in page units replaces its transform.
+    pub(crate) fn place_outline(&mut self, base: Vec<Contour>) {
+        let Some((lo, hi)) = bounds(&base) else { return };
+        self.bounds = (lo, hi);
+        self.base = base;
+        (self.x, self.y) = lo;
+        self.w = hi.0 - lo.0;
+        self.h = hi.1 - lo.1;
+        self.rot = 0.0;
+        self.flip_x = false;
+        self.flip_y = false;
+    }
+
     pub fn center(&self) -> Pt {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
@@ -592,12 +605,15 @@ impl Doc {
 
     pub(crate) fn fresh_copies_from(&mut self, shapes: &[Shape], layers: &Layers) -> Vec<Shape> {
         let mut regroup = std::collections::HashMap::new();
-        shapes
+        let mut ids = std::collections::HashMap::new();
+        let mut copies: Vec<_> = shapes
             .iter()
             .cloned()
             .map(|mut s| {
                 let layer = layers.get(&s.id);
-                s.id = self.next_id();
+                let id = self.next_id();
+                ids.insert(s.id, id);
+                s.id = id;
                 if let Some(layer) = layer {
                     self.layers.insert(s.id, layer.clone());
                 }
@@ -612,7 +628,15 @@ impl Doc {
                 }
                 s
             })
-            .collect()
+            .collect();
+        for copy in &mut copies {
+            if let Kind::Text(spec) = &mut copy.kind
+                && let Some(fit) = &mut spec.path
+            {
+                fit.guide = fit.guide.and_then(|id| ids.get(&id).copied());
+            }
+        }
+        copies
     }
 
     /// Adds `copies` on top and selects them (no undo step: the caller makes one).

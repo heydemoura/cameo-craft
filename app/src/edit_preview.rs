@@ -346,7 +346,7 @@ mod tests {
         let mut s = Studio::new();
         let text = crate::text::TextSpec {
             text: "Label".into(), family: "Sans".into(), style: "Regular".into(),
-            size_mm: 10.0, spacing_mm: 0.0, line: 1.2, curve: 0.0,
+            size_mm: 10.0, spacing_mm: 0.0, line: 1.2, curve: 0.0, path: None,
         };
         let label = Shape::new(1, Kind::Text(text), vec![rectangle(10.0, 10.0, 20.0)]).unwrap();
         let mut square = Shape::new(2, Kind::Rect, vec![rectangle(20.0, 20.0, 20.0)]).unwrap();
