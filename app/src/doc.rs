@@ -394,7 +394,7 @@ fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
     ((p.0 - qx).powi(2) + (p.1 - qy).powi(2)).sqrt()
 }
 
-fn inside(p: Pt, c: &[Pt]) -> bool {
+pub(crate) fn inside(p: Pt, c: &[Pt]) -> bool {
     let mut odd = false;
     for s in c.windows(2) {
         let (a, b) = (s[0], s[1]);
@@ -556,12 +556,21 @@ impl Doc {
         self.reconcile_scope();
     }
 
-    /// Copies of `shapes` with new ids; each group among them becomes a
-    /// new group, so copies never join the originals' groups.
     /// A copy of the shapes and selection with no history, to preview an
     /// operation on without touching the document.
     pub fn scratch(&self) -> Doc {
         Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(), layers: self.layers.clone(), next_id: self.next_id, ..Doc::default() }
+    }
+
+    /// Installs a reviewed scratch edit as a single step. The caller has
+    /// already checked that the document and selection still match.
+    pub(crate) fn accept_preview(&mut self, draft: Doc) {
+        self.checkpoint();
+        self.shapes = draft.shapes;
+        self.layers = draft.layers;
+        self.selected = draft.selected;
+        self.next_id = self.next_id.max(draft.next_id);
+        self.reconcile_scope();
     }
 
     /// Clipboard and duplicate sources belong to the units relative to the
@@ -575,6 +584,7 @@ impl Doc {
         }).collect()
     }
 
+    /// Copies with new ids and new groups, so copies never join the originals' groups.
     pub fn fresh_copies(&mut self, shapes: &[Shape]) -> Vec<Shape> {
         let layers = self.layers_for(shapes);
         self.fresh_copies_from(shapes, &layers)

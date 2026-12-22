@@ -136,6 +136,7 @@ pub struct View {
     pub error: Option<String>,
     /// Outlines previewed by a panel (Replicate), drawn faintly; never cut.
     pub ghosts: Vec<Contour>,
+    pub edit_overlay: Option<Arc<crate::edit_preview::Overlay>>,
     /// Uploaded pictures, by their raster's address.
     textures: std::collections::HashMap<usize, TextureHandle>,
     bleed_textures: std::collections::HashMap<u64, (Arc<crate::bleed::Ink>, TextureHandle)>,
@@ -157,6 +158,7 @@ impl Default for View {
             rubber: None,
             new_text: None,
             ghosts: vec![],
+            edit_overlay: None,
             textures: Default::default(),
             bleed_textures: Default::default(),
             error: None,
@@ -175,6 +177,7 @@ pub struct Mat {
     pub blade_overlap: f64,
     pub highlight: Option<crate::cut_plan::Row>,
     pub guides: Option<crate::regmarks::Guides>,
+    pub edit_preview: bool,
 }
 
 impl View {
@@ -474,6 +477,16 @@ impl View {
             let accent = style.color(colors.overlay.line);
             for contour in &self.ghosts {
                 draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
+            }
+            if let Some(overlay) = &self.edit_overlay {
+                for contour in &overlay.paths {
+                    draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thick, accent);
+                }
+                let warning = style.color(colors.data.red);
+                for contour in &overlay.crossing {
+                    let points: Vec<_> = contour.iter().copied().map(to_s).collect();
+                    draw.dashed(&points, draw.dashes(), StrokeWidth::Thick, warning);
+                }
             }
             if *tool == Tool::Freehand {
                 if let Drag::Freehand(stroke) = &self.drag
@@ -804,7 +817,8 @@ impl View {
                 changed = true;
             }
         }
-        let canvas_cancel = doc.scope.is_empty() || *tool != Tool::Select || !matches!(self.drag, Drag::None);
+        let canvas_cancel = !mat.edit_preview
+            && (doc.scope.is_empty() || *tool != Tool::Select || !matches!(self.drag, Drag::None));
         if canvas_cancel && keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
             if matches!(self.drag, Drag::Freehand(_) | Drag::Point(_)) {
                 self.drag = Drag::None;

@@ -238,6 +238,7 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     let objects_id = ui.make_persistent_id("objects-tree");
     // In isolation, a focused tree uses Escape to go up instead of deselecting rows.
     if craft::ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root == objects_id) {
+        s.cancel_edit_on_escape(ui.ctx());
         s.leave_group_on_escape(ui.ctx());
     }
     let mut children: HashMap<Option<u64>, Vec<u64>> = HashMap::new();
@@ -440,6 +441,9 @@ fn point_panel(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn design_panel(ui: &mut Ui, s: &mut Studio) {
+    if s.edit_preview.is_some() {
+        return crate::edit_preview::panel(ui, s);
+    }
     if s.tool == crate::Tool::Points {
         return point_panel(ui, s);
     }
@@ -712,6 +716,7 @@ fn align_page(ui: &mut Ui, s: &mut Studio) {
 }
 
 fn modify_page(ui: &mut Ui, s: &mut Studio) {
+    use crate::edit_preview::Edit;
     let shapes: Vec<Shape> = s.doc.selection().cloned().collect();
     if shapes.is_empty() {
         nothing_selected(ui, "change its outline");
@@ -733,56 +738,40 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
         Row::new().wrap(true).show(ui, |ui, _| {
             for (label, op) in [("Weld", ops::Combine::Weld), ("Intersect", ops::Combine::Intersect), ("Subtract", ops::Combine::Subtract)] {
                 if Button::new(label).enabled(two_plus).show(ui).clicked() {
-                    let r = ops::combine(&mut s.doc, op);
-                    run(s, label, r);
+                    s.begin_edit_preview(Edit::Combine(op));
                 }
             }
         });
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Crop").enabled(crop_ok).tooltip("Keep the part of the lower shape inside the upper one").show(ui).clicked() {
-                let r = ops::crop(&mut s.doc);
-                run(s, "Crop", r);
+                s.begin_edit_preview(Edit::Crop);
             }
             if Button::new("Subtract all").enabled(two_plus).tooltip("Cut every upper shape out of the bottom one").show(ui).clicked() {
-                let r = ops::subtract_all(&mut s.doc);
-                run(s, "Subtract all", r);
+                s.begin_edit_preview(Edit::SubtractAll);
             }
             if Button::new("Divide").enabled(two_plus).tooltip("Split overlapping shapes into separate pieces").show(ui).clicked() {
-                let r = ops::divide(&mut s.doc);
-                run(s, "Divide", r);
+                s.begin_edit_preview(Edit::Divide);
             }
             if Button::new("Exclude").enabled(vectors && shapes.len() == 2)
                 .tooltip("Remove the overlap of two closed vectors. Text becomes outlines.").show(ui).clicked() {
-                let r = ops::make_path(&mut s.doc, ops::PathAction::Exclude);
-                run(s, "Exclude", r);
+                s.begin_edit_preview(Edit::Exclude);
             }
         });
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Make compound path").enabled(vectors)
                 .tooltip("Keep all outlines and turn nested shapes into holes. Text becomes outlines.").show(ui).clicked() {
-                let r = ops::make_path(&mut s.doc, ops::PathAction::Compound);
-                run(s, "Compound path", r);
+                s.begin_edit_preview(Edit::Compound);
             }
             if Button::new("Detach lines").enabled(multi_contour).tooltip("Make each outline of a shape its own shape").show(ui).clicked() {
-                let r = ops::detach_lines(&mut s.doc);
-                run(s, "Detach lines", r);
+                s.begin_edit_preview(Edit::Detach);
             }
         });
         Text::new("Subtract and Crop work on the bottom shape of the selection.").shade(Shade::Muted).show(ui);
     });
     Section::fixed("Stipple").show(ui, |ui, _| {
-        FieldGroup::new("Dots").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            setting(ui, "Spacing", &mut s.stipple_spacing, "mm", 0.5..=50.0, 0.1);
-            setting(ui, "Dot radius", &mut s.stipple_radius, "mm", 0.05..=10.0, 0.05);
-        });
         let one_closed = shapes.len() == 1 && shapes.iter().all(closed);
-        if one_closed && shapes[0].output == Output::Skip {
-            Text::new("Original stays Skip · New dots use Cut · 1").shade(Shade::Muted).show(ui);
-        }
-        if Button::new("Fill with dots").enabled(one_closed).tooltip("Fill the shape with a grid of small circles").show(ui).clicked() {
-            let (sp, rad) = (s.stipple_spacing.unwrap_or(3.0), s.stipple_radius.unwrap_or(0.5));
-            let r = ops::stipple(&mut s.doc, sp, rad);
-            run(s, "Stipple", r);
+        if Button::new("Preview dots").enabled(one_closed).tooltip("Preview a grid of small circles inside the selected shape").show(ui).clicked() {
+            s.begin_edit_preview(Edit::Stipple);
         }
     });
     Section::fixed("Rhinestones").show(ui, |ui, _| {
@@ -1050,7 +1039,7 @@ fn replicate(doc: &mut Doc, r: &Replicate, page: (Pt, Pt)) -> usize {
 }
 
 /// Number field without a label column, for settings (no undo grouping).
-fn setting(ui: &mut Ui, label: &str, v: &mut Option<f64>, unit: &'static str, range: std::ops::RangeInclusive<f64>, step: f64) {
+pub(super) fn setting(ui: &mut Ui, label: &str, v: &mut Option<f64>, unit: &'static str, range: std::ops::RangeInclusive<f64>, step: f64) {
     Field::new(label.to_string()).show(ui, |ui, _| {
         NumberField::new(label.to_string(), Bind::bound(v))
             .unit(unit)

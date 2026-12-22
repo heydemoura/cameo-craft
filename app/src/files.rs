@@ -225,6 +225,7 @@ impl Studio {
         // Reset state tied to shape IDs, while keeping the clipboard, docks,
         // theme, machine connection and material settings.
         self.view = View::default();
+        self.cancel_edit_preview();
         self.other_view = View::for_cutting();
         self.show_artwork = true;
         self.cut_filter = Default::default();

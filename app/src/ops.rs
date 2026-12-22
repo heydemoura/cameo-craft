@@ -556,78 +556,90 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
     Ok(())
 }
 
-/// Studio's Stipple: fills the selected closed shape with a grid of dots
-/// (small circles) clipped to the shape. `spacing` is the distance between
-/// dot centres, `radius` the dot radius, both in mm. The dots are new
-/// shapes; the original stays.
-pub fn stipple(doc: &mut Doc, spacing: f64, radius: f64) -> Result<(), String> {
-    if spacing <= 0.0 || radius <= 0.0 {
+/// The new dots whose radius crosses the source boundary, and whether
+/// the spacing may let neighboring dots overlap.
+#[derive(Debug, Default)]
+pub(crate) struct StippleReport {
+    pub crossing: std::collections::HashSet<u64>,
+    pub may_overlap: bool,
+}
+
+fn distance_sq_to_edge((x, y): crate::doc::Pt, a: crate::doc::Pt, b: crate::doc::Pt) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq > 0.0 {
+        (((x - a.0) * dx + (y - a.1) * dy) / len_sq).clamp(0.0, 1.0)
+    } else { 0.0 };
+    (x - a.0 - t * dx).powi(2) + (y - a.1 - t * dy).powi(2)
+}
+
+/// Adds new closed dots with their centres inside the source's even-odd
+/// region. The original shapes, colours and output assignments stay intact.
+pub(crate) fn stipple(doc: &mut Doc, spacing: f64, radius: f64) -> Result<StippleReport, String> {
+    if !spacing.is_finite() || !radius.is_finite() || spacing <= 0.0 || radius <= 0.0 {
         return Err("Stipple spacing and radius must be positive.".into());
     }
-    let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
-    if sel.is_empty() {
-        return Err("Select a closed shape to stipple.".into());
-    }
     let mut made = vec![];
-    for s in &sel {
-        let p = to_path(&closed_only(s.world()));
-        if p.subpaths.is_empty() {
+    let mut report = StippleReport::default();
+    let mut work = 0.0;
+    // Leave tangent dots unflagged after round-tripping coordinates through SVG.
+    let crossing_distance_sq = (radius - 0.0001).max(0.0).powi(2);
+    for shape in doc.selection() {
+        let rings = closed_only(shape.world());
+        if rings.is_empty() {
             continue;
         }
-        let (a, b) = s.world_bounds();
-        let mut y = a.1 + radius;
-        while y < b.1 {
-            let mut x = a.0 + radius;
-            let even = ((y - a.1) / spacing).round() as i64 % 2 == 0;
-            while x < b.0 {
-                // staggered rows, like Studio's grid stipple
-                let cx = if even { x } else { x + spacing / 2.0 };
-                let centre = (cx, y);
-                // even-odd across all contours: inside the outer AND inside
-                // the inner means the hole, not the material
-                let crossings: usize = s.world().iter().filter(|c| c.len() > 2)
-                    .map(|c| {
-                        let mut odd = false;
-                        for w in c.windows(2) {
-                            let (a, b) = (w[0], w[1]);
-                            if (a.1 > centre.1) != (b.1 > centre.1)
-                                && centre.0 < a.0 + (centre.1 - a.1) / (b.1 - a.1) * (b.0 - a.0)
-                            {
-                                odd = !odd;
-                            }
-                        }
-                        odd as usize
-                    }).sum();
-                if crossings % 2 == 1 {
-                    let cs: Contour = (0..=24)
-                        .map(|i| {
-                            let t = i as f64 / 24.0 * std::f64::consts::TAU;
-                            let (sn, co) = t.sin_cos();
-                            (cx + radius * co, y + radius * sn)
-                        })
-                        .collect();
-                    let id = doc.next_id();
-                    if let Some(sh) = Shape::new(id, Kind::Path(format!("Dot of {}", s.name())), vec![cs]) {
-                        made.push(sh);
-                    }
+        let (a, b) = shape.world_bounds();
+        let rows = ((b.1 - a.1 - radius) / spacing).ceil().max(0.0);
+        let columns = ((b.0 - a.0 - radius) / spacing).ceil().max(0.0);
+        work += rows * columns * rings.iter().map(|ring| ring.len()).sum::<usize>() as f64;
+        if !work.is_finite() || work > 8_000_000.0 || rows > 100_000.0 || columns > 100_000.0 {
+            return Err("The stipple grid is too large. Increase spacing or select a smaller area.".into());
+        }
+        let first_row = ((radius / spacing).round() % 2.0) as usize;
+        for row in 0..rows as usize {
+            let y = a.1 + radius + row as f64 * spacing;
+            let shift = if (first_row + row) % 2 == 0 { 0.0 } else { spacing / 2.0 };
+            for column in 0..columns as usize {
+                let x = a.0 + radius + column as f64 * spacing + shift;
+                let centre = (x, y);
+                if x >= b.0 || y >= b.1 || rings.iter().filter(|ring| crate::doc::inside(centre, ring)).count() % 2 == 0 {
+                    continue;
                 }
-                x += spacing;
+                if made.len() >= 20_000 {
+                    return Err("Stipple would add more than 20,000 dots. Increase spacing or select a smaller area.".into());
+                }
+                let crossing = rings.iter().flat_map(|ring| ring.windows(2)).any(|edge| {
+                    distance_sq_to_edge(centre, edge[0], edge[1]) < crossing_distance_sq
+                });
+                let mut contour: Contour = (0..24).map(|i| {
+                    let t = i as f64 / 24.0 * std::f64::consts::TAU;
+                    let (sn, co) = t.sin_cos();
+                    (x + radius * co, y + radius * sn)
+                }).collect();
+                contour.push(contour[0]);
+                if let Some(dot) = Shape::new(0, Kind::Path(format!("Dot of {}", doc.object_name(shape))), vec![contour]) {
+                    made.push((dot, crossing));
+                }
             }
-            y += spacing;
         }
     }
     if made.is_empty() {
-        return Err("Stipple produced no dots: the shape is too small for this spacing.".into());
+        return Err("No dots fit. Select a closed shape, reduce the radius or choose a closer spacing.".into());
     }
+    report.may_overlap = made.len() > 1 && 2.0 * radius > spacing;
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| doc.selected.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
-    let sel_ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
-    for (i, sh) in made.iter().enumerate() {
-        doc.insert_in_scope((at + i).min(doc.shapes.len()), sh.clone());
+    doc.selected.clear();
+    for (i, (mut dot, crossing)) in made.into_iter().enumerate() {
+        dot.id = doc.next_id();
+        doc.selected.push(dot.id);
+        if crossing {
+            report.crossing.insert(dot.id);
+        }
+        doc.insert_in_scope(at + i, dot);
     }
-    doc.selected = made.iter().map(|s| s.id).collect();
-    let _ = sel_ids;
-    Ok(())
+    Ok(report)
 }
 
 /// Studio's Detach Lines: splits shapes whose outlines form several separate

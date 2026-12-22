@@ -10,6 +10,7 @@ mod cut_plan;
 mod doc;
 mod files;
 mod recovery;
+mod edit_preview;
 mod inspector;
 mod layers;
 mod machine;
@@ -93,6 +94,7 @@ enum Panel {
 struct Specs {
     row: f32,
     preview: bool,
+    edit_controls: bool,
 }
 
 impl PanelSpecs<Panel> for Specs {
@@ -112,6 +114,7 @@ impl PanelSpecs<Panel> for Specs {
         match p {
             Panel::Canvas => spec.canvas(),
             Panel::Send => spec.footer(),
+            Panel::Design if self.edit_controls => spec.footer(),
             Panel::Tools => spec.grid(DockGrid::rail(Tool::ALL.len())),
             Panel::Objects => spec.footer().heights(DockHeights::new(self.row * 5.0).compact(self.row * 3.0)),
             _ => spec,
@@ -289,6 +292,8 @@ struct Studio {
     /// the Replicate tab showed this frame (its preview goes when it hides)
     rep_seen: bool,
     stipple_spacing: Option<f64>,
+    edit_preview: Option<edit_preview::Preview>,
+    edit_seen: bool,
     /// Registration marks for print and cut (printed with the sheet).
     marks: regmarks::RegMarks,
     marks_in_inches: bool,
@@ -346,7 +351,7 @@ impl Studio {
             trace_refocus: None,
             padding_gesture: None,
             bleed_gesture: None,
-            specs: Tracked::new(Specs { row: 0.0, preview: false }),
+            specs: Tracked::new(Specs { row: 0.0, preview: false, edit_controls: false }),
             agents: Default::default(),
             doc: Doc::default(),
             files: files::Files::default(),
@@ -392,6 +397,8 @@ impl Studio {
             rep_ghosts: vec![],
             rep_seen: false,
             stipple_spacing: Some(3.0),
+            edit_preview: None,
+            edit_seen: false,
             stipple_radius: Some(0.5),
             stone_diameter: Some(3.2),
             stone_gap: Some(0.8),
@@ -410,6 +417,9 @@ impl Studio {
     }
 
     fn choose_tool(&mut self, tool: Tool) {
+        if tool != self.tool {
+            self.cancel_edit_preview();
+        }
         if self.tool != tool && (tool == Tool::Points || self.tool == Tool::Points) {
             self.view.cancel_gesture();
         }
@@ -421,7 +431,7 @@ impl Studio {
 
     fn leave_group_on_escape(&mut self, ctx: &egui::Context) {
         use craft::ui::runtime::keys::{Intent, with_window_intents};
-        if !self.preview && self.tool == Tool::Select && !self.doc.scope.is_empty()
+        if !self.preview && self.tool == Tool::Select && !self.doc.scope.is_empty() && self.edit_preview.is_none()
             && !self.prompt_pending() && !self.file_busy()
             && with_window_intents(ctx, false, |window| window.take(Intent::Cancel))
         {
@@ -436,6 +446,7 @@ impl Studio {
             return;
         }
         self.preview = preview;
+        self.cancel_edit_preview();
         if preview {
             self.materials.refresh();
         }
@@ -1010,6 +1021,7 @@ impl DockPanels<Panel> for Bodies<'_> {
     fn footer(&mut self, p: &Panel, ui: &mut Ui, _: &mut BodyCx<'_>) {
         match p {
             Panel::Objects => inspector::objects_footer(ui, self.0),
+            Panel::Design => edit_preview::footer(ui, self.0),
             Panel::Send => {
                 Stack::new().id_salt("send controls").show(ui, |ui, _| cut_controls(ui, self.0));
             }
@@ -1050,6 +1062,7 @@ impl DockPanels<Panel> for Bodies<'_> {
             blade_overlap: s.settings().overlap,
             highlight: s.highlighted_pass,
             guides: s.page_guides(),
+            edit_preview: s.edit_preview.is_some(),
         };
         s.view.show(ui, rect, &mut s.doc, &surface, &mut s.tool);
         if let Some(e) = s.view.error.take() {
@@ -1592,6 +1605,7 @@ impl ShellApp for Studio {
 
         self.agent_events(&ctx);
         self.rep_seen = false;
+        self.edit_seen = false;
         AppShell::new(WindowKey::main())
             .window_title(format!("{} — Cameo Craft", self.project_name()))
             .title_bar(|_| None, |ui, _, s: &mut Studio| chrome::title_bar(ui, s))
@@ -1601,8 +1615,9 @@ impl ShellApp for Studio {
             .body_label(if self.preview { "Cut Preview" } else { "Design" })
             .body(|ui, _, s| {
                 let sizes = DockSizes::of_scope(ui);
-                if s.specs.row != sizes.strip || s.specs.preview != s.preview {
-                    *s.specs = Specs { row: sizes.strip, preview: s.preview };
+                let layout = Specs { row: sizes.strip, preview: s.preview, edit_controls: s.edit_preview.is_some() };
+                if *s.specs != layout {
+                    *s.specs = layout;
                 }
                 let mut dock = s.dock.clone().unwrap_or_else(|| workspace(&sizes, s.preview));
                 let specs = s.specs.clone();
@@ -1620,6 +1635,10 @@ impl ShellApp for Studio {
         if !self.rep_seen && !self.view.ghosts.is_empty() {
             self.view.ghosts.clear();
             self.rep_key = None;
+            ctx.request_repaint();
+        }
+        if !self.edit_seen && self.edit_preview.is_some() {
+            self.cancel_edit_preview();
             ctx.request_repaint();
         }
         if let Some(d) = &mut self.dialogs {
@@ -1657,6 +1676,7 @@ impl ShellApp for Studio {
         let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
         self.recovery_ui(ui);
         self.autosave(&ctx);
+        self.cancel_edit_on_escape(&ctx);
         // Escape left over by dialogs, fields and an active canvas tool closes one group level.
         self.leave_group_on_escape(&ctx);
         if self.files.close {

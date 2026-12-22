@@ -295,18 +295,27 @@ form one editable object. They stay off the print unless you print cut
 lines. Review them in **Cut Preview**. If you move the artwork, move the
 box with it or make a new one. Undo removes the entire box in one step.
 
-## Make holes and remove overlaps
+## Preview shape edits
 
-Select closed vector shapes with the same machine output and open **Modify → Combine**.
+Select a closed shape and open **Properties → Modify → Stipple**. Choose
+**Preview dots** to adjust the centre spacing and dot radius. Dashed dots
+cross an outside edge or the edge of a hole. **Add dots** adds Cut paths
+and keeps the source shape. **Cancel** or Escape closes the preview.
+
+Select closed vector shapes and use **Properties → Modify → Combine** to
+preview a Boolean edit. If the inputs have different machine outputs, choose
+the output for the result before applying.
 
 - **Make compound path** keeps all outlines as one shape. Nested outlines
   make transparent holes. **Detach lines** separates the outlines again.
 - **Exclude** works on two shapes. It removes the shared area and redraws
   the edges around the remaining pieces.
 
-Both actions take the front shape’s fill, line and position in the stack.
-Text becomes outlines. Undo once to restore the originals. Pictures, traces
-and open lines are excluded. Use **Cut Preview** to check the outlines.
+Compound path and Exclude take the front shape’s fill, line and position in
+the stack. These actions convert text to outlines and require closed vector
+paths. Printing and cutting use the design as it was before the preview
+until you apply the edit. Undo once to restore the original selection and
+its output assignments.
 
 ## Choose a machine
 
