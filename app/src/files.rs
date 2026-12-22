@@ -187,6 +187,8 @@ impl Studio {
         self.mark_read = None;
         self.confirm = None;
         self.highlighted_pass = None;
+        self.machines.clear_mirror();
+        self.materials.reset_panel();
     }
 
     pub(super) fn save_project(&mut self, save_as: bool) {

@@ -19,6 +19,7 @@ struct SheetKey {
     marks: RegMarks,
     mat: JobMat,
     overlap: bool,
+    mirror: bool,
     filter: CutFilter,
     print_cut_lines: bool,
 }
@@ -78,14 +79,20 @@ fn cut_issues(doc: &Doc, key: SheetKey) -> Vec<CutIssue> {
         }
     }
     let check_registration = key.marks.enabled && key.marks.validate(key.size.0, key.size.1).is_ok();
+    let axis = if key.mirror {
+        key.filter.try_paths(doc).ok().and_then(|paths| crate::cut_plan::mirror_axis(&paths))
+    } else { None };
     for shape in key.filter.shapes(doc) {
-        let paths = match shape.cut_paths() {
+        let mut paths = match shape.cut_paths() {
             Ok(paths) => paths,
             Err(reason) => {
                 issues.push(CutIssue::Padding(shape.id, reason));
                 continue;
             }
         };
+        if let Some(axis) = axis {
+            crate::cut_plan::mirror_paths(&mut paths, axis);
+        }
         if outside_mat(&paths, key.mat.area_mm(), key.overlap) {
             issues.push(CutIssue::OutsideMat(shape.id));
         }
@@ -113,6 +120,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         marks: s.marks,
         mat: s.machine().setup.mat,
         overlap: s.machine().setup.overlap,
+        mirror: s.machine().setup.mirror && !s.marks.enabled,
         filter: s.cut_filter,
         print_cut_lines: s.print_cut_lines,
     };
@@ -204,6 +212,7 @@ mod tests {
             marks: RegMarks { enabled: true, ..RegMarks::default() },
             mat: JobMat::M12x12,
             overlap: true,
+            mirror: false,
             filter: CutFilter::All,
             print_cut_lines: false,
         };

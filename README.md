@@ -239,6 +239,24 @@ settings, print sheet and saved file unchanged. If you remove the chosen
 colour in Design, pick a new swatch or **All** before sending. New and
 opened projects start on **All**.
 
+## Save a material preset
+
+In **Cut Preview → Material**, choose the cutter and adjust depth, force,
+speed, passes and the applicable options under **More**. Use **Save as preset**
+to name those settings. Saved presets appear for the matching cutter and
+blade when you restart. Use **Save a copy** to keep a variation and **Revert**
+to restore the selected preset after an edit. Applying a preset changes the
+working settings. Sending still needs its own confirmation.
+
+Use **Test cut** on unmarked stock to try the current settings. Check the
+result before saving. For a registered Alpha sheet, **Read marks** replaces
+the test cut. For a CAMEO 2, set the shown blade depth by hand.
+
+For heat-transfer material, check the orientation and use **Mirror cut left
+to right** if needed. The red paths show the planned cut, reflected across
+the centre of the active paths. The editable artwork and print sheet keep
+their positions. Registered cuts use their printed positions.
+
 ## Weed vinyl
 
 Select the objects to cut and open **Properties → Modify → Weeding**.

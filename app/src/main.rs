@@ -13,6 +13,7 @@ mod inspector;
 mod layers;
 mod machine;
 mod machines;
+mod materials;
 mod menus;
 mod mcp;
 mod about;
@@ -245,6 +246,7 @@ struct Studio {
     weed_margin: Option<f64>,
     weed_lines: weed::Lines,
     machines: machines::Machines,
+    materials: materials::Store,
     checked_setup: bool,
     cutting: bool,
     paused: bool,
@@ -352,6 +354,7 @@ impl Studio {
             weed_margin: Some(5.0),
             weed_lines: weed::Lines::None,
             machines: machines::Machines::default(),
+            materials: materials::Store::default(),
             checked_setup: false,
             cutting: false,
             paused: false,
@@ -426,6 +429,9 @@ impl Studio {
             return;
         }
         self.preview = preview;
+        if preview {
+            self.materials.refresh();
+        }
         self.highlighted_pass = None;
         self.trace_refocus = None;
         self.confirm = None;
@@ -501,13 +507,14 @@ impl Studio {
     }
 
     fn pass_plan(&self) -> Result<cut_plan::Plan, String> {
-        cut_plan::Plan::new(&self.doc, self.cut_filter, self.machine().setup.passes)
+        let setup = self.machine().setup;
+        cut_plan::Plan::new(&self.doc, self.cut_filter, setup.passes, setup.mirror && !self.marks.enabled)
     }
 
     fn job_contours(&self, job: Job) -> Vec<doc::Contour> {
         match job {
             Job::Design => self.pass_plan().map(|plan| plan.ordered_paths()).unwrap_or_default(),
-            Job::Test => test_cut(),
+            Job::Test => (0..cut_plan::pass_count(self.machine().setup.passes)).flat_map(|_| test_cut()).collect(),
             Job::ReadMarks => vec![],
         }
     }
@@ -553,6 +560,12 @@ impl Studio {
         }
         if job == Job::Test && registration.is_some() {
             return Err("Use Read marks to check a printed sheet.".into());
+        }
+        if job == Job::Design && registration.is_some() && self.machine().setup.mirror {
+            return Err("Turn off mirroring to cut a registered sheet.".into());
+        }
+        if self.machine().preset.as_ref().is_some_and(|preset| !preset.compatible(self.machine().profile())) {
+            return Err("Choose a material preset for this cutter and tool.".into());
         }
         if !self.machine().usb() && holders.first() != Some(&2) {
             return Err("Put the AutoBlade in holder 1.".into());
@@ -613,6 +626,10 @@ impl Studio {
             return;
         }
         self.cutting = true;
+        self.materials.testing = if job == Job::Test {
+            self.materials.tested = None;
+            self.machine().profile().map(|profile| (profile, materials::Values::capture(profile, self.machine().setup)))
+        } else { None };
         self.paused = false;
         self.progress = None;
         self.mark_read = self.marks.enabled.then_some(MarkRead::Preparing);
@@ -634,6 +651,7 @@ impl Studio {
                 self.progress = None;
                 self.paused = false;
                 self.cutting = false;
+                self.materials.testing = None;
                 self.note = match e {
                     Event::Disconnected(why) => why.unwrap_or_else(|| "Disconnected".into()),
                     _ => "Bluetooth connection lost. Reconnecting to the same cutter…".into(),
@@ -665,6 +683,10 @@ impl Studio {
                 self.cutting = false;
                 self.paused = false;
                 self.progress = None;
+                let test = self.materials.testing.take();
+                if !check_only && r.is_ok() && test.is_some() {
+                    self.materials.tested = test;
+                }
                 // The worker requests fresh status immediately after every operation.
                 self.note = match r {
                     Ok(()) if check_only => {
@@ -675,6 +697,7 @@ impl Studio {
                         self.mark_read = Some(MarkRead::Failed(e.clone()));
                         e
                     }
+                    Ok(()) if test.is_some() => "Test cut finished. Check the material before saving the preset.".into(),
                     Ok(()) => "Cut finished".into(),
                     Err(e) => e,
                 };
@@ -1006,6 +1029,7 @@ impl DockPanels<Panel> for Bodies<'_> {
             inches: !s.preview && s.paper.inches(),
             show_artwork: !s.preview || s.show_artwork,
             cut_filter: s.cut_filter,
+            mirror_cut: s.machine().setup.mirror && !s.marks.enabled,
             blade_overlap: s.settings().overlap,
             highlight: s.highlighted_pass,
             guides: s.page_guides(),
@@ -1194,48 +1218,7 @@ fn send_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Cut by colour").show(ui, |ui, _| cut_colour::controls(ui, s));
     cut_plan::panel(ui, s);
     review::panel(ui, s);
-    Section::fixed("Material").show(ui, |ui, _| cut_settings(ui, s));
-}
-
-fn cut_settings(ui: &mut Ui, s: &mut Studio) {
-    let entries: Vec<Entry<usize>> = MATERIALS.iter().enumerate().map(|(i, m)| Entry::new(i, m.name)).collect();
-    let usb = s.machine().usb();
-    let enabled = !s.cutting;
-    let s = &mut s.machine_mut().setup;
-    let before = s.material;
-    ui.add_enabled_ui(enabled, |ui| {
-        Select::new("Material", Bind::bound(&mut s.material), &entries).sizing(Sizing::FillWidth).show(ui);
-        if s.material != before {
-            let m = MATERIALS[s.material];
-            (s.depth, s.force, s.speed, s.passes) = (m.depth as f64, m.force as f64, m.speed as f64, m.passes as f64);
-        }
-        let snapshot = (s.depth, s.force, s.speed, s.passes);
-        FieldGroup::new("Cut settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            for (label, value, range) in [
-                (if usb { "Set blade to" } else { "Blade depth" }, &mut s.depth, 0.0..=10.0),
-                ("Force", &mut s.force, 1.0..=if usb { 33.0 } else { 40.0 }),
-                ("Speed", &mut s.speed, 1.0..=if usb { 10.0 } else { 30.0 }),
-                ("Passes", &mut s.passes, 1.0..=5.0),
-            ] {
-                Field::new(label).show(ui, |ui, _| {
-                    SliderField::new(label, Bind::bound(value), range.clone())
-                        .layout(SliderFieldLayout::Inline)
-                        .field_sizing(Sizing::Content)
-                        .step(1.0)
-                        .show(ui);
-                });
-            }
-        });
-        Section::new("More").initially_open(false).show(ui, |ui, _| {
-            if !usb {
-                SliderField::new("Acceleration", Bind::bound(&mut s.accel), 1.0..=10.0).step(1.0).show(ui);
-            }
-            Switch::new(Bind::bound(&mut s.overlap)).label("Overlap closed shapes by 1 mm").show(ui);
-        });
-        if snapshot != (s.depth, s.force, s.speed, s.passes) {
-            s.material = MATERIALS.len() - 1; // edited by hand: Custom
-        }
-    });
+    Section::fixed("Material").show(ui, |ui, _| materials::panel(ui, s));
 }
 
 fn cut_controls(ui: &mut Ui, s: &mut Studio) {
@@ -1267,11 +1250,15 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         }
     } else if let Some(job) = s.confirm.as_ref().map(|pending| pending.job) {
         let question = match job {
-            Job::Test if s.machine().usb() => "Cut a 10 mm test square?".to_owned(),
             Job::ReadMarks => "Read all four marks? The mat will move. Nothing will be cut.".to_owned(),
-            Job::Test => "Cut a 10 mm test square? Check that the mat with your material is loaded.".to_owned(),
+            Job::Test => {
+                let passes = cut_plan::pass_count(s.machine().setup.passes);
+                if passes == 1 { "Cut a 10 mm test square with an inner triangle?".into() }
+                else { format!("Cut a 10 mm test square with an inner triangle in {passes} passes?") }
+            }
             Job::Design => {
-                let what = s.cut_filter.label();
+                let setup = s.machine().setup;
+                let what = if setup.mirror { format!("{}, mirrored left to right", s.cut_filter.label()) } else { s.cut_filter.label() };
                 let (paths, passes) = s.pass_plan().map_or((0, 0), |plan| (plan.once.len(), plan.passes));
                 let path_text = if paths == 1 { "path" } else { "paths" };
                 let pass_text = if passes == 1 { "pass" } else { "passes" };
@@ -1288,6 +1275,11 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             .title(s.machine().name()).announce(Politeness::Polite).show(ui);
         if ready && !s.machine().usb() {
             Text::new(s.machine().detail()).show(ui);
+        }
+        if ready && job != Job::ReadMarks {
+            let settings = s.settings();
+            let blade = if s.machine().usb() { "Manual blade" } else { "Blade depth" };
+            Text::new(format!("{blade} {} · Force {} · Speed {}", settings.depth, settings.force, settings.speed)).show(ui);
         }
         if ready && s.machine().usb() {
             let depth = s.settings().depth;
@@ -1340,6 +1332,7 @@ fn stop_button(ui: &mut Ui, s: &mut Studio) {
         && let Some(l) = &s.machine().link
     {
         l.stop(s.cutting);
+        s.materials.testing = None;
         s.confirm = None;
         s.note = if usb { "Cancel on the touchscreen to stop the blade." } else { "Stopping…" }.into();
     }
@@ -1841,6 +1834,31 @@ mod tests {
         s.confirm_job();
         assert!(commands.try_recv().is_err());
         assert!(s.note.contains("Load the mat"));
+    }
+
+    #[test]
+    fn mirror_preview_matches_the_cut_and_registered_positions_stay_fixed() {
+        let mut s = ready_sheet();
+        s.marks.enabled = false;
+        let id = s.doc.next_id();
+        s.doc.add(Shape::drawn(id, Kind::Line, 95., 70., 9., 7.));
+        let original = s.doc.cut_contours();
+        let (link, mut commands, _) = machine::test_link();
+        s.machine_mut().link = Some(link);
+        s.confirm = Some(cut_plan::Confirmation::capture(&s, Job::Design));
+        s.machine_mut().setup.mirror = true;
+        s.confirm_job();
+        assert!(commands.try_recv().is_err(), "mirror changes require a new confirmation");
+        let plan = s.pass_plan().unwrap();
+        assert_ne!(plan.once, original);
+        assert_eq!(doc::bounds(&plan.once), doc::bounds(&original));
+        assert_eq!(s.doc.cut_contours(), original);
+        let Ok(Cmd::Cut { contours, .. }) = s.prepare(Job::Design) else { panic!() };
+        assert_eq!(contours, plan.once);
+        s.marks.enabled = true;
+        assert_eq!(s.pass_plan().unwrap().once, original);
+        assert!(s.blocked(Job::Design).unwrap().contains("mirroring"));
+        assert!(matches!(s.prepare(Job::ReadMarks), Ok(Cmd::ReadMarks(_))));
     }
 
     #[test]

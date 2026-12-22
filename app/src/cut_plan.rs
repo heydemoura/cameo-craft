@@ -17,16 +17,41 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn new(doc: &Doc, filter: CutFilter, passes: f64) -> Result<Self, String> {
+    pub(super) fn new(doc: &Doc, filter: CutFilter, passes: f64, mirror: bool) -> Result<Self, String> {
         Ok(Self {
-            once: filter.try_paths(doc)?,
-            passes: (passes.round() as usize).clamp(1, 5),
+            once: paths(doc, filter, mirror)?,
+            passes: pass_count(passes),
         })
     }
 
     pub(super) fn ordered_paths(&self) -> Vec<Contour> {
         (0..self.passes).flat_map(|_| self.once.iter().cloned()).collect()
     }
+}
+
+pub(crate) fn pass_count(passes: f64) -> usize {
+    (passes.round() as usize).clamp(1, 5)
+}
+
+pub(crate) fn mirror_axis(paths: &[Contour]) -> Option<f64> {
+    let mut xs = paths.iter().flatten().map(|&(x, _)| x);
+    let first = xs.next()?;
+    let (left, right) = xs.fold((first, first), |(left, right), x| (left.min(x), right.max(x)));
+    Some(left.midpoint(right))
+}
+
+pub(crate) fn mirror_paths(paths: &mut [Contour], axis: f64) {
+    for (x, _) in paths.iter_mut().flatten() {
+        *x = axis + (axis - *x);
+    }
+}
+
+pub(crate) fn paths(doc: &Doc, filter: CutFilter, mirror: bool) -> Result<Vec<Contour>, String> {
+    let mut paths = filter.try_paths(doc)?;
+    if mirror && let Some(axis) = mirror_axis(&paths) {
+        mirror_paths(&mut paths, axis);
+    }
+    Ok(paths)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +170,9 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
                 s.cut_filter.summary(&s.doc), if paths == 1 { "path" } else { "paths" },
                 if traversals == 1 { "traversal" } else { "traversals" },
             )).show(ui);
+            if s.machine().setup.mirror && !s.marks.enabled {
+                Text::new("Mirrored left to right").show(ui);
+            }
             for i in 0..plan.passes {
                 let label = format!("Pass {} · Cut · Tool 1 · {paths} {}", i + 1, if paths == 1 { "path" } else { "paths" });
                 toggle(ui, &mut s.highlighted_pass, Row::Pass(i), label, !s.cutting);
@@ -183,7 +211,7 @@ mod tests {
         assert_eq!(hidden_output(&doc, CutFilter::All, false), [("Trim".into(), "Cut")]);
         assert!(hidden_output(&doc, CutFilter::Choose(Channel::Fill), false).is_empty());
         assert_eq!(hidden_output(&doc, CutFilter::All, true), [("Trim".into(), "Print and cut")]);
-        assert_eq!(Plan::new(&doc, CutFilter::All, 1.).unwrap().once.len(), 1);
+        assert_eq!(Plan::new(&doc, CutFilter::All, 1., false).unwrap().once.len(), 1);
     }
 
     #[test]
@@ -202,7 +230,7 @@ mod tests {
             };
             doc.add(shape);
         }
-        let plan = Plan::new(&doc, filter, 2.).unwrap();
+        let plan = Plan::new(&doc, filter, 2., false).unwrap();
         assert_eq!(plan.once, doc.shapes[0].world());
         assert_eq!(reference_paths(Row::Excluded, &doc, filter), doc.shapes[1].world());
         assert_eq!(reference_paths(Row::Sketch, &doc, filter), doc.shapes[2].world());

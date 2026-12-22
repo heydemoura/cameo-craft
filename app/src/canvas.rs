@@ -168,6 +168,7 @@ pub struct Mat {
     pub inches: bool,
     pub show_artwork: bool,
     pub cut_filter: crate::doc::CutFilter,
+    pub mirror_cut: bool,
     pub blade_overlap: f64,
     pub highlight: Option<crate::cut_plan::Row>,
     pub guides: Option<crate::regmarks::Guides>,
@@ -371,7 +372,7 @@ impl View {
                 use crate::cut_plan::Row;
                 let active = matches!(mat.highlight, Some(Row::Pass(_)));
                 let reference = mat.highlight.filter(|row| !matches!(row, Row::Pass(_)));
-                for path in mat.cut_filter.paths(doc) {
+                for path in crate::cut_plan::paths(doc, mat.cut_filter, mat.mirror_cut).unwrap_or_default() {
                     let pts: Vec<_> = cameo5a::job::with_overlap(&path, mat.blade_overlap).into_iter().map(to_s).collect();
                     let width = if active { StrokeWidth::Heavy } else if reference.is_some() { StrokeWidth::Thin } else { StrokeWidth::Thick };
                     draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
