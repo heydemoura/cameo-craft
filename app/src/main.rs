@@ -634,6 +634,7 @@ impl Studio {
                         self.mark_read = Some(MarkRead::Failed(e.clone()));
                         e
                     }
+                    Ok(()) if self.machine().usb() => "USB transfer finished. Check the cut on the machine.".into(),
                     Ok(()) => "Cut finished".into(),
                     Err(e) => e,
                 };
@@ -1197,6 +1198,7 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         }
         if ready && s.machine().usb() {
             let depth = s.settings().depth;
+            Text::new("Experimental CAMEO 2 USB").role(craft::ui::style::TypeRole::BodyStrong).show(ui);
             Text::new(format!("Load the mat, check the head is parked left and set the blade to {depth} by hand.")).show(ui);
             Checkbox::new(Bind::bound(&mut s.checked_setup)).label("I checked the mat, head and blade").show(ui);
         }

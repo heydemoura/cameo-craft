@@ -255,6 +255,8 @@ still needs verification. Use a USB data cable and close other cutter apps.
 Use a manual blade, speed 1–10 and force 1–33. Set the displayed blade
 depth on the tool. The app cannot adjust it or check which tool is fitted.
 Use plain cuts with registration marks off. Start with **Test cut** on scrap.
+When the USB transfer finishes, inspect the sample on the cutter. The transfer
+status reports data delivery and the cutter's reported readiness.
 
 **Ready does not verify the mat or home position.** Before every cut, check
 that the mat is loaded, the carriage is parked left and the blade is set.
