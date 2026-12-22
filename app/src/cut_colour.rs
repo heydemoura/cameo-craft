@@ -8,6 +8,7 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::notices::Notice;
+use craft::ui::runtime::focus::FocusRequest;
 use std::collections::HashSet;
 
 impl CutFilter {
@@ -82,12 +83,16 @@ pub(super) fn controls(ui: &mut Ui, s: &mut Studio) {
     let trace_targets = s.preview_trace_targets();
     if !trace_targets.is_empty() {
         Notice::new(Tone::Info, "This artwork prints without cutting. Add an outline to cut it.").show(ui);
+        let refocus = s.trace_refocus.take();
         for (id, name) in trace_targets {
             ui.push_id(id, |ui| {
                 Text::new(name).elide(craft::ui::display::Elide::Middle).show(ui);
-                let button = Button::new("Trace for cutting").enabled(!s.prompt_pending()).show(ui);
-                if button.clicked() {
-                    s.trace_request = Some(TraceSource::FromPreview { id, trigger: button.response.id });
+                let mut button = Button::new("Trace for cutting").enabled(!s.prompt_pending());
+                if refocus == Some(id) {
+                    button = button.request_focus(FocusRequest::Take);
+                }
+                if button.show(ui).clicked() {
+                    s.trace_request = Some(TraceSource::FromPreview(id));
                 }
             });
         }

@@ -201,7 +201,7 @@ enum Ask {
 enum TraceSource {
     File,
     Placed(u64),
-    FromPreview { id: u64, trigger: egui::Id },
+    FromPreview(u64),
 }
 
 struct Studio {
@@ -221,6 +221,7 @@ struct Studio {
     command: String,
     ask: Option<Ask>,
     trace_request: Option<TraceSource>,
+    trace_refocus: Option<u64>,
     padding_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
     agents: mcp::Agents,
@@ -324,6 +325,7 @@ impl Studio {
             command: String::new(),
             ask: None,
             trace_request: None,
+            trace_refocus: None,
             padding_gesture: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
             agents: Default::default(),
@@ -401,6 +403,7 @@ impl Studio {
             return;
         }
         self.preview = preview;
+        self.trace_refocus = None;
         self.confirm = None;
         self.mark_read = None;
         self.note.clear();
@@ -785,21 +788,18 @@ impl Studio {
                 },
                 _ => None,
             };
-            let trigger = match self.trace_request {
-                Some(TraceSource::FromPreview { trigger, .. }) => Some(trigger),
-                _ => None,
-            };
             self.finish_trace_request(mode);
-            if let Some(trigger) = trigger
-                && !self.preview_trace_targets().is_empty()
-            {
-                ctx.memory_mut(|memory| memory.request_focus(trigger));
-            }
         }
     }
 
     fn finish_trace_request(&mut self, mode: Option<TraceMode>) {
-        let (Some(source), Some(mode)) = (self.trace_request.take(), mode) else { return };
+        let Some(source) = self.trace_request.take() else { return };
+        let Some(mode) = mode else {
+            if let TraceSource::FromPreview(id) = source {
+                self.trace_refocus = Some(id);
+            }
+            return;
+        };
         match source {
             TraceSource::File => self.ask = Some(Ask::TraceImage(mode)),
             TraceSource::Placed(id) => {
@@ -807,7 +807,7 @@ impl Studio {
                     self.trace_picture(id, mode);
                 }
             }
-            TraceSource::FromPreview { id, .. } => {
+            TraceSource::FromPreview(id) => {
                 if self.preview_trace_targets().iter().any(|(candidate, _)| *candidate == id) {
                     self.trace_picture(id, mode);
                 }
@@ -1967,11 +1967,12 @@ mod tests {
         s.cut_filter = CutFilter::All;
         assert_eq!(s.preview_trace_targets(), [(id, "Six stickers".into())]);
 
-        let request = Some(TraceSource::FromPreview { id, trigger: egui::Id::unique("test trace button") });
+        let request = Some(TraceSource::FromPreview(id));
         s.trace_request = request;
         s.finish_trace_request(None);
         assert_eq!(s.doc.undo_depth(), undo_depth);
         assert_eq!(s.doc.shapes.len(), 1);
+        assert_eq!(s.trace_refocus.take(), Some(id));
 
         let (w, h) = s.paper.area();
         let ink = print_sheet::sheet_pdf(&s.doc, &s.marks, w, h, false);

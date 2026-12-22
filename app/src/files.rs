@@ -179,6 +179,7 @@ impl Studio {
         self.rep_added = 0;
         self.padding_gesture = None;
         self.trace_request = None;
+        self.trace_refocus = None;
         self.mark_read = None;
         self.confirm = None;
     }
