@@ -155,16 +155,21 @@ as before, and designs without curves still save as v1.
 ## Check the cut
 
 Select a placed picture and choose **Trace for cutting** to add an aligned
-outline. For a standalone trace, use **File → Trace image**. Both offer two choices.
+outline. **Cut Preview** also offers **Trace for cutting** when the sheet has
+eligible print-only pictures and no blade paths. The picture and its new
+cut line move together, and one Undo removes the cut line. For a standalone
+trace, use **File → Trace image**. Both commands offer two choices.
 
 - **Image lines** includes interior details, such as the centre of a flower.
 - **Silhouettes** follows the outside of each separate object and leaves holes
   and interior details uncut. Use artwork with a transparent or plain background.
   Touching objects can share an outline.
 
-To change the mode, select the trace in Objects and open **Properties → Transform**.
-In Silhouettes, lower **Minimum contrast** to include fainter colours or increase it
-to exclude background noise. Group the trace with the picture to move them together.
+To change the mode or padding, select the group in Design and open
+**Properties → Transform → Edit cut line**. Use **Detach cut line** to edit
+the objects independently. For a standalone trace, select it and open
+**Properties → Transform**. In Silhouettes, lower **Minimum contrast** to
+include fainter colours or increase it to exclude background noise.
 
 Use **Cut padding** in either trace mode to leave a margin around the artwork.
 Drag the slider or type a distance from 0 to 10 mm. The red guide follows the

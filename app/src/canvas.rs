@@ -361,9 +361,11 @@ impl View {
                     draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
                 }
             }
-            // Padded cuts are guides only. Draw above the ink so the margin
-            // is visible as it changes without adding a printable stroke.
-            for shape in doc.shapes.iter().filter(|s| !preview && s.padded()) {
+            // Show the selected cut line in Design so edits to its mode and
+            // padding can be compared with the artwork on the same canvas.
+            for shape in doc.shapes.iter().filter(|s| {
+                !preview && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
+            }) {
                 match shape.cut_paths() {
                     Ok(paths) => for path in paths {
                         draw.stroke_path(path.into_iter().map(to_s).collect(), StrokeWidth::Thin, style.color(colors.data.red));

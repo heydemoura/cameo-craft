@@ -1,5 +1,6 @@
 //! Choose a single colour for the next design cut, independently of selection.
-use super::{CutFilter, Doc, Studio, color, doc::Channel};
+use super::{CutFilter, Doc, Studio, TraceSource, color, doc::Channel};
+use craft::ui::buttons::Button;
 use craft::egui::Ui;
 use craft::theme::variant::Tone;
 use craft::ui::choice::{Segmented, Swatch};
@@ -78,7 +79,19 @@ pub(super) fn controls(ui: &mut Ui, s: &mut Studio) {
         let noun = if n == 1 { "path" } else { "paths" };
         Text::new(format!("{} · {n} {noun} in red", s.cut_filter.summary(&s.doc))).show(ui);
     }
-    if let Some(reason) = s.path_problem(&paths) {
+    let trace_targets = s.preview_trace_targets();
+    if !trace_targets.is_empty() {
+        Notice::new(Tone::Info, "This artwork prints without cutting. Add an outline to cut it.").show(ui);
+        for (id, name) in trace_targets {
+            ui.push_id(id, |ui| {
+                Text::new(name).elide(craft::ui::display::Elide::Middle).show(ui);
+                let button = Button::new("Trace for cutting").enabled(!s.prompt_pending()).show(ui);
+                if button.clicked() {
+                    s.trace_request = Some(TraceSource::FromPreview { id, trigger: button.response.id });
+                }
+            });
+        }
+    } else if let Some(reason) = s.path_problem(&paths) {
         if matches!(s.cut_filter, CutFilter::Choose(_)) {
             Text::new(reason).show(ui);
         } else {

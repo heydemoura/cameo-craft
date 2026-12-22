@@ -178,6 +178,7 @@ impl Studio {
         self.rep_ghosts.clear();
         self.rep_added = 0;
         self.padding_gesture = None;
+        self.trace_request = None;
         self.mark_read = None;
         self.confirm = None;
     }

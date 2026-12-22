@@ -13,7 +13,7 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 | --- | --- |
 | `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. Curved text requires the v2 format. Other projects still save as v1. |
 | SVG | Import path outlines as one shape. Convert text to paths first. The importer discards fill, stroke styling and layer structure. |
-| PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to give it a separate cut outline. |
+| PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to add an editable outline that moves with the picture. |
 | PDF | Place up to 20 pages as separate pictures on the same sheet. They can overlap. Oversized pages shrink to fit. Rendering is limited to 300 dpi and 6,000 pixels on the longest side. |
 
 [Print or save a PDF](README.md#design-and-print) of the sheet. **Print**

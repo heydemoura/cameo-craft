@@ -201,6 +201,7 @@ enum Ask {
 enum TraceSource {
     File,
     Placed(u64),
+    FromPreview { id: u64, trigger: egui::Id },
 }
 
 struct Studio {
@@ -784,7 +785,16 @@ impl Studio {
                 },
                 _ => None,
             };
+            let trigger = match self.trace_request {
+                Some(TraceSource::FromPreview { trigger, .. }) => Some(trigger),
+                _ => None,
+            };
             self.finish_trace_request(mode);
+            if let Some(trigger) = trigger
+                && !self.preview_trace_targets().is_empty()
+            {
+                ctx.memory_mut(|memory| memory.request_focus(trigger));
+            }
         }
     }
 
@@ -794,10 +804,32 @@ impl Studio {
             TraceSource::File => self.ask = Some(Ask::TraceImage(mode)),
             TraceSource::Placed(id) => {
                 if self.selected_picture().is_some_and(|p| p.id == id) {
-                    self.trace_selected(mode);
+                    self.trace_picture(id, mode);
+                }
+            }
+            TraceSource::FromPreview { id, .. } => {
+                if self.preview_trace_targets().iter().any(|(candidate, _)| *candidate == id) {
+                    self.trace_picture(id, mode);
                 }
             }
         }
+    }
+
+    /// Offer a genuine trace shortcut, not a remedy for an empty filtered job
+    /// or an offset that failed to generate. A skipped trace can still be edited.
+    fn preview_trace_targets(&self) -> Vec<(u64, String)> {
+        if !self.preview || self.cutting || self.confirm.is_some() || self.cut_filter != CutFilter::All
+            || self.doc.shapes.is_empty() || self.doc.shapes.iter().any(Shape::is_cut)
+        {
+            return vec![];
+        }
+        self.doc.shapes.iter().filter_map(|shape| {
+            let Kind::Picture(picture) = &shape.kind else { return None };
+            let has_trace = self.doc.shapes.iter().any(|other| {
+                matches!(&other.kind, Kind::Trace(spec) if spec.name == picture.name)
+            });
+            (!has_trace).then(|| (shape.id, picture.name.clone()))
+        }).collect()
     }
 
     fn selected_picture(&self) -> Option<&Shape> {
@@ -805,10 +837,11 @@ impl Studio {
         self.doc.shapes.iter().find(|s| s.id == *id && matches!(s.kind, Kind::Picture(_)))
     }
 
-    /// Trace the placed art in document coordinates. The new outline is an
-    /// independent cut object with no ink, leaving the print sheet unchanged.
-    fn trace_selected(&mut self, mode: TraceMode) {
-        let Some(mut shape) = self.selected_picture().cloned() else { return };
+    /// Insert a cut-only trace directly above its picture without restacking
+    /// other artwork. The pair uses ordinary saved groups and one undo step.
+    fn trace_picture(&mut self, id: u64, mode: TraceMode) {
+        let Some(index) = self.doc.shapes.iter().position(|s| s.id == id) else { return };
+        let mut shape = self.doc.shapes[index].clone();
         let Kind::Picture(p) = &shape.kind else { return };
         let spec = trace::TraceSpec::new(p.name.clone(), &p.picture.0, mode);
         let contours = match trace::outline(&spec) {
@@ -824,11 +857,19 @@ impl Studio {
         shape.output = doc::Output::Cut;
         shape.line = None;
         shape.fill = None;
-        self.doc.add(shape);
-        self.reveal = Some(Panel::Design);
-        self.page = inspector::Page::Transform;
+        let pair = self.doc.next_id();
+        self.doc.checkpoint();
+        shape.group.push(pair);
+        self.doc.shapes[index].group.push(pair);
+        self.doc.shapes.insert(index + 1, shape);
+        self.doc.select_unit(id, false);
+        self.choose_tool(Tool::Select);
+        if !self.preview {
+            self.reveal = Some(Panel::Design);
+            self.page = inspector::Page::Transform;
+        }
         let paths = if n == 1 { "1 cut path".into() } else { format!("{n} cut paths") };
-        self.note = format!("Added {paths}. Group the trace and picture to move them together.");
+        self.note = format!("Added {paths}. The artwork and cut line move together.");
     }
 
     /// Traces a picture into a new shape, 100 mm on its longest side.
@@ -1017,6 +1058,9 @@ fn trace_fields(ui: &mut Ui, s: &mut Studio, spec: &trace::TraceSpec, edited: &m
     if t != *spec {
         match trace::outline(&t) {
             Ok(cs) => {
+                if let Some(Kind::Trace(current)) = s.doc.shapes.iter().find(|shape| shape.id == edited.id).map(|shape| &shape.kind) {
+                    t.padding = current.padding.clone();
+                }
                 edited.retrace(t, cs);
                 s.note = match edited.cut_paths() {
                     Ok(paths) => format!("{} cut {}", paths.len(), if paths.len() == 1 { "path" } else { "paths" }),
@@ -1896,6 +1940,76 @@ mod tests {
         assert_eq!(before, sheet(&s));
         s.doc.undo();
         assert_eq!(s.doc.shapes.len(), 1);
+    }
+
+    #[test]
+    fn cut_preview_traces_six_stickers_as_one_undoable_group() {
+        let mut s = Studio::new();
+        let image = craft::trace::Raster::from_fn(180, 120, |x, y| {
+            let dot = [30_i32, 90, 150].iter().any(|&cx| {
+                [30_i32, 90].iter().any(|&cy| (x as i32 - cx).pow(2) + (y as i32 - cy).pow(2) < 16 * 16)
+            });
+            if dot { [0, 0, 0, 255] } else { [255; 4] }
+        });
+        let picture = picture::PictureSpec::new("Six stickers".into(), image);
+        let id = s.doc.next_id();
+        let mut art = Shape::new(id, Kind::Picture(picture.clone()), picture.outline()).unwrap();
+        (art.x, art.y, art.w, art.h) = (30., 30., 120., 80.);
+        s.doc.add(art);
+        s.set_preview(true);
+        s.view.zoom_by(1.25);
+        let zoom = s.view.zoom();
+        let undo_depth = s.doc.undo_depth();
+        s.cut_filter = CutFilter::Choose(doc::Channel::Fill);
+        assert!(s.preview_trace_targets().is_empty());
+        s.cut_filter = CutFilter::One(doc::Channel::Fill, Some([9, 9, 9]));
+        assert!(s.preview_trace_targets().is_empty());
+        s.cut_filter = CutFilter::All;
+        assert_eq!(s.preview_trace_targets(), [(id, "Six stickers".into())]);
+
+        let request = Some(TraceSource::FromPreview { id, trigger: egui::Id::unique("test trace button") });
+        s.trace_request = request;
+        s.finish_trace_request(None);
+        assert_eq!(s.doc.undo_depth(), undo_depth);
+        assert_eq!(s.doc.shapes.len(), 1);
+
+        let (w, h) = s.paper.area();
+        let ink = print_sheet::sheet_pdf(&s.doc, &s.marks, w, h, false);
+        s.trace_request = request;
+        s.finish_trace_request(Some(TraceMode::Silhouettes));
+        assert!(s.preview && s.view.zoom() == zoom);
+        assert_eq!(s.doc.undo_depth(), undo_depth + 1);
+        assert_eq!(s.doc.units().len(), 1);
+        assert_eq!(s.doc.selected.len(), 2);
+        assert_eq!(s.doc.cut_contours().len(), 6);
+        assert_eq!(print_sheet::sheet_pdf(&s.doc, &s.marks, w, h, false), ink);
+        assert!(s.preview_trace_targets().is_empty());
+
+        s.doc.undo();
+        assert_eq!(s.doc.selected, [id]);
+        assert!(s.doc.cut_contours().is_empty() && s.doc.shapes[0].group.is_empty());
+        s.doc.redo();
+        assert_eq!(s.doc.cut_contours().len(), 6);
+        s.doc.shapes[1].output = doc::Output::Skip;
+        assert!(s.preview_trace_targets().is_empty());
+        s.doc.shapes[1].output = doc::Output::Cut;
+        s.doc.nudge((12., 8.));
+        s.doc.rotate_selected(90.);
+        let paths = s.doc.cut_contours();
+        let artwork = s.doc.shapes[0].world_bounds();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        project::write(file.path(), &s.doc, s.paper, s.marks, false).unwrap();
+        let (mut saved, ..) = project::read(file.path()).unwrap();
+        assert_eq!(saved.cut_contours(), paths);
+        assert_eq!(saved.shapes[0].world_bounds(), artwork);
+        let (lo, hi) = doc::bounds(&paths).unwrap();
+        assert!(lo.0 > artwork.0.0 && lo.1 > artwork.0.1 && hi.0 < artwork.1.0 && hi.1 < artwork.1.1);
+        saved.select_unit(id, false);
+        assert_eq!(saved.units().len(), 1);
+        assert_eq!(saved.selected.len(), 2);
+        assert!(saved.ungroup_selected());
+        assert_eq!(saved.cut_contours(), paths);
+        assert_eq!(saved.units().len(), 2);
     }
 
     #[test]

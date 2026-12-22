@@ -172,14 +172,19 @@ fn glyph(kind: &Kind) -> &'static str {
 /// The output of some shapes as the tree writes it: one label, or "Mixed".
 fn output_label<'a>(shapes: impl Iterator<Item = &'a Shape>) -> &'static str {
     let mut seen: Option<Output> = None;
+    let mut has_picture = false;
     for s in shapes {
+        if matches!(s.kind, Kind::Picture(_)) {
+            has_picture = true;
+            continue;
+        }
         match seen {
             None => seen = Some(s.output),
             Some(o) if o != s.output => return "Mixed",
             _ => {}
         }
     }
-    seen.unwrap_or_default().label()
+    seen.map_or(if has_picture { "Print only" } else { "" }, Output::label)
 }
 
 /// The rows of the Objects tree: units front first, members under open groups.
@@ -400,6 +405,43 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
         (None, n) => format!("{n} objects"),
     };
     Text::new(title).role(TypeRole::Title).elide(Elide::Middle).show(ui);
+
+    // Linked artwork gets its own cut controls without selecting a child.
+    let linked = {
+        let mut selection = s.doc.selection();
+        match (selection.next(), selection.next(), selection.next()) {
+            (Some(a), Some(b), None) if !a.group.is_empty() && a.group == b.group => {
+                match (&a.kind, &b.kind) {
+                    (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some(b.clone()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    if let Some(trace) = linked
+        && let Kind::Trace(spec) = &trace.kind
+    {
+        let mut detached = false;
+        Section::new("Edit cut line").initially_open(true).show(ui, |ui, _| {
+            let mut edited = trace.clone();
+            super::trace_fields(ui, s, spec, &mut edited);
+            if edited != trace {
+                s.doc.checkpoint();
+                if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == trace.id) {
+                    *shape = edited;
+                }
+            }
+            if Button::new("Detach cut line").show(ui).clicked() && s.doc.ungroup_selected() {
+                s.doc.select_unit(trace.id, false);
+                s.note = "The artwork and cut line can now be edited separately.".into();
+                detached = true;
+            }
+        });
+        if detached {
+            return;
+        }
+    }
 
     // The trace choice should be reachable without scrolling past all transforms.
     let mut edited = single.clone();
