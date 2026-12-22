@@ -26,6 +26,7 @@ struct SheetKey {
 #[derive(Default)]
 pub(super) struct Review {
     cache: Option<(SheetKey, Vec<SheetIssue>, Vec<CutIssue>)>,
+    locate: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -163,7 +164,12 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
             });
         }
     });
-    if let Some(id) = locate
+    s.review.locate = locate;
+}
+
+/// Switch workspaces after the dock has committed the current frame's layout.
+pub(super) fn locate_object(s: &mut Studio, ctx: &craft::egui::Context) {
+    if let Some(id) = s.review.locate.take()
         && let Some(shape) = s.doc.shapes.iter().find(|shape| shape.id == id)
     {
         let bounds = shape.world_bounds();
@@ -171,6 +177,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         s.doc.select_unit(id, false);
         s.choose_tool(super::Tool::Select);
         s.view.focus_object(bounds);
+        ctx.request_repaint();
     }
 }
 

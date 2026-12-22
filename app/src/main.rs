@@ -1539,6 +1539,7 @@ impl ShellApp for Studio {
                 s.dock = Some(dock);
             })
             .show(ui, self);
+        review::locate_object(self, &ctx);
 
         if !self.rep_seen && !self.view.ghosts.is_empty() {
             self.view.ghosts.clear();
