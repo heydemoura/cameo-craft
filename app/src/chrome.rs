@@ -69,6 +69,8 @@ pub(super) enum Action {
     Print,
     #[command(label = "Save print sheet as PDF…")]
     SaveSheet,
+    #[command(label = "Export SVG paths…")]
+    SaveSvg,
     #[command(label = "Duplicate", icon = "square_plus", default = "Cmd+D")]
     Duplicate,
     #[command(label = "Mirror horizontally", icon = "flip_horizontal")]
@@ -154,6 +156,7 @@ impl Studio {
         for (action, enabled) in [
             (Action::Save, !self.cutting), (Action::SaveAs, !self.cutting), (Action::Setup, !self.cutting),
             (Action::Print, self.print_job.is_none()), (Action::SaveSheet, self.print_job.is_none()),
+            (Action::SaveSvg, !self.preview && crate::svg_io::can_export(&self.doc)),
             (Action::PasteInFront, self.clipboard.can_paste()), (Action::DeselectAll, selected),
             (Action::SelectByColor, !self.doc.shapes.is_empty()), (Action::Duplicate, selected),
             (Action::FlipX, selected), (Action::FlipY, selected), (Action::Front, selected),
@@ -207,6 +210,11 @@ impl Studio {
             Action::Preview => self.set_preview(true),
             Action::Print => self.output_sheet(false),
             Action::SaveSheet => self.output_sheet(true),
+            Action::SaveSvg => {
+                if crate::svg_io::can_export(&self.doc) {
+                    self.ask = Some(Ask::SaveSvg);
+                }
+            }
             Action::Duplicate => self.doc.duplicate_selected(),
             Action::FlipX => self.doc.mirror_selected(true),
             Action::FlipY => self.doc.mirror_selected(false),

@@ -29,6 +29,7 @@ mod review;
 mod rhinestones;
 mod text;
 mod trace;
+mod svg_io;
 mod weed;
 mod windows;
 
@@ -199,6 +200,7 @@ enum Ask {
     TraceImage(TraceMode),
     PlacePicture,
     SaveSheet,
+    SaveSvg,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -226,6 +228,7 @@ struct Studio {
     command: String,
     ask: Option<Ask>,
     trace_request: Option<TraceSource>,
+    svg_import: Option<svg_io::PendingImport>,
     trace_refocus: Option<u64>,
     padding_gesture: Option<craft::behavior::GestureId>,
     specs: Tracked<Specs>,
@@ -332,6 +335,7 @@ impl Studio {
             command: String::new(),
             ask: None,
             trace_request: None,
+            svg_import: None,
             trace_refocus: None,
             padding_gesture: None,
             specs: Tracked::new(Specs { row: 0.0, preview: false }),
@@ -747,24 +751,14 @@ impl Studio {
     }
 
     fn open_svg(&mut self, path: PathBuf) {
-        match cameo5a::svg::load(&path, 0.05, (0.0, 0.0)) {
-            Ok(cs) if !cs.is_empty() => {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let id = self.doc.next_id();
-                if let Some(mut s) = Shape::new(id, Kind::Imported(name.clone()), cs) {
-                    // Place at the top left of the page, inside the margin.
-                    (s.x, s.y) = self.placement_area((s.w, s.h)).0;
-                    self.doc.add(s);
-                    self.note = format!("Opened {name}");
-                }
-            }
-            Ok(_) => self.note = "That SVG has no paths to cut".into(),
-            Err(e) => self.note = format!("Couldn't open the SVG: {e:#}"),
+        match svg_io::PendingImport::open(&path) {
+            Ok(import) => self.svg_import = Some(import),
+            Err(reason) => self.note = reason,
         }
     }
 
     fn prompt_pending(&self) -> bool {
-        self.trace_request.is_some() || self.sheet_problem.is_some() || self.file_prompt_pending()
+        self.trace_request.is_some() || self.svg_import.is_some() || self.sheet_problem.is_some() || self.file_prompt_pending()
     }
 
     /// Keep the trace and print prompts separate even if a background print
@@ -792,6 +786,8 @@ impl Studio {
                         .button(PromptChoice::Proceed, "Image lines")
                         .alternate_role(DialogRole::Alternative),
                 );
+            } else if let Some(import) = &self.svg_import {
+                host.open(import.prompt());
             } else if let Some(reason) = &self.sheet_problem {
                 host.open(
                     StandardPrompt::custom(reason.clone())
@@ -807,6 +803,12 @@ impl Studio {
                     DialogResult::Ok(answer) => answer.choice,
                     _ => PromptChoice::Cancel,
                 });
+                return;
+            }
+            if self.trace_request.is_none() && let Some(import) = self.svg_import.take() {
+                if let DialogResult::Ok(answer) = result {
+                    import.place(self, answer.choice);
+                }
                 return;
             }
             if self.trace_request.is_none() {
@@ -1545,6 +1547,7 @@ impl ShellApp for Studio {
                     .title("Add an image or PDF to the canvas")
                     .filter("Images and PDFs", &[images, &["pdf"]].concat()),
                 Ask::SaveSheet => FileDialog::save().title("Save the print sheet as PDF").filter("PDF", &["pdf"]).file_name("print-sheet.pdf"),
+                Ask::SaveSvg => FileDialog::save().title("Export SVG paths").filter("SVG", &["svg"]).file_name(PathBuf::from(self.save_name()).with_extension("svg").to_string_lossy()),
             };
             self.dialogs(&ctx).ask(dialog, ask);
         }
@@ -1600,6 +1603,7 @@ impl ShellApp for Studio {
                 match (ask, answer) {
                     (Ask::SaveProject, answer) => self.save_answer(answer),
                     (Ask::SaveSheet, Answer::Saved { path, .. }) => self.save_sheet(path),
+                    (Ask::SaveSvg, Answer::Saved { path, .. }) => self.save_svg(path),
                     (ask, Answer::Paths(paths)) => {
                         if let Some(p) = paths.into_iter().next() {
                             match ask {
@@ -1608,6 +1612,7 @@ impl ShellApp for Studio {
                                 Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),
                                 Ask::SaveSheet => self.save_sheet(p),
+                                Ask::SaveSvg => self.save_svg(p),
                             }
                         }
                     }

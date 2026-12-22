@@ -20,6 +20,7 @@ fn model(preview: bool) -> MenuBar {
     if !preview { file.extend([item(Action::Open), item(Action::Place), item(Action::Trace)]); }
     file.push(Separator);
     file.extend([item(Action::Save), item(Action::SaveAs), Separator, item(Action::Setup), item(Action::Print), item(Action::SaveSheet)]);
+    if !preview { file.push(item(Action::SaveSvg)); }
     let mut menus = vec![Menu::new("File", file).role(MenuRole::File)];
     if !preview {
         menus.push(

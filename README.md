@@ -65,7 +65,7 @@ swatch. Shift-click another swatch to add matching objects.
 Choose **Add image** next to **Open** in Design, or choose **File → Add image
 or PDF**. You can also open artwork with **⌘O** (Ctrl+O elsewhere) or drop an
 image, PDF or SVG onto the page. Images and PDF pages
-are placed for printing. SVGs open as paths. Set vector fills and lines in
+are placed for printing. Set vector fills and lines in
 **Properties → Style**: click the colour well to open the colour picker
 (drag in the colour area or hue strip, set H S B, or type a hex code), or
 click a swatch. Colours you make join the swatches. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)
@@ -76,6 +76,21 @@ paper and actual size to preserve dimensions.
 For a full-page sticker sheet, place it first and then enable registration marks.
 White and transparent image margins can extend into the hatched areas. If the
 artwork itself overlaps a reserved area, the app tells you which object to move.
+
+## Import and export SVG paths
+
+Open or drop an SVG to review its physical size, groups and solid colours.
+**Import editable** keeps separate vector objects, nested groups, solid fills
+and solid strokes. Choose **Outlines only** to bring all paths in as one
+object. The import dialog lists unsupported content and conversions before
+adding anything. Convert SVG text to paths in the source editor if you need
+its outlines.
+
+**File → Export SVG paths** writes vector artwork at the page’s physical size.
+Text and traces become paths. Pictures, registration marks, cut settings,
+and project-only editing controls stay in the Cameo Craft project. Shapes
+with neither fill nor stroke export with a black line so their paths remain
+visible. Save a `.cameo` file to keep the editable project and artwork together.
 
 ## Connect an AI agent with MCP
 
