@@ -225,6 +225,7 @@ enum Ask {
     MatPhoto,
     SavePhotoGrid,
     SaveSvg,
+    SaveLaser,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1800,6 +1801,7 @@ impl ShellApp for Studio {
                     .filter("Images and PDFs", &[images, &["pdf"]].concat()),
                 Ask::SaveSheet => FileDialog::save().title("Save the print sheet as PDF").filter("PDF", &["pdf"]).file_name("print-sheet.pdf"),
                 Ask::SaveScale => FileDialog::save().title("Save print scale check").filter("PDF", &["pdf"]).file_name("print-scale-check.pdf"),
+                Ask::SaveLaser => FileDialog::save().title("Export laser job").filter("G-code", &["gcode"]).file_name("FALCON.gcode"),
                 Ask::SaveSvg => FileDialog::save().title("Export SVG paths").filter("SVG", &["svg"]).file_name(PathBuf::from(self.save_name()).with_extension("svg").to_string_lossy()),
             };
             self.dialogs(&ctx).ask(dialog, ask);
@@ -1865,6 +1867,7 @@ impl ShellApp for Studio {
             for (ask, answer) in answers {
                 ctx.request_repaint();
                 match (ask, answer) {
+                    (Ask::SaveLaser, answer) => laser::export::answer(self,answer),
                     (Ask::SaveProject, answer) => self.save_answer(answer),
                     (Ask::SaveSheet, Answer::Saved { path, .. }) => self.save_sheet(path),
                     (Ask::SaveScale, Answer::Saved { path, .. }) => self.save_scale_check(path),
@@ -1876,7 +1879,7 @@ impl ShellApp for Studio {
                                 Ask::Open => self.open_any(p),
                                 Ask::MatPhoto => self.load_mat_photo(p),
                                 Ask::SavePhotoGrid => self.save_photo_grid(p),
-                                Ask::SaveProject => unreachable!(),
+                                Ask::SaveProject | Ask::SaveLaser => unreachable!(),
                                 Ask::TraceImage(mode) => self.trace_image(p, mode),
                                 Ask::PlacePicture => self.place_picture(p),
                                 Ask::SaveSheet => self.save_sheet(p),

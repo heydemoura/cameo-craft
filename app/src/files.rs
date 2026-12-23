@@ -37,6 +37,8 @@ pub(super) struct Files {
     pub close: bool,
     #[cfg(target_os = "macos")]
     picker: Option<std::thread::JoinHandle<Answer>>,
+    #[cfg(target_os = "macos")]
+    laser_picker: bool,
 }
 
 pub(super) fn is_project(path: &Path) -> bool {
@@ -316,20 +318,26 @@ impl Studio {
     // doesn't expose. Use the same AppKit helper as PDF export on macOS.
     #[cfg(target_os = "macos")]
     pub(super) fn mac_save_picker(&mut self, ctx: &craft::egui::Context) {
-        if self.ask == Some(Ask::SaveProject) {
+        if matches!(self.ask, Some(Ask::SaveProject | Ask::SaveLaser)) {
+            let laser = self.ask == Some(Ask::SaveLaser);
+            self.files.laser_picker = laser;
             self.ask = None;
-            let name = self.save_name();
+            let (name, ext, title) = if laser {
+                ("FALCON.gcode".to_string(), "gcode", "Export laser job")
+            } else {
+                (self.save_name(), project::EXT, "Save Cameo Craft project")
+            };
             self.files.picker = Some(std::thread::spawn(move || {
                 let script = r#"
                     const panel = $.NSSavePanel.savePanel
-                    panel.title = 'Save Cameo Craft project'
+                    panel.title = argv[2]
                     panel.nameFieldStringValue = argv[0]
                     panel.allowedFileTypes = [argv[1]]
                     panel.canCreateDirectories = true
                     if (Number(panel.runModal) !== 1) return ''
                     return ObjC.unwrap(panel.URL.path)
                 "#;
-                match crate::printing::mac_dialog(&[], script, &[name, project::EXT.to_string()]) {
+                match crate::printing::mac_dialog(&[], script, &[name, ext.to_string(), title.to_string()]) {
                     Ok(s) if s.is_empty() => Answer::Cancelled,
                     Ok(s) => Answer::Saved { path: s.into(), filter: None },
                     Err(e) => Answer::Unavailable(e),
@@ -339,7 +347,11 @@ impl Studio {
         if let Some(job) = &self.files.picker {
             if job.is_finished() {
                 let reply = self.files.picker.take().unwrap().join().unwrap_or_else(|_| Answer::Unavailable("Save dialog stopped.".into()));
-                self.save_answer(reply);
+                if std::mem::take(&mut self.files.laser_picker) {
+                    crate::laser::export::answer(self,reply);
+                } else {
+                    self.save_answer(reply);
+                }
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
