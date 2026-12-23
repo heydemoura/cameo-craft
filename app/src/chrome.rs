@@ -69,6 +69,8 @@ pub(super) enum Action {
     Design,
     #[command(label = "Cut Preview")]
     Preview,
+    #[command(label = "Laser")]
+    Laser,
     #[command(label = "Print…", icon = "cameo_print", default = "Cmd+P")]
     Print,
     #[command(label = "Save print sheet as PDF…")]
@@ -176,7 +178,8 @@ impl Studio {
             set(action.into(), CommandState::new().enabled(enabled));
         }
         set(Action::Design.into(), CommandState::new().enabled(!self.cutting).checked(!self.preview));
-        set(Action::Preview.into(), CommandState::new().enabled(!self.cutting).checked(self.preview));
+        set(Action::Preview.into(), CommandState::new().enabled(!self.cutting).checked(self.preview && !self.laser.active));
+        set(Action::Laser.into(), CommandState::new().enabled(!self.cutting).checked(self.laser.active));
         set(Action::Grid.into(), CommandState::new().checked(self.view.show_grid));
         set(Action::Snap.into(), CommandState::new().checked(self.view.snap > 0.0));
         for tool in Tool::ALL {
@@ -186,7 +189,7 @@ impl Studio {
     }
 
     pub(super) fn run(&mut self, action: Action) {
-        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Setup
+        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Laser | Action::Setup
             | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
@@ -217,6 +220,7 @@ impl Studio {
             }
             Action::Design => self.set_preview(false),
             Action::Preview => self.set_preview(true),
+            Action::Laser => self.set_workspace(true, true),
             Action::Print => self.output_sheet(false),
             Action::SaveSheet => self.output_sheet(true),
             Action::SaveSvg => {
@@ -332,7 +336,7 @@ impl Studio {
 pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     let dark = s.env.mode == ModeChoice::Dark;
     let mut toggle = false;
-    let context = if s.preview { format!("{} mat", s.mat_name()) } else { s.paper.label() };
+    let context = if s.laser.active { "Falcon A1".into() } else if s.preview { format!("{} mat", s.mat_name()) } else { s.paper.label() };
     let name = format!("Cameo Craft    ·    {}    ·    {context}", s.project_name());
     let title = if s.modified() { Title::unsaved(name) } else { Title::new(name) };
     let bar = TitleBar::new().title_when_native().show_titled(
@@ -358,17 +362,20 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
-    let mut preview = s.preview;
+    let current = if s.laser.active { 2 } else { u8::from(s.preview) };
+    let mut preview = current;
     let can_switch = !s.cutting;
     // Keep the image label and workspace switch readable at the minimum width.
     let room = ui.available_width() / Env::of(ui).tokens.size.button;
     Bar::new(if s.preview { "Preview tools" } else { "Design tools" }, BarKind::Tool)
         .trailing(|ui, _| {
-            let modes = [Entry::new(false, "Design"), Entry::new(true, "Cut Preview")];
+            let modes = [Entry::new(0, "Design"), Entry::new(1, "Cut Preview"), Entry::new(2, "Laser")];
             Segmented::new("Workspace", Bind::bound(&mut preview), &modes).enabled(can_switch).show(ui);
         })
         .show(ui, |ui, _| {
-            if s.preview {
+            if s.laser.active {
+                super::laser::toolbar(ui, s);
+            } else if s.preview {
                 Text::new(s.machine().name()).role(TypeRole::BodyStrong).show(ui);
                 Divider::vertical().show(ui);
                 Text::new(s.machine_state()).shade(Shade::Muted).show(ui);
@@ -417,8 +424,8 @@ pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
                 }
             }
         });
-    if preview != s.preview {
-        s.set_preview(preview);
+    if preview != current {
+        s.set_workspace(preview != 0, preview == 2);
         ui.ctx().request_repaint();
     }
 }
@@ -441,6 +448,7 @@ fn parse(input: &str) -> Option<Command> {
         "rect" => Command::Tool(Tool::Rect),
         "new window" => Command::View(Action::NewWindow),
         "design" => Command::View(Action::Design),
+        "laser" => Command::View(Action::Laser),
         "cut preview" | "preview" => Command::View(Action::Preview),
         "experimental" | "experiments" => Command::View(Action::Experiments),
         "agents" | "mcp" => Command::View(Action::Agents),
@@ -464,6 +472,10 @@ fn parse(input: &str) -> Option<Command> {
 }
 
 pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
+    if s.laser.active {
+        Bar::new("Laser legend", BarKind::Options).show(ui, |ui, _| super::laser::legend(ui, s));
+        return;
+    }
     if s.preview {
         Bar::new("Cut preview legend", BarKind::Options).show(ui, |ui, _| {
             Text::new("Cut Preview").role(TypeRole::BodyStrong).show(ui);
@@ -516,12 +528,14 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn status_bar(ui: &mut Ui, s: &mut Studio) {
-    let count = if s.preview { s.cut_filter.shapes(&s.doc).count() } else { s.doc.shapes.len() };
+    let count = if s.laser.active { s.doc.shapes.len() } else if s.preview { s.cut_filter.shapes(&s.doc).count() } else { s.doc.shapes.len() };
     let zoom = s.view.zoom() as f64 / crate::canvas::POINTS_PER_MM * 100.0;
     let (w, h) = s.mat_area();
     let mut snap = s.view.snap > 0.0;
     let info = if !s.note.is_empty() && s.note != s.machine_state() {
         s.note.clone()
+    } else if s.laser.active {
+        "381 × 305 mm  ·  Select on the bed. Shift adds shapes.".into()
     } else if s.preview {
         format!("{w:.1} × {h:.1} mm cut area")
     } else {

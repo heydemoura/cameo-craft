@@ -8,6 +8,7 @@
 //! v4 adds a picture source with print bleed and retains the v3 layer section.
 //! v5 adds editable text on a path, with its guide and saved placement.
 //! v6 appends metadata for a locked mat-photo reference after the layer section.
+//! v7 follows layers with an optional mat photo and ordered laser operations.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -22,6 +23,7 @@ use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::{Contour, Doc, Kind, Output, Pt, Rgb, Shape};
+use crate::laser_setup::LaserSetup;
 use crate::layers::{Layer, Layers, MAX_NAME};
 use crate::paper::Paper;
 use crate::picture::PictureSpec;
@@ -31,7 +33,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 6;
+const VERSION: u8 = 7;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -276,14 +278,23 @@ pub fn write_checked(
         }).collect(),
     };
     project.validate().map_err(|e| e.to_string())?;
+    doc.laser.validate(&doc.shapes)?;
     let mut manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
     let layers = doc.live_layers();
-    let version = project.version().max(if photo.is_some() { 6 } else if layers.is_empty() { 1 } else { 3 });
+    let version = if !doc.laser.ops.is_empty() {
+        7
+    } else if photo.is_some() {
+        6
+    } else {
+        project.version().max(if layers.is_empty() { 1 } else { 3 })
+    };
     if version >= 3 {
         let entries: Vec<_> = layers.iter().collect();
         manifest = postcard::to_extend(&entries, manifest).map_err(|e| e.to_string())?;
     }
-    if let Some(photo) = &photo {
+    if version == 7 {
+        manifest = postcard::to_extend(&(&photo, &doc.laser), manifest).map_err(|e| e.to_string())?;
+    } else if let Some(photo) = &photo {
         manifest = postcard::to_extend(photo, manifest).map_err(|e| e.to_string())?;
     }
     if manifest.len() > MAX_MANIFEST {
@@ -354,19 +365,30 @@ fn decode(input: impl Read) -> Result<Contents> {
     } else {
         (Layers::new(), rest)
     };
-    let photo: Option<MatPhoto> = if version[0] >= 6 {
-        let (photo, tail): (MatPhoto, _) = postcard::take_from_bytes(rest).context("Invalid mat photo reference")?;
-        ensure!(tail.is_empty(), "Unexpected data in project manifest");
+    let (photo, laser, tail) = match version[0] {
+        7 => {
+            let ((photo, laser), tail): ((Option<MatPhoto>, LaserSetup), _) =
+                postcard::take_from_bytes(rest).context("Invalid laser project data")?;
+            ensure!(!laser.ops.is_empty(), "Missing laser operations");
+            laser.validate_sources(project.shapes.iter().map(|s| {
+                (s.id, matches!(s.kind, Source::Picture { .. } | Source::PictureWithBleed { .. }))
+            })).map_err(anyhow::Error::msg)?;
+            (photo, laser, tail)
+        }
+        6 => {
+            let (photo, tail) = postcard::take_from_bytes(rest).context("Invalid mat photo reference")?;
+            (Some(photo), LaserSetup::default(), tail)
+        }
+        _ => (None, LaserSetup::default(), rest),
+    };
+    ensure!(tail.is_empty(), "Unexpected data in project manifest");
+    if let Some(photo) = &photo {
         let image = project.images.get(photo.image).context("Missing mat photo pixels")?;
         ensure!(!image.has_contrast, "Invalid mat photo image");
         if let Some(calibration) = photo.calibration {
             calibration.fit((image.width.into(), image.height.into())).map_err(anyhow::Error::msg)?;
         }
-        Some(photo)
-    } else {
-        ensure!(rest.is_empty(), "Unexpected data in project manifest");
-        None
-    };
+    }
     let mut images = vec![];
     for image in project.images {
         let pixels = image.width as usize * image.height as usize;
@@ -387,6 +409,7 @@ fn decode(input: impl Read) -> Result<Contents> {
     let shapes = project.shapes.into_iter().map(|s| s.restore(&images)).collect::<Result<Vec<_>>>()?;
     let mut doc = Doc::from_shapes(shapes);
     doc.layers = layers;
+    doc.laser = laser;
     doc.mat_photo = photo.map(|photo| crate::mat_photo::Reference {
         name: photo.name, picture: images[photo.image].picture.clone(), calibration: photo.calibration,
     });
@@ -564,6 +587,76 @@ mod tests {
         doc.undo();
         save(&doc);
         assert_eq!(std::fs::read(&file).unwrap(), legacy);
+    }
+
+    #[test]
+    fn v7_laser_operations_round_trip_with_and_without_mat_photo() {
+        use crate::laser_setup::example;
+        use cameo_laser::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Laser.cameo");
+        let save = |doc: &Doc| write(&file, doc, Paper::default(), RegMarks::default(), false);
+        let picture = PictureSpec::new("Logo".into(), Raster::from_fn(12, 12, |_, _| [90, 23, 15, 255]));
+        let mut doc = Doc::from_shapes(vec![
+            Shape::drawn(1, Kind::Rect, 5., 5., 30., 40.),
+            Shape::new(2, Kind::Picture(picture.clone()), picture.outline()).unwrap(),
+        ]);
+        doc.set_layer(1, Layer { name: Some("Outline".into()), hidden: true, locked: true });
+        let blade = doc.cut_contours();
+        doc.laser.ops = vec![example(8, Mode::Image, vec![2]), example(4, Mode::Cut, vec![1])];
+        doc.laser.ops[1].enabled = false;
+        let photo = crate::mat_photo::Reference {
+            name: "Mat".into(), picture: picture.picture, calibration: None,
+        };
+        for reference in [None, Some(photo)] {
+            doc.mat_photo = reference;
+            save(&doc).unwrap();
+            let bytes = std::fs::read(&file).unwrap();
+            assert_eq!(bytes[MAGIC.len()], 7);
+            let loaded = read(&file).unwrap().0;
+            assert_eq!(loaded.laser, doc.laser);
+            assert_eq!(loaded.layers, doc.layers);
+            assert_eq!(loaded.cut_contours(), blade);
+            assert_eq!(loaded.mat_photo.as_ref().map(|r| &r.name), doc.mat_photo.as_ref().map(|r| &r.name));
+            assert!(!loaded.can_undo() && loaded.selected.is_empty());
+
+            let mut invalid = doc.scratch();
+            invalid.laser.ops[0].shapes = vec![99];
+            assert!(save(&invalid).is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            let mut earlier = loaded;
+            earlier.laser.ops.clear();
+            save(&earlier).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap()[MAGIC.len()], if earlier.mat_photo.is_some() { 6 } else { 3 });
+            assert!(read(&file).unwrap().0.laser.ops.is_empty());
+        }
+    }
+
+    #[test]
+    fn v7_reader_rejects_dangling_laser_ids_and_unexpected_tail() {
+        use crate::laser_setup::example;
+        use cameo_laser::Mode;
+        let encode = |id, extra| {
+            let project = Project {
+                paper: Paper::default().label(), size_mm: Paper::default().area(),
+                inches: false, marks: RegMarks::default(), print_cut_lines: false,
+                shapes: vec![Object::capture(&Shape::drawn(1, Kind::Rect, 1., 2., 3., 4.), &mut vec![])],
+                images: vec![],
+            };
+            let laser = LaserSetup { ops: vec![example(1, Mode::Cut, vec![id])] };
+            let layers: Vec<(u64, Layer)> = vec![];
+            let mut manifest = postcard::to_allocvec(&(project, layers, None::<MatPhoto>, laser)).unwrap();
+            if extra { manifest.push(0); }
+            let mut bytes = MAGIC.to_vec();
+            bytes.push(7);
+            let mut stream = GzEncoder::new(bytes, Compression::fast());
+            stream.write_all(&(manifest.len() as u32).to_le_bytes()).unwrap();
+            stream.write_all(&manifest).unwrap();
+            stream.finish().unwrap()
+        };
+        assert!(decode(&encode(1, false)[..]).is_ok());
+        assert!(decode(&encode(2, false)[..]).is_err());
+        assert!(decode(&encode(1, true)[..]).is_err());
     }
 
     #[test]

@@ -65,6 +65,7 @@ fn model(preview: bool) -> MenuBar {
     let mut view = vec![
         item(Action::Design),
         item(Action::Preview),
+        item(Action::Laser),
         Separator,
         item(Action::ZoomIn),
         item(Action::ZoomOut),

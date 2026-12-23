@@ -96,6 +96,7 @@ pub fn make_path(doc: &mut Doc, action: PathAction) -> Result<(), String> {
     // Replace the topmost input, leaving unrelated artwork in place.
     let at = doc.shapes.iter().position(|s| s.id == top_id).unwrap();
     doc.insert_in_scope(at, result);
+    doc.laser.detach(&doc.selected);
     doc.shapes.retain(|s| !doc.selected.contains(&s.id));
     doc.selected = vec![id];
     Ok(())

@@ -185,6 +185,7 @@ impl Default for View {
 }
 
 pub struct Mat<'a> {
+    pub laser: Option<crate::laser::Overlay<'a>>,
     /// Artwork keeps the same physical coordinates in both modes.
     pub page: Pt,
     pub cut_area: Option<Pt>,
@@ -292,7 +293,7 @@ impl View {
                     .show_at(ui, rect, |ui, body| {
                         let _ = Pasteboard::new(label, &frames).show_at(ui, body.rect);
                         if self.show_grid {
-                            let inch_grid = preview || mat.inches;
+                            let inch_grid = (preview && mat.laser.is_none()) || mat.inches;
                             let step = if inch_grid { MM_PER_INCH } else { 10.0 };
                             let _ = CanvasGrid::new(if preview { "Mat grid" } else { "Page grid" })
                                 .spacing((step, step).into())
@@ -335,7 +336,7 @@ impl View {
                     let image = ColorImage::from_rgba_unmultiplied([r.width as usize, r.height as usize], &r.rgba);
                     ui.ctx().load_texture(format!("picture-{key}"), image, TextureOptions::LINEAR)
                 });
-                if mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))
+                if mat.laser.is_none() && mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))
                     && let Some(ink) = p.bleed.ink(&p.picture, (shape.w, shape.h))
                 {
                     used_bleed.insert(shape.id);
@@ -452,6 +453,33 @@ impl View {
                 }
             }
 
+            if let Some(laser) = &mat.laser {
+                let wash = DataColor::new(Color32::from_white_alpha(180));
+                let bed = Rect::from_min_max(to_s((0., 0.)), to_s(mat.page));
+                draw.data_fill(&PaintShape::Rect(bed, CornerRadius::ZERO), wash);
+                for shape in doc.selection() {
+                    for path in shape.world() {
+                        let pts: Vec<_> = path.into_iter().map(to_s).collect();
+                        draw.dashed(&pts, draw.dashes(), StrokeWidth::Heavy, DataColor::new(Color32::from_rgb(15, 132, 132)));
+                    }
+                }
+                let stride = laser.moves.len().div_ceil(35_000).max(1);
+                for (i, m) in laser.moves.iter().enumerate() {
+                    if m.from == m.to || (stride > 1 && i % stride != 0 && !m.rapid) { continue; }
+                    let pts = [to_s(m.from), to_s(m.to)];
+                    if !Rect::from_two_pos(pts[0], pts[1]).expand(3.).intersects(draw.clip_rect()) { continue; }
+                    if m.power == 0 {
+                        if laser.travel {
+                            draw.dashed(&pts, draw.dashes(), StrokeWidth::Thin, DataColor::new(Color32::from_rgb(95, 109, 122)));
+                        }
+                    } else {
+                        let ink = if laser.cuts.contains(&m.op) { Color32::from_rgb(187, 39, 53) }
+                            else { Color32::from_rgb(26, 74, 146) };
+                        draw.stroke_path(pts.to_vec(), StrokeWidth::Thick, DataColor::new(ink));
+                    }
+                }
+                return;
+            }
             if preview {
                 // Use the very same transformed contours as Send. The light keyline
                 // separates the path from artwork, even when its own stroke is red.
@@ -645,6 +673,15 @@ impl View {
                 cursor::request(ui.ctx(), CursorIcon::Grab.into(), CursorPriority::Tool);
             }
             match press.phase {
+                PressPhase::Release { click: true, pos, .. } if mat.laser.is_some() => {
+                    let hit = doc.shapes.iter().rev().find(|s| s.hit(to_m(pos), view.doc_len(4.))).map(|s| s.id);
+                    if !press.mods.shift { doc.selected.clear(); }
+                    if let Some(id) = hit {
+                        if doc.selected.contains(&id) { doc.selected.retain(|v| *v != id); }
+                        else { doc.selected.push(id); }
+                    }
+                    ui.ctx().request_repaint();
+                }
                 PressPhase::DragStart { start, pos, .. } if start.button == PointerButton::Primary => {
                     pan(&mut self.camera, pos - start.origin);
                     self.fitted = false;

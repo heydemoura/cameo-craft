@@ -7,6 +7,7 @@
 //! like Studio; plain paste puts the copy on top of the stack.
 
 use crate::doc::{Doc, Shape};
+use crate::laser_setup::LaserSetup;
 use crate::layers::Layers;
 
 /// The app's clipboard: shape snapshots, oldest first.
@@ -14,6 +15,7 @@ use crate::layers::Layers;
 pub struct Clipboard {
     shapes: Vec<Shape>,
     layers: Layers,
+    laser: LaserSetup,
 }
 
 impl Clipboard {
@@ -24,6 +26,7 @@ impl Clipboard {
             return Err("Select a shape to copy.".into());
         }
         self.layers = doc.layers_for(&sel);
+        self.laser = doc.laser.for_shapes(&sel);
         self.shapes = sel;
         Ok(())
     }
@@ -60,9 +63,12 @@ impl Clipboard {
         if self.shapes.is_empty() {
             return Err("The clipboard is empty.".into());
         }
+        if !doc.laser.can_paste(&self.laser) {
+            return Err("Too many laser assignments. Paste fewer shapes.".into());
+        }
         doc.checkpoint();
         // fresh shape ids and fresh group ids, so a pasted group is its own group
-        let mut copies = doc.fresh_copies_from(&self.shapes, &self.layers);
+        let mut copies = doc.fresh_copies_from(&self.shapes, &self.layers, Some(&self.laser));
         if let Some((dx, dy)) = offset {
             for c in &mut copies {
                 c.x += dx;
@@ -82,6 +88,7 @@ impl Clipboard {
     pub fn clear(&mut self) {
         self.shapes.clear();
         self.layers.clear();
+        self.laser.ops.clear();
     }
 }
 
@@ -162,6 +169,31 @@ mod tests {
         cb.paste(&mut d).unwrap();
         assert_eq!(d.shapes.len(), 3);
         assert_eq!(d.selected.len(), 1);
+    }
+
+    #[test]
+    fn laser_clipboard_keeps_only_selected_ids_and_never_binds_to_a_different_project() {
+        use crate::laser_setup::example;
+        use cameo_laser::Mode;
+        let mut original = doc_with_square();
+        original.shapes.push(Shape::drawn(2, Kind::Rect, 30., 10., 30., 30.));
+        original.laser.ops = vec![example(1, Mode::Score, vec![2, 1]), example(2, Mode::Cut, vec![2])];
+        let mut clipboard = Clipboard::default();
+        clipboard.cut(&mut original).unwrap();
+        assert_eq!(original.laser.ops[0].shapes, [2]);
+        original.undo();
+        assert_eq!(original.laser.ops[0].shapes, [2, 1]);
+
+        let mut target = doc_with_square();
+        target.laser.ops = vec![example(1, Mode::Fill, vec![1])];
+        clipboard.paste(&mut target).unwrap();
+        clipboard.paste(&mut target).unwrap();
+        assert_eq!(target.laser.ops, vec![
+            example(1, Mode::Fill, vec![1]), example(2, Mode::Score, vec![2]), example(3, Mode::Score, vec![3]),
+        ]);
+        target.undo();
+        assert_eq!(target.laser.ops.len(), 2);
+        target.laser.validate(&target.shapes).unwrap();
     }
 
     #[test]

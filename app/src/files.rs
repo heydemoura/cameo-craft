@@ -17,6 +17,7 @@ enum Next {
 struct Saved {
     shapes: Vec<Shape>,
     layers: crate::layers::Layers,
+    laser: crate::laser_setup::LaserSetup,
     mat_photo: Option<crate::mat_photo::Reference>,
     paper: Paper,
     marks: RegMarks,
@@ -55,6 +56,7 @@ impl Studio {
         let saved = &self.files.saved;
         self.files.recovered.is_some() || self.paper != saved.paper || self.marks != saved.marks || self.print_cut_lines != saved.print_cut_lines
             || self.doc.shapes != saved.shapes || self.doc.live_layers() != saved.layers || self.doc.mat_photo != saved.mat_photo
+            || self.doc.laser != saved.laser
     }
 
     fn remember(&mut self, path: PathBuf, stamp: FileStamp) {
@@ -65,6 +67,7 @@ impl Studio {
         self.files.saved = Saved {
             shapes: self.doc.shapes.clone(),
             layers: self.doc.live_layers(),
+            laser: self.doc.laser.clone(),
             mat_photo: self.doc.mat_photo.clone(),
             paper: self.paper,
             marks: self.marks,
@@ -230,6 +233,7 @@ impl Studio {
         self.text_paths = Default::default();
         self.batch = Default::default();
         self.mat_photo = Default::default();
+        self.laser = Default::default();
         self.cancel_edit_preview();
         self.other_view = View::for_cutting();
         self.show_artwork = true;
@@ -389,6 +393,31 @@ mod tests {
         s.replace(Next::Open(path));
         assert_eq!(s.doc.layers.get(&1), Some(&layer));
         assert!(!s.modified());
+    }
+
+    #[test]
+    fn laser_only_changes_are_dirty_and_reopen_without_the_previous_session() {
+        use crate::laser_setup::example;
+        use cameo_laser::Mode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Key tag.cameo");
+        let mut s = design();
+        s.write_project(path.clone(), None);
+        assert!(!s.modified());
+        s.doc.checkpoint();
+        s.doc.laser.ops.push(example(3, Mode::Score, vec![1]));
+        assert!(s.modified());
+        s.doc.undo();
+        assert!(!s.modified());
+        s.doc.redo();
+        s.run(Action::Save);
+        assert!(!s.modified());
+        s.laser.active = true;
+        s.replace(Next::Open(path));
+        assert_eq!(s.doc.laser.ops, [example(3, Mode::Score, vec![1])]);
+        assert!(!s.laser.active && !s.modified());
+        s.replace(Next::New);
+        assert!(s.doc.laser.ops.is_empty());
     }
 
     #[test]
