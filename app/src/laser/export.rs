@@ -10,6 +10,9 @@ pub(super) fn confirm(ui: &mut Ui, s: &mut Studio) -> bool {
     Text::new("Falcon A1  ·  381 × 305 mm").role(TypeRole::BodyStrong).show(ui);
     Text::new(format!("X {l:.2}–{r:.2}   Y {:.2}–{:.2} mm", height - b, height - t)).show(ui);
     Text::new("G54 lower left  ·  M4  ·  S1000").show(ui);
+    if plan.moves.len() > 35_000 {
+        Notice::new(Tone::Warn, "Dense preview sampled. Output includes every move.").show(ui);
+    }
     let mut assigned = HashSet::new();
     for (i, op) in s.doc.laser.ops.iter().enumerate().filter(|(_, o)| o.enabled) {
         assigned.extend(op.shapes.iter().copied());

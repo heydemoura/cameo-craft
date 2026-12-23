@@ -162,8 +162,8 @@ impl Studio {
             first.group.len() == depth || selection.any(|shape| shape.group.get(depth) != first.group.get(depth))
         });
         for (action, enabled) in [
-            (Action::Experiments, !self.cutting),
-            (Action::Save, !self.cutting), (Action::SaveAs, !self.cutting), (Action::Setup, !self.cutting),
+            (Action::Experiments, !self.cutting && !self.laser.busy()),
+            (Action::Save, !self.cutting && !self.laser.busy()), (Action::SaveAs, !self.cutting && !self.laser.busy()), (Action::Setup, !self.cutting && !self.laser.busy()),
             (Action::Print, self.print_job.is_none()), (Action::SaveSheet, self.print_job.is_none()),
             (Action::SaveSvg, !self.preview && crate::svg_io::can_export(&self.doc)),
             (Action::PasteInFront, self.clipboard.can_paste()), (Action::DeselectAll, selected),
@@ -177,9 +177,9 @@ impl Studio {
         ] {
             set(action.into(), CommandState::new().enabled(enabled));
         }
-        set(Action::Design.into(), CommandState::new().enabled(!self.cutting).checked(!self.preview));
-        set(Action::Preview.into(), CommandState::new().enabled(!self.cutting).checked(self.preview && !self.laser.active));
-        set(Action::Laser.into(), CommandState::new().enabled(!self.cutting).checked(self.laser.active));
+        set(Action::Design.into(), CommandState::new().enabled(!self.cutting && !self.laser.busy()).checked(!self.preview));
+        set(Action::Preview.into(), CommandState::new().enabled(!self.cutting && !self.laser.busy()).checked(self.preview && !self.laser.active));
+        set(Action::Laser.into(), CommandState::new().enabled(!self.cutting && !self.laser.busy()).checked(self.laser.active));
         set(Action::Grid.into(), CommandState::new().checked(self.view.show_grid));
         set(Action::Snap.into(), CommandState::new().checked(self.view.snap > 0.0));
         for tool in Tool::ALL {
@@ -189,6 +189,7 @@ impl Studio {
     }
 
     pub(super) fn run(&mut self, action: Action) {
+        if self.laser.busy() && !matches!(action, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid) { return; }
         if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Laser | Action::Setup
             | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
@@ -237,7 +238,7 @@ impl Studio {
             Action::Grid => self.view.show_grid = !self.view.show_grid,
             Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
             Action::Agents => self.reveal = Some(super::Panel::Agents),
-            Action::Experiments => self.experiments.open = !self.cutting,
+            Action::Experiments => self.experiments.open = !self.cutting && !self.laser.busy(),
             Action::About => {
                 self.dialogs_host.open(crate::about::dialog());
             }
@@ -364,7 +365,7 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
 pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
     let current = if s.laser.active { 2 } else { u8::from(s.preview) };
     let mut preview = current;
-    let can_switch = !s.cutting;
+    let can_switch = !s.cutting && !s.laser.busy() && !s.file_busy();
     // Keep the image label and workspace switch readable at the minimum width.
     let room = ui.available_width() / Env::of(ui).tokens.size.button;
     Bar::new(if s.preview { "Preview tools" } else { "Design tools" }, BarKind::Tool)

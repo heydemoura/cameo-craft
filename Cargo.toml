@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "laser"]
+members = ["app", "laser", "laser-usb"]
 # core/ is its own crate (CLI + an older egui app on crates.io egui);
 # the app uses it as a path dependency.
 exclude = ["core"]

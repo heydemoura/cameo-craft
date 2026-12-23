@@ -8,7 +8,11 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Design and cut studio for Silhouette CAMEO cutters, built on the Craft framework"
 
+[features]
+laser-motion = ["cameo-laser-usb/motion"]
+
 [dependencies]
+cameo-laser-usb = { path = "../laser-usb" }
 tempfile = "3"
 cameo-laser = { path = "../laser" }
 cameo5a = { workspace = true, features = ["ble", "usb"] }

@@ -481,11 +481,15 @@ impl Studio {
     }
 
     fn set_workspace(&mut self, preview: bool, laser: bool) {
-        if self.cutting || (self.preview == preview && self.laser.active == laser) {
+        if self.cutting || self.laser.busy() || self.file_busy() || (self.preview == preview && self.laser.active == laser) {
             return;
         }
         let switch_dock = self.preview != preview;
         let refit = self.laser.active != laser;
+        // Laser picks individual paths, including locked or hidden output.
+        // Reapply the Design workspace selection rules before editing again.
+        if self.laser.active && !laser { self.doc.complete_groups(); }
+        self.laser.disconnect();
         self.laser.active = laser;
         self.laser.invalidate();
         self.preview = preview;
