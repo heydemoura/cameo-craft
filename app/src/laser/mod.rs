@@ -1,6 +1,8 @@
 //! Laser workspace. Only explicit laser assignments can reach the planner.
 //! Never convert Silhouette blade settings or infer laser output from ink.
 pub(super) mod export;
+mod grid;
+mod kerf;
 mod media;
 mod usb;
 use super::{Doc, Kind, Mat, Studio};
@@ -25,6 +27,7 @@ pub(super) struct State {
     pub active: bool,
     usb: usb::Connection,
     page: u8,
+    kerf: f64,
     checked: bool,
     card: bool,
     pending: Option<(u64, bool)>,
@@ -64,7 +67,7 @@ impl State {
         if !doc.laser.ops.iter().any(|op| Some(op.id) == self.current) {
             self.current = doc.laser.ops.first().map(|op| op.id);
         }
-        self.result = Some(compile(doc));
+        self.result = Some(compile(doc, self.kerf));
     }
 
     fn plan(&self) -> Option<&Plan> {
@@ -73,13 +76,22 @@ impl State {
 }
 
 fn geometry(shape: &crate::Shape) -> Result<Geometry<'_>, String> {
-    if matches!(shape.kind, Kind::Picture(_)) {
-        return Err("Image engraving is unavailable.".into());
+    if let Kind::Picture(pic) = &shape.kind {
+        let [origin, x, y] = crate::bleed::image_corners(shape);
+        let r = &pic.picture.0;
+        return Ok(Geometry::Image {
+            rgba: &r.rgba,
+            width: r.width,
+            height: r.height,
+            origin,
+            x_axis: (x.0 - origin.0, x.1 - origin.1),
+            y_axis: (y.0 - origin.0, y.1 - origin.1),
+        });
     }
     Ok(Geometry::Paths(shape.world()))
 }
 
-fn compile(doc: &Doc) -> Result<Plan, String> {
+fn compile(doc: &Doc, kerf_mm: f64) -> Result<Plan, String> {
     if doc.mat_photo.is_some() {
         return Err(crate::mat_photo::OUTPUT_LOCK.into());
     }
@@ -109,6 +121,22 @@ fn compile(doc: &Doc) -> Result<Plan, String> {
             threshold: op.threshold,
             geometry: paths,
         });
+    }
+    if kerf_mm != 0. {
+        // Nest all enabled cuts together, including holes in a different row.
+        let cuts = ops.iter_mut().filter(|o| o.mode == Mode::Cut).flat_map(|o| o.geometry.iter_mut());
+        let mut refs = Vec::new();
+        for cut in cuts {
+            let Geometry::Paths(paths) = cut else { return Err("Expected cut paths.".into()) };
+            refs.extend(paths.iter_mut());
+        }
+        if !refs.is_empty() {
+            let paths = refs.iter_mut().map(|path| std::mem::take(*path)).collect();
+            let corrected = kerf::compensate(paths, kerf_mm)?;
+            for (path, new) in refs.into_iter().zip(corrected) {
+                *path = new;
+            }
+        }
     }
     cameo_laser::plan(&Profile::FalconA1, &ops)
 }
@@ -247,8 +275,9 @@ fn choose(ui: &mut Ui, s: &mut Studio) {
         }
     });
     Row::new().wrap(true).show(ui, |ui, _| {
-        for mode in [Mode::Score, Mode::Cut] {
-            let ok = n > 0 && pictures == 0;
+        let modes: &[Mode] = if pictures > 0 { &[Mode::Image] } else { &[Mode::Score, Mode::Fill, Mode::Cut] };
+        for &mode in modes {
+            let ok = n > 0 && (pictures == 0 || pictures == n);
             if Button::new(format!("Add {}", label(mode))).enabled(ok).show(ui).clicked() {
                 match assign(&mut s.doc, mode) {
                     Ok(id) => {
@@ -307,12 +336,48 @@ fn edit(ui: &mut Ui, s: &mut Studio) {
             }
             remove = Button::new("Remove").show(ui).clicked();
         });
+        if op.mode == Mode::Image {
+            let modes = [Entry::new(0u8, "Threshold"), Entry::new(1, "Dither"), Entry::new(2, "Grayscale")];
+            let mut method = match op.image {
+                ImageMode::Threshold => 0,
+                ImageMode::Dither => 1,
+                ImageMode::Grayscale => 2,
+            };
+            Segmented::new("Image method", Bind::bound(&mut method), &modes).sizing(Sizing::FillWidth).show(ui);
+            op.image = match method {
+                1 => ImageMode::Dither,
+                2 => ImageMode::Grayscale,
+                _ => ImageMode::Threshold,
+            };
+        } else {
+            let modes = [Entry::new(0u8, "Score"), Entry::new(1, "Fill"), Entry::new(2, "Cut")];
+            let mut method = match op.mode {
+                Mode::Fill => 1,
+                Mode::Cut => 2,
+                _ => 0,
+            };
+            Segmented::new("Vector mode", Bind::bound(&mut method), &modes).sizing(Sizing::FillWidth).show(ui);
+            op.mode = match method {
+                1 => Mode::Fill,
+                2 => Mode::Cut,
+                _ => Mode::Score,
+            };
+        }
         FieldGroup::new("Operation settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
             number(ui, "Speed", &mut op.speed, "mm/min", 1., 12000., 100.);
             number(ui, "Power", &mut op.power, "%", 0.1, 100., 1.);
             let mut passes = f64::from(op.passes);
             number(ui, "Passes", &mut passes, "", 1., 20., 1.);
             op.passes = passes.round() as u8;
+            if matches!(op.mode, Mode::Fill | Mode::Image) {
+                number(ui, "Interval", &mut op.interval, "mm", 0.05, 2., 0.01);
+                if op.mode == Mode::Image && op.image == ImageMode::Threshold {
+                    let mut threshold = f64::from(op.threshold);
+                    number(ui, "Threshold", &mut threshold, "", 0., 255., 1.);
+                    op.threshold = threshold.round() as u8;
+                }
+                Text::new(format!("{:.0} DPI  ·  One-way scan", 25.4 / op.interval)).show(ui);
+            }
             Switch::new(Bind::bound(&mut op.air)).label("Air assist  ·  M8").show(ui);
         });
     });
@@ -398,6 +463,21 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     if !s.doc.laser.ops.is_empty() {
         Section::fixed("Operations").show(ui, |ui, _| edit(ui, s));
     }
+    if s.doc.shapes.is_empty() {
+        Section::fixed("Material test").show(ui, |ui, _| grid::panel(ui, s));
+    }
+    if s.doc.laser.ops.iter().any(|o| o.mode == Mode::Cut) {
+        let prev = s.laser.kerf;
+        FieldGroup::new("Cut compensation").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            number(ui, "Kerf", &mut s.laser.kerf, "mm", 0., 0.5, 0.01);
+        });
+        if prev != s.laser.kerf {
+            s.laser.invalidate();
+        }
+        if s.laser.kerf != 0. {
+            Text::new("Measured width for all cuts. Resets on reopen.").show(ui);
+        }
+    }
     s.laser.refresh(&s.doc);
     Section::fixed(crate::experimental::LASER.title()).show(ui, |ui, _| review(ui, s));
 }
@@ -432,7 +512,7 @@ mod tests {
         s.doc = Doc::from_shapes(vec![Shape::drawn(1, Kind::Rect, 5., 10., 40., 24.)]);
         s.doc.shapes[0].output = Output::Skip;
         s.run(crate::chrome::Action::Laser);
-        assert!(s.preview && s.laser.active && compile(&s.doc).is_err());
+        assert!(s.preview && s.laser.active && compile(&s.doc, 0.).is_err());
         s.doc.selected = vec![1];
         assign(&mut s.doc, Mode::Cut).unwrap();
         s.laser.refresh(&s.doc);
@@ -478,16 +558,49 @@ mod tests {
     }
 
     #[test]
+    fn picture_transform_and_alpha_reach_the_planner() {
+        let raster = craft::trace::Raster::from_fn(2, 1, |x, _| if x == 0 { [0, 0, 0, 255] } else { [0, 0, 0, 0] });
+        let image = crate::picture::PictureSpec::new("Halves".into(), raster);
+        let mut shape = Shape::new(1, Kind::Picture(image.clone()), image.outline()).unwrap();
+        shape.x = 50.;
+        shape.y = 60.;
+        shape.w = 20.;
+        shape.h = 10.;
+        let mut doc = Doc::from_shapes(vec![shape]);
+        doc.selected = vec![1];
+        assign(&mut doc, Mode::Image).unwrap();
+        let before = compile(&doc, 0.).unwrap();
+        assert_eq!(before.burn_bounds.1.0, 60.);
+        doc.shapes[0].flip_x = true;
+        assert_eq!(compile(&doc, 0.).unwrap().burn_bounds.0.0, 60.);
+        doc.shapes[0].rot = 90.;
+        let after = compile(&doc, 0.).unwrap();
+        assert!(after.burn_bounds.0.1 >= 65.);
+        assert_ne!(before.gcode(), after.gcode());
+    }
+
+    #[test]
+    fn kerf_increases_cut_size_and_does_not_scale_scores() {
+        let mut doc = Doc::from_shapes(vec![Shape::drawn(1, Kind::Rect, 10., 20., 15., 5.)]);
+        doc.selected = vec![1];
+        assign(&mut doc, Mode::Score).unwrap();
+        assert_eq!(compile(&doc, 0.), compile(&doc, 0.2));
+        doc.laser.ops[0].mode = Mode::Cut;
+        let p = compile(&doc, 0.2).unwrap();
+        assert_eq!(p.bounds, ((9.9, 19.9), (25.1, 25.1)));
+    }
+
+    #[test]
     fn no_open_cut_or_silent_partial_job() {
         let mut doc = Doc::from_shapes(vec![Shape::drawn(1, Kind::Line, 10., 20., 15., 5.)]);
         doc.selected = vec![1];
         assign(&mut doc, Mode::Score).unwrap();
-        assert!(compile(&doc).is_ok());
+        assert!(compile(&doc, 0.).is_ok());
         assign(&mut doc, Mode::Cut).unwrap();
-        assert!(compile(&doc).is_err());
+        assert!(compile(&doc, 0.).is_err());
         doc.laser.ops[1].enabled = false;
-        assert!(compile(&doc).is_ok());
+        assert!(compile(&doc, 0.).is_ok());
         doc.laser.ops[1].shapes = vec![56];
-        assert!(compile(&doc).is_err());
+        assert!(compile(&doc, 0.).is_err());
     }
 }

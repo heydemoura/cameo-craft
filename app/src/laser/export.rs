@@ -13,6 +13,9 @@ pub(super) fn confirm(ui: &mut Ui, s: &mut Studio) -> bool {
     if plan.moves.len() > 35_000 {
         Notice::new(Tone::Warn, "Dense preview sampled. Output includes every move.").show(ui);
     }
+    if s.laser.kerf != 0. {
+        Text::new(format!("Kerf  ·  {:.3} mm for cuts", s.laser.kerf)).show(ui);
+    }
     let mut assigned = HashSet::new();
     for (i, op) in s.doc.laser.ops.iter().enumerate().filter(|(_, o)| o.enabled) {
         assigned.extend(op.shapes.iter().copied());
@@ -26,6 +29,18 @@ pub(super) fn confirm(ui: &mut Ui, s: &mut Studio) -> bool {
         .role(TypeRole::BodyStrong)
         .show(ui);
         Text::new(format!("{} mm/min  ·  {}% power", op.speed, op.power)).show(ui);
+        if matches!(op.mode, Mode::Image | Mode::Fill) {
+            let kind = if op.mode == Mode::Fill {
+                "Fill".into()
+            } else {
+                match op.image {
+                    ImageMode::Threshold => format!("Threshold {}", op.threshold),
+                    ImageMode::Dither => "Dither".into(),
+                    ImageMode::Grayscale => "Grayscale".into(),
+                }
+            };
+            Text::new(format!("{kind}  ·  {} mm interval", op.interval)).show(ui);
+        }
     }
     let hidden = s.doc.shapes.iter().filter(|v| s.doc.hidden(v) && assigned.contains(&v.id)).count();
     Text::new(format!(
@@ -52,7 +67,7 @@ pub(super) fn reviewed(s: &Studio) -> Result<String, String> {
     {
         return Err("Review the full laser job again.".into());
     }
-    let plan = compile(&s.doc)?;
+    let plan = compile(&s.doc, s.laser.kerf)?;
     if Some(&plan) != s.laser.plan() {
         return Err("Laser job changed. Review the new preview.".into());
     }
