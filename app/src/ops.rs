@@ -126,6 +126,7 @@ pub fn combine(doc: &mut Doc, op: Combine) -> Result<(), String> {
     // the result takes the place of the topmost input
     let at = doc.shapes.iter().rposition(|s| ids.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
     doc.insert_in_scope(at, shape);
+    doc.laser.detach(&ids);
     doc.shapes.retain(|s| !ids.contains(&s.id));
     doc.selected = vec![id];
     Ok(())
@@ -440,6 +441,7 @@ pub fn subtract_all(doc: &mut Doc) -> Result<(), String> {
     doc.insert_in_scope(at, shape);
     // the bottom and the subtracted shapes are consumed; middle shapes stay
     let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    doc.laser.detach(&ids);
     doc.shapes.retain(|s| !ids.contains(&s.id));
     doc.selected = vec![id];
     Ok(())
@@ -471,6 +473,7 @@ pub fn crop(doc: &mut Doc) -> Result<(), String> {
     let at = doc.shapes.iter().rposition(|s| s.id == bottom).map_or(doc.shapes.len(), |i| i + 1);
     doc.insert_in_scope(at, shape);
     // only the crop window and the cropped shape are consumed; middle shapes stay
+    doc.laser.detach(&[top.id, bottom]);
     doc.shapes.retain(|s| s.id != top.id && s.id != bottom);
     let untouched: Vec<u64> = sel.iter().map(|s| s.id).filter(|id| *id != top.id && *id != bottom).collect();
     doc.selected = if untouched.is_empty() { vec![id] } else { untouched.into_iter().chain([id]).collect() };
@@ -545,6 +548,7 @@ pub fn divide(doc: &mut Doc) -> Result<(), String> {
     doc.checkpoint();
     let at = doc.shapes.iter().rposition(|s| doc.selected.contains(&s.id)).map_or(doc.shapes.len(), |i| i + 1);
     let ids: Vec<u64> = sel.iter().map(|s| s.id).collect();
+    doc.laser.detach(&ids);
     doc.shapes.retain(|s| !ids.contains(&s.id));
     let mut new_ids = vec![];
     for (i, s) in made.into_iter().enumerate() {
@@ -675,6 +679,7 @@ pub fn detach_lines(doc: &mut Doc) -> Result<(), String> {
     // Pieces take the LOWEST split shape's place, so they don't jump above
     // shapes that were above the split.
     let at = doc.shapes.iter().position(|s| split_ids.contains(&s.id)).unwrap_or(doc.shapes.len());
+    doc.laser.detach(&split_ids);
     doc.shapes.retain(|s| !split_ids.contains(&s.id));
     let mut sel_new = vec![];
     for (i, sh) in made.into_iter().enumerate() {

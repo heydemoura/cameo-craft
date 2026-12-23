@@ -20,6 +20,8 @@ mod duplicate_paths;
 mod merge_colours;
 mod inspector;
 mod layers;
+mod laser;
+mod laser_setup;
 mod machine;
 mod machines;
 mod materials;
@@ -104,6 +106,7 @@ enum Panel {
 struct Specs {
     row: f32,
     preview: bool,
+    laser: bool,
     edit_controls: bool,
 }
 
@@ -111,6 +114,7 @@ impl PanelSpecs<Panel> for Specs {
     fn spec(&self, p: &Panel) -> PanelSpec {
         let (name, glyph) = match p {
             Panel::Tools => ("Tools", "move"),
+            Panel::Canvas if self.laser => ("Laser bed", "grid"),
             Panel::Canvas if self.preview => ("Cutting mat", "grid"),
             Panel::Canvas => ("Design page", "file"),
             Panel::Objects => ("Objects", "layers"),
@@ -118,6 +122,7 @@ impl PanelSpecs<Panel> for Specs {
             Panel::Replicate => ("Replicate", "copy"),
             Panel::PageSetup => ("Page Setup", "ruler"),
             Panel::Agents => ("AI agents", "settings"),
+            Panel::Send if self.laser => ("Laser operations", "layers"),
             Panel::Send => ("Send", "scissors"),
         };
         let spec = PanelSpec::new(name).icon(icon(glyph).into());
@@ -235,6 +240,7 @@ struct Studio {
     other_dock: Option<Arc<Workspace<Panel>>>,
     reveal: Option<Panel>,
     preview: bool,
+    laser: laser::State,
     show_artwork: bool,
     cut_filter: CutFilter,
     paper: paper::Paper,
@@ -354,6 +360,7 @@ impl Studio {
             other_dock: None,
             reveal: None,
             preview: false,
+            laser: Default::default(),
             show_artwork: true,
             cut_filter: CutFilter::All,
             paper: paper::Paper::default(),
@@ -370,7 +377,7 @@ impl Studio {
             trace_refocus: None,
             padding_gesture: None,
             bleed_gesture: None,
-            specs: Tracked::new(Specs { row: 0.0, preview: false, edit_controls: false }),
+            specs: Tracked::new(Specs { row: 0.0, preview: false, laser: false, edit_controls: false }),
             agents: Default::default(),
             doc: Doc::default(),
             files: files::Files::default(),
@@ -469,9 +476,17 @@ impl Studio {
 
     /// Swap workspaces, not documents. Each keeps its own dock, grid and camera.
     fn set_preview(&mut self, preview: bool) {
-        if preview == self.preview || self.cutting {
+        self.set_workspace(preview, false);
+    }
+
+    fn set_workspace(&mut self, preview: bool, laser: bool) {
+        if self.cutting || (self.preview == preview && self.laser.active == laser) {
             return;
         }
+        let switch_dock = self.preview != preview;
+        let refit = self.laser.active != laser;
+        self.laser.active = laser;
+        self.laser.invalidate();
         self.preview = preview;
         self.mat_photo.cancel();
         self.view.guide_pick = None;
@@ -488,8 +503,13 @@ impl Studio {
         self.view.cancel_gesture();
         self.rep.armed = false;
         self.rep_key = None;
-        std::mem::swap(&mut self.dock, &mut self.other_dock);
-        std::mem::swap(&mut self.view, &mut self.other_view);
+        if switch_dock {
+            std::mem::swap(&mut self.dock, &mut self.other_dock);
+            std::mem::swap(&mut self.view, &mut self.other_view);
+        }
+        if refit {
+            if preview { self.view.refit(); } else { self.other_view.refit(); }
+        }
     }
 
     fn page_guides(&self) -> Option<regmarks::Guides> {
@@ -613,6 +633,7 @@ impl Studio {
     }
 
     fn prepare_with_review(&self, job: Job, reviewed_print_issues: Option<usize>) -> Result<Cmd, String> {
+        if self.laser.active { return Err("Switch to Cut Preview to send a blade job.".into()); }
         if self.doc.mat_photo.is_some() {
             return Err(mat_photo::OUTPUT_LOCK.into());
         }
@@ -1133,6 +1154,7 @@ impl DockPanels<Panel> for Bodies<'_> {
             Panel::Design => inspector::design_panel(ui, s),
             Panel::Objects => inspector::objects_panel(ui, s),
             Panel::Replicate => inspector::replicate_panel(ui, s),
+            Panel::Send if s.laser.active => laser::panel(ui, s),
             Panel::Send => send_panel(ui, s),
             Panel::PageSetup => page_setup(ui, s),
             Panel::Canvas | Panel::Tools => {}
@@ -1143,6 +1165,9 @@ impl DockPanels<Panel> for Bodies<'_> {
         match p {
             Panel::Objects => inspector::objects_footer(ui, self.0),
             Panel::Design => edit_preview::footer(ui, self.0),
+            Panel::Send if self.0.laser.active => {
+                Stack::new().id_salt("laser controls").show(ui, |ui, _| laser::footer(ui, self.0));
+            }
             Panel::Send => {
                 Stack::new().id_salt("send controls").show(ui, |ui, _| cut_controls(ui, self.0));
             }
@@ -1174,7 +1199,9 @@ impl DockPanels<Panel> for Bodies<'_> {
         let GroupAt::Show(rect) = at else { return None };
         let s = &mut *self.0;
         let photo = s.doc.mat_photo.clone();
-        let surface = Mat {
+        let surface = if s.laser.active {
+            laser::surface(&s.laser)
+        } else { Mat {
             page: if s.preview && s.batch.draft.is_some() { s.mat_area() } else { s.paper.area() },
             cut_area: s.preview.then(|| s.mat_area()),
             inches: !s.preview && s.paper.inches(),
@@ -1194,7 +1221,8 @@ impl DockPanels<Panel> for Bodies<'_> {
             } else { None },
             guides: s.page_guides(),
             edit_preview: s.edit_preview.is_some(),
-        };
+            laser: None,
+        }};
         s.view.show(ui, rect, &mut s.doc, &surface, &mut s.tool);
         if let Some(hit) = s.view.photo_hit.take() {
             s.mat_photo.hit(hit);
@@ -1798,10 +1826,11 @@ impl ShellApp for Studio {
             .options_bar(true, |_| None, |ui, _, s| chrome::options_bar(ui, s))
             .status(true, |_| None, |ui, _, s| chrome::status_bar(ui, s))
             .bottom(Slot::new("command").label("Command line").size(SlotSize::OptionsBar), |_| None, |ui, _, s| chrome::command_bar(ui, s))
-            .body_label(if self.preview { "Cut Preview" } else { "Design" })
+            .body_label(if self.laser.active { "Laser" } else if self.preview { "Cut Preview" } else { "Design" })
             .body(|ui, _, s| {
+                if s.laser.active { s.laser.refresh(&s.doc); }
                 let sizes = DockSizes::of_scope(ui);
-                let layout = Specs { row: sizes.strip, preview: s.preview, edit_controls: s.edit_preview.is_some() };
+                let layout = Specs { row: sizes.strip, preview: s.preview, laser: s.laser.active, edit_controls: s.edit_preview.is_some() };
                 if *s.specs != layout {
                     *s.specs = layout;
                 }

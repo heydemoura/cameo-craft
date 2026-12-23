@@ -155,7 +155,7 @@ impl Snapshot {
 
     fn same(&self, s: &Studio) -> bool {
         self.0.shapes == s.doc.shapes && self.0.live_layers() == s.doc.live_layers()
-            && self.0.mat_photo == s.doc.mat_photo
+            && self.0.mat_photo == s.doc.mat_photo && self.0.laser == s.doc.laser
             && self.1 == s.paper && self.2 == s.marks && self.3 == s.print_cut_lines
     }
 }
@@ -469,6 +469,32 @@ mod tests {
         let snapshot = Snapshot::capture(&studio);
         assert!(snapshot.same(&studio));
         studio.doc.mat_photo = None;
+        assert!(!snapshot.same(&studio));
+    }
+
+    #[test]
+    fn laser_only_edits_refresh_the_draft_and_recover_offline() {
+        use crate::laser_setup::example;
+        use cameo_laser::Mode;
+        let temp = tempfile::tempdir().unwrap();
+        let mut studio = window(temp.path());
+        studio.doc = design(Kind::Rect);
+        flush(&mut studio);
+        studio.doc.checkpoint();
+        studio.doc.laser.ops.push(example(4, Mode::Score, vec![1]));
+        studio.recovery.active.as_mut().unwrap().next_write = Instant::now();
+        flush(&mut studio);
+        drop(studio);
+
+        let mut studio = window(temp.path());
+        let drafts = candidates(&temp.path().join("drafts")).unwrap();
+        studio.laser.active = true;
+        studio.request_recovery(drafts[0].key.clone());
+        assert_eq!(studio.doc.laser.ops, [example(4, Mode::Score, vec![1])]);
+        assert!(studio.modified() && !studio.laser.active && !studio.auto_connect);
+        let snapshot = Snapshot::capture(&studio);
+        assert!(snapshot.same(&studio));
+        studio.doc.laser.ops[0].passes += 1;
         assert!(!snapshot.same(&studio));
     }
 

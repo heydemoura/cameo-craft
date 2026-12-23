@@ -5,6 +5,7 @@
 //! about the box centre and optionally mirrored. Moving, resizing, turning
 //! and mirroring only edit the box, so nothing degrades with repeated edits.
 
+use crate::laser_setup::LaserSetup;
 use crate::layers::Layers;
 
 /// A point in millimetres: x to the right, y down, (0,0) at the mat's top-left.
@@ -426,6 +427,7 @@ pub struct Doc {
     /// The group currently open for editing. View state only.
     pub(super) scope: Vec<u64>,
     pub(crate) layers: Layers,
+    pub(crate) laser: LaserSetup,
     pub(crate) mat_photo: Option<crate::mat_photo::Reference>,
     next_id: u64,
     undo: Vec<Snapshot>,
@@ -435,6 +437,7 @@ pub struct Doc {
 }
 
 struct Snapshot {
+    laser: LaserSetup,
     mat_photo: Option<crate::mat_photo::Reference>,
     shapes: Vec<Shape>,
     selected: Vec<u64>,
@@ -456,7 +459,13 @@ impl Doc {
 
     /// Saves the current state as an undo step. Call before an edit.
     pub fn checkpoint(&mut self) {
-        self.undo.push(Snapshot { mat_photo: self.mat_photo.clone(), shapes: self.shapes.clone(), selected: self.selected.clone(), layers: self.live_layers() });
+        self.undo.push(Snapshot {
+            laser: self.laser.clone(),
+            mat_photo: self.mat_photo.clone(),
+            shapes: self.shapes.clone(),
+            selected: self.selected.clone(),
+            layers: self.live_layers(),
+        });
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -501,6 +510,7 @@ impl Doc {
 
     fn restore(&mut self, snapshot: Snapshot) -> Snapshot {
         let previous = Snapshot {
+            laser: std::mem::replace(&mut self.laser, snapshot.laser),
             mat_photo: std::mem::replace(&mut self.mat_photo, snapshot.mat_photo),
             shapes: std::mem::replace(&mut self.shapes, snapshot.shapes),
             selected: std::mem::replace(&mut self.selected, snapshot.selected),
@@ -561,13 +571,13 @@ impl Doc {
         bounds(&[points])
     }
 
-    /// Topmost shape at `p`.
     pub fn delete_selected(&mut self) {
         if self.selected.is_empty() {
             return;
         }
         self.checkpoint();
         let sel = std::mem::take(&mut self.selected);
+        self.laser.detach(&sel);
         self.shapes.retain(|s| !sel.contains(&s.id));
         self.reconcile_scope();
     }
@@ -575,7 +585,11 @@ impl Doc {
     /// A copy of the shapes and selection with no history, to preview an
     /// operation on without touching the document.
     pub fn scratch(&self) -> Doc {
-        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(), layers: self.layers.clone(), mat_photo: self.mat_photo.clone(), next_id: self.next_id, ..Doc::default() }
+        Doc {
+            shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(),
+            layers: self.layers.clone(), mat_photo: self.mat_photo.clone(), laser: self.laser.clone(),
+            next_id: self.next_id, ..Doc::default()
+        }
     }
 
     /// Installs a reviewed scratch edit as a single step. The caller has
@@ -584,6 +598,7 @@ impl Doc {
         self.checkpoint();
         self.shapes = draft.shapes;
         self.layers = draft.layers;
+        self.laser = draft.laser;
         self.selected = draft.selected;
         self.next_id = self.next_id.max(draft.next_id);
         self.reconcile_scope();
@@ -603,10 +618,12 @@ impl Doc {
     /// Copies with new ids and new groups, so copies never join the originals' groups.
     pub fn fresh_copies(&mut self, shapes: &[Shape]) -> Vec<Shape> {
         let layers = self.layers_for(shapes);
-        self.fresh_copies_from(shapes, &layers)
+        self.fresh_copies_from(shapes, &layers, None)
     }
 
-    pub(crate) fn fresh_copies_from(&mut self, shapes: &[Shape], layers: &Layers) -> Vec<Shape> {
+    pub(crate) fn fresh_copies_from(
+        &mut self, shapes: &[Shape], layers: &Layers, clipboard: Option<&LaserSetup>,
+    ) -> Vec<Shape> {
         let mut regroup = std::collections::HashMap::new();
         let mut ids = std::collections::HashMap::new();
         let mut copies: Vec<_> = shapes
@@ -632,6 +649,9 @@ impl Doc {
                 s
             })
             .collect();
+        if let Some(source) = clipboard {
+            self.laser.paste(source, &ids);
+        }
         for copy in &mut copies {
             if let Kind::Text(spec) = &mut copy.kind
                 && let Some(fit) = &mut spec.path
@@ -654,7 +674,7 @@ impl Doc {
     }
 
     pub fn duplicate_selected(&mut self) {
-        if self.selected.is_empty() {
+        if self.selected.is_empty() || !self.laser.can_duplicate(&self.selected, 1) {
             return;
         }
         self.checkpoint();
@@ -664,6 +684,7 @@ impl Doc {
             s.x += 5.0;
             s.y += 5.0;
         }
+        self.laser.duplicate(&sel, &copies);
         self.push_selected(copies);
     }
 

@@ -24,7 +24,7 @@ impl Doc {
     /// mirrored copy to the right reads as a reflection). Returns how many.
     pub fn replicate_side(&mut self, side: Side, count: usize, gap: f64, mirror: bool) -> usize {
         let Some((lo, hi)) = self.selection_bounds() else { return 0 };
-        if count == 0 {
+        if count == 0 || !self.laser.can_duplicate(&self.selected, count) {
             return 0;
         }
         let orig = self.copy_selection();
@@ -52,6 +52,7 @@ impl Doc {
             all.extend(copies);
         }
         let n = all.len();
+        self.laser.duplicate(&orig, &all);
         self.push_selected(all);
         n
     }
@@ -59,7 +60,7 @@ impl Doc {
     /// `n` copies in all (the original counts as the first) turned evenly
     /// about `pivot`, each by 360/n more than the one before.
     pub fn replicate_around(&mut self, n: usize, pivot: Pt) -> usize {
-        if n < 2 || self.selected.is_empty() {
+        if n < 2 || self.selected.is_empty() || !self.laser.can_duplicate(&self.selected, n - 1) {
             return 0;
         }
         let orig = self.copy_selection();
@@ -76,6 +77,7 @@ impl Doc {
             all.extend(copies);
         }
         let n = all.len();
+        self.laser.duplicate(&orig, &all);
         self.push_selected(all);
         n
     }
@@ -86,7 +88,7 @@ impl Doc {
             return false;
         }
         let copies = cells - 1; // the first cell already exists
-        if self.selected.len() > MAX_GRID_SHAPES / copies {
+        if self.selected.len() > MAX_GRID_SHAPES / copies || !self.laser.can_duplicate(&self.selected, copies) {
             return false;
         }
         self.selection()
@@ -120,6 +122,7 @@ impl Doc {
             }
         }
         let n = all.len();
+        self.laser.duplicate(&orig, &all);
         self.push_selected(all);
         n
     }

@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Design and cut studio for Silhouette CAMEO cutters, built on the Craft framework"
 
 [dependencies]
+cameo-laser = { path = "../laser" }
 cameo5a = { workspace = true, features = ["ble", "usb"] }
 anyhow = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
