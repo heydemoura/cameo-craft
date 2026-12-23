@@ -51,6 +51,8 @@ macro_rules! experiments {
 experiments! {
     LASER: Output, "laser", "Falcon A1 preview",
         "Assign an off-centre outline and a score. Check orientation, enabled operations, duplicate detection, undo, save and reopen before considering machine output.";
+    LASER_EXPORT: Output, "laser-export", "Falcon A1 G-code",
+        "Compare the file with a known job. Check FAT32 media, a second job, interrupted saves and the physical orientation with supervision. Panel framing can emit light.";
     USB: Cutters, "usb", "CAMEO 2 USB",
         "Measure a supervised 10 mm test square. Check interruption and reconnect. Stop sending can leave buffered motion. Use the touchscreen to stop the blade.";
     LONG_MAT: Cutters, "long-mat", "Alpha 12 × 24 in mat",

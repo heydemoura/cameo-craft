@@ -1,12 +1,15 @@
 //! Laser workspace. Only explicit laser assignments can reach the planner.
 //! Never convert Silhouette blade settings or infer laser output from ink.
+pub(super) mod export;
+mod media;
 use super::{Doc, Kind, Mat, Studio};
 use crate::laser_setup::Op;
 use cameo_laser::{Geometry, ImageMode, Mode, Operation, Plan, Profile};
 use craft::egui::Ui;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
-use craft::ui::choice::Switch;
+use craft::ui::choice::{Segmented, Switch};
+use craft::ui::contract::Entry;
 use craft::ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Elide, Text};
 use craft::ui::form::FieldGroup;
@@ -19,6 +22,11 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct State {
     pub active: bool,
+    page: u8,
+    checked: bool,
+    card: bool,
+    pending: Option<(u64, bool)>,
+    message: Option<Result<String, String>>,
     current: Option<u64>,
     travel: bool,
     revision: Option<u64>,
@@ -30,6 +38,9 @@ pub(super) struct State {
 impl State {
     pub fn invalidate(&mut self) {
         self.revision = None;
+        self.checked = false;
+        self.message = None;
+        self.pending = None;
         self.result = None;
         self.through = None;
     }
@@ -330,6 +341,16 @@ fn review(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
+    let tabs = [Entry::new(0, "Setup"), Entry::new(1, "G-code")];
+    let old = s.laser.page;
+    Segmented::new("Laser workflow", Bind::bound(&mut s.laser.page), &tabs).sizing(Sizing::FillWidth).show(ui);
+    if s.laser.page != old {
+        s.laser.invalidate();
+        s.laser.refresh(&s.doc);
+    }
+    if s.laser.page == 1 {
+        return export::panel(ui, s);
+    }
     Section::fixed("Assign artwork").show(ui, |ui, _| choose(ui, s));
     if !s.doc.laser.ops.is_empty() {
         Section::fixed("Operations").show(ui, |ui, _| edit(ui, s));
