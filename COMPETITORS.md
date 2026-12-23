@@ -7,9 +7,11 @@ No cutter or printer was used for this comparison.
 
 ## Implemented experiments
 
-These two [experimental features](EXPERIMENTAL.md) can be checked offline
-with small SVG files. Neither requires a new machine command or a change
-to the project format.
+The [experimental checklist](EXPERIMENTAL.md) tracks manual verification.
+Use [stacked.svg](examples/stacked.svg) offline for the first two checks.
+It deliberately contains a repeated outline. The third check uses the scale
+PDF from Page Setup. All three changes preserve the project format and
+require no new machine commands.
 
 ### Merge exact colours · Roadmap 04, 05 and 11
 
@@ -33,11 +35,10 @@ restores the original colours.
 
 [LightBurn’s laser cut planner](https://docs.lightburnsoftware.com/latest/Reference/OptimizationSettings/#remove-overlapping-lines)
 can remove overlapping lines within a chosen distance. A blade user may
-deliberately want extra passes. Start with an advisory for whole paths
-that [match at cutter precision](app/src/duplicate_paths.rs) in
-[sheet checks](app/src/review.rs). Compare the active colour’s
-geometry before [repeating passes](app/src/cut_plan.rs). Leave the paths
-and send order intact. Partial overlaps can wait.
+deliberately want extra passes. [Sheet checks](app/src/review.rs) warns about
+[whole paths that match at cutter precision](app/src/duplicate_paths.rs)
+within the active colour before [repeating passes](app/src/cut_plan.rs).
+The paths and send order stay intact. The comparison skips partial overlaps.
 
 **Check** two coincident squares with different fills, reversed winding
 and different starting corners. All colours should flag the duplicate.
