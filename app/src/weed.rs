@@ -97,7 +97,8 @@ impl Studio {
         frame.line = None;
         // Keep the interior selectable. Closed paths intercept clicks inside.
         self.doc.checkpoint();
-        self.doc.shapes.insert(0, frame);
+        let at = self.doc.shapes.iter().position(|shape| self.doc.in_scope(shape)).unwrap_or(0);
+        self.doc.insert_in_scope(at, frame);
         self.doc.selected = vec![id];
         Ok(count)
     }

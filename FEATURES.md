@@ -5,15 +5,19 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 (experimental). You can work offline through **Cut Preview**.
 [Choose a machine](README.md#choose-a-machine) when ready to cut.
 
-[Project guide](README.md) · [Roadmap](ROADMAP.md)
+[Project guide](README.md) · [Roadmap](ROADMAP.md) · [Manual test checklist](EXPERIMENTAL.md)
+
+This guide covers Cameo Craft 0.3.0. Open **Help → Experimental features**
+to see which workflows still need manual verification. The checklist includes
+the manual checks for roadmap items 01–12 and the new tools below.
 
 ## Open and save artwork
 
 | File | What you can do |
 | --- | --- |
-| `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. Curved text requires the v2 format. Other projects still save as v1. |
-| SVG | Import path outlines as one shape. Convert text to paths first. The importer discards fill, stroke styling and layer structure. |
-| PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to give it a separate cut outline. |
+| `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. The reader supports v1–v6. Saves use the earliest format that preserves all features, including layers, bleed, fitted text and mat photos. |
+| SVG | [Import editable](README.md#import-and-export-svg-paths) keeps supported solid colours, groups and separate objects. Outlines only creates one shape. Export writes paths, converting text and traces. |
+| PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to add an editable outline that moves with the picture. |
 | PDF | Place up to 20 pages as separate pictures on the same sheet. They can overlap. Oversized pages shrink to fit. Rendering is limited to 300 dpi and 6,000 pixels on the longest side. |
 
 [Print or save a PDF](README.md#design-and-print) of the sheet. **Print**
@@ -23,6 +27,7 @@ the sheet unless you enable **Page Setup → Print → Print the cut lines too**
 
 ## Draw and edit
 
+- **File → Recover drafts** [restores unsaved copies](README.md#recent-projects-and-draft-recovery) in separate offline windows.
 - **File → New window** opens an independent, blank design. You can also
   use ⌘⇧N on Mac or Ctrl+Shift+N on Windows and Linux.
 - [AI agents (MCP)](README.md#connect-an-ai-agent-with-mcp) can inspect a
@@ -40,16 +45,17 @@ the sheet unless you enable **Page Setup → Print → Print the cut lines too**
   coordinates in millimetres for precise placement.
 - **Text** uses installed fonts. Adjust size and letter spacing, or
   [curve a single line](README.md#curve-text) up to a full circle in either
-  direction. The text stays editable.
+  direction or [fit text to a custom guide](README.md#fit-text-to-a-custom-path). The text stays editable.
 - **Style** sets fill and line colours independently. Use the picker, hex
   values or swatches. **Select by colour** finds matching objects. Shift-click
   adds matches, and a matching group member selects the whole group.
+  [Merge colours](README.md#merge-colours-and-check-repeated-cuts) replaces exact matches without recolouring siblings.
 
 ## Arrange the page
 
 - **Objects** lists the front object first. Change stacking order, group
   objects or nest groups. Selecting a member selects its outer group.
-  Ungroup it to edit individual parts.
+  [Edit group](README.md#edit-inside-a-group) opens a group to edit its children. Rename, lock or hide objects on the canvas. Hiding preserves output.
 - **Edit** lets you undo, redo and copy between designs in the app.
   **Paste** keeps the original coordinates. **Paste in front** shifts
   the copy 2 mm right and 2 mm up.
@@ -67,13 +73,20 @@ the sheet unless you enable **Page Setup → Print → Print the cut lines too**
 | Task | Where to start |
 | --- | --- |
 | Cut around a picture | [Trace](README.md#check-the-cut) with **Image lines** for interior detail or **Silhouettes** for outside edges. Adjust smoothing and speck removal. Add 0–10 mm of cut padding without resizing the print. |
-| Combine shapes | **Modify → Combine** offers Weld, Intersect, Subtract, Subtract all, Crop and Divide. [Exclude or make a compound path](README.md#make-holes-and-remove-overlaps) to remove overlaps or create holes. **Detach lines** separates outlines. |
+| Combine shapes | [Modify → Combine](README.md#preview-shape-edits) previews Weld, Intersect, Subtract, Subtract all, Crop and Divide. Exclude or make a compound path to remove overlaps or create holes. **Detach lines** separates outlines. |
 | Add a border | **Modify → Offset** adds an inner or outer outline up to 10 mm from a closed shape. Round the corners if needed. Set the original to **Skip** to cut only the new outline. |
-| Fill an area with dots | **Modify → Stipple** fills one closed shape with staggered rows. Set spacing and dot radius. The centres avoid holes, but edges can cross outlines. New dots use Cut and the original keeps its output. |
+| Fill an area with dots | [Modify → Stipple](README.md#preview-shape-edits) previews staggered rows with adjustable spacing and dot radius. Dashed dots mark edge crossings. New dots use Cut and the original keeps its output. |
 | Place holes along edges | [Rhinestones](README.md#make-a-rhinestone-template) spaces holes along outer and inner outlines using a diameter and minimum gap. The original switches to Skip. |
 | Remove excess vinyl | [Weeding](README.md#weed-vinyl) adds a box with optional row and column cuts in clear gaps between objects. |
 
 ## Preview, print and cut
+
+**Sheet checks** includes [duplicate path warnings](README.md#merge-colours-and-check-repeated-cuts)
+and links to the affected objects. [Print bleed, scale measurements and pass review](README.md#check-the-cut)
+separate printed ink from cutter movement. Save [cutter-specific presets](README.md#save-a-material-preset),
+mirror a transfer or [plan plain mats](README.md#plan-a-batch-across-mats)
+with confirmation for each sheet. [Mat photos](README.md#align-a-mat-photo-reference)
+remain reference-only and disable cutter output.
 
 **Cut Preview** shows the mat and red cut paths. Turn off **Show artwork** to
 inspect the paths alone. Each object's output determines what reaches the
@@ -108,7 +121,7 @@ machine.
 
 [Desktop packages](README.md#desktop-releases) target Linux x64, Windows x64
 and macOS on Intel and Apple Silicon. The separate
-[`cameo5a` command line](https://github.com/heydemoura/cameo-craft/blob/main/core/README.md)
-supports `info`, `status`, `stop` and SVG cutting. Running
+[`cameo5a` command line](core/README.md)
+supports `info`, `status`, `stop`, experimental Alpha reports and SVG cutting. Running
 `cameo5a cut design.svg` previews the commands offline. Sending requires
 `--yes`.

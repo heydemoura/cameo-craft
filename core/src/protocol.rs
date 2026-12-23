@@ -65,6 +65,9 @@ impl Status {
     }
 }
 
+/// Provisional diagnostic label. Never use this code to authorise dispatch.
+pub const CANDIDATE_PEN_CODE: i64 = 7;
+
 pub fn tool_name(code: i64) -> &'static str {
     match code {
         0 => "none",
@@ -74,7 +77,7 @@ pub fn tool_name(code: i64) -> &'static str {
         4 => "kraft blade",
         5 => "rotary blade",
         6 => "punch",
-        7 => "pen",
+        CANDIDATE_PEN_CODE => "pen",
         8 => "foil",
         _ => "unknown",
     }
@@ -95,6 +98,17 @@ pub fn parse_numbers(reply: &[u8]) -> Vec<i64> {
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
         .collect()
+}
+
+/// Dimensions from a single complete U reply, in feed and carriage order.
+pub fn parse_mat_units(reply: &[u8]) -> Result<(i64, i64)> {
+    let Some(bytes) = reply.strip_suffix(&[ETX]) else { bail!("Incomplete mat unit reply") };
+    let Some((feed, carriage)) = std::str::from_utf8(bytes)?.split_once(',') else {
+        bail!("Expected two dimensions in the mat unit reply");
+    };
+    let positive = |field: &str| field.trim().parse::<i64>().ok().filter(|&n| n > 0)
+        .ok_or_else(|| anyhow::anyhow!("Invalid dimension in the mat unit reply"));
+    Ok((positive(feed)?, positive(carriage)?))
 }
 
 pub fn mm_to_su(mm: f64) -> i64 {

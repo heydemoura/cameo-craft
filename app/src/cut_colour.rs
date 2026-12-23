@@ -1,5 +1,6 @@
 //! Choose a single colour for the next design cut, independently of selection.
-use super::{CutFilter, Doc, Studio, color, doc::Channel};
+use super::{CutFilter, Doc, Studio, TraceSource, color, doc::Channel};
+use craft::ui::buttons::Button;
 use craft::egui::Ui;
 use craft::theme::variant::Tone;
 use craft::ui::choice::{Segmented, Swatch};
@@ -7,6 +8,7 @@ use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::notices::Notice;
+use craft::ui::runtime::focus::FocusRequest;
 use std::collections::HashSet;
 
 impl CutFilter {
@@ -17,7 +19,7 @@ impl CutFilter {
         }
     }
 
-    fn label(self) -> String {
+    pub(super) fn label(self) -> String {
         let channel = match self.channel() {
             None => return "all colours".into(),
             Some(Channel::Fill) => "fill",
@@ -38,7 +40,7 @@ impl CutFilter {
 }
 
 pub(super) fn controls(ui: &mut Ui, s: &mut Studio) {
-    let enabled = !s.cutting && s.confirm.is_none();
+    let enabled = !s.cutting;
     let entries = [
         Entry::new(None, "All"),
         Entry::new(Some(Channel::Fill), "Fill"),
@@ -73,12 +75,23 @@ pub(super) fn controls(ui: &mut Ui, s: &mut Studio) {
         });
     }
     let paths = s.cut_filter.paths(&s.doc);
-    if !matches!(s.cut_filter, CutFilter::Choose(_)) {
-        let n = paths.len();
-        let noun = if n == 1 { "path" } else { "paths" };
-        Text::new(format!("{} · {n} {noun} in red", s.cut_filter.summary(&s.doc))).show(ui);
-    }
-    if let Some(reason) = s.path_problem(&paths) {
+    let trace_targets = s.preview_trace_targets();
+    if !trace_targets.is_empty() {
+        Notice::new(Tone::Info, "This artwork prints without cutting. Add an outline to cut it.").show(ui);
+        let refocus = s.trace_refocus.take();
+        for (id, name) in trace_targets {
+            ui.push_id(id, |ui| {
+                Text::new(name).elide(craft::ui::display::Elide::Middle).show(ui);
+                let mut button = Button::new("Trace for cutting").enabled(!s.prompt_pending());
+                if refocus == Some(id) {
+                    button = button.request_focus(FocusRequest::Take);
+                }
+                if button.show(ui).clicked() {
+                    s.trace_request = Some(TraceSource::FromPreview(id));
+                }
+            });
+        }
+    } else if let Some(reason) = s.path_problem(&paths) {
         if matches!(s.cut_filter, CutFilter::Choose(_)) {
             Text::new(reason).show(ui);
         } else {

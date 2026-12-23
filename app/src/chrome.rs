@@ -49,6 +49,10 @@ pub(super) enum Action {
     NewWindow,
     #[command(label = "Open…", icon = "folder_open", default = "Cmd+O")]
     Open,
+    #[command(label = "Open recent…")]
+    OpenRecent,
+    #[command(label = "Recover drafts…")]
+    RecoverDrafts,
     #[command(label = "Save", icon = "save", default = "Cmd+S")]
     Save,
     #[command(label = "Save As…", default = "Cmd+Shift+S")]
@@ -69,6 +73,8 @@ pub(super) enum Action {
     Print,
     #[command(label = "Save print sheet as PDF…")]
     SaveSheet,
+    #[command(label = "Export SVG paths…")]
+    SaveSvg,
     #[command(label = "Duplicate", icon = "square_plus", default = "Cmd+D")]
     Duplicate,
     #[command(label = "Mirror horizontally", icon = "flip_horizontal")]
@@ -89,6 +95,8 @@ pub(super) enum Action {
     Reset,
     #[command(label = "AI agents (MCP)")]
     Agents,
+    #[command(label = "Experimental features…")]
+    Experiments,
     #[command(label = "About Cameo Craft")]
     About,
     #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
@@ -111,6 +119,10 @@ pub(super) enum Action {
     Group,
     #[command(label = "Ungroup", default = "Cmd+Shift+G")]
     Ungroup,
+    #[command(label = "Edit group")]
+    EditGroup,
+    #[command(label = "Parent group")]
+    LeaveGroup,
 }
 
 pub(super) fn appearance(mode: Mode) -> RootEnv {
@@ -142,21 +154,24 @@ impl Studio {
         ] {
             set(command.into(), CommandState::new().enabled(!self.preview && enabled));
         }
-        // Menu state refreshes every frame. Group needs two distinct top-level
-        // units, without building every group's full member list.
+        let depth = self.doc.scope.len();
         let mut selection = self.doc.selection();
         let can_group = self.doc.selected.len() > 1 && selection.next().is_some_and(|first| {
-            first.group.is_empty() || selection.any(|s| s.group.first() != first.group.first())
+            first.group.len() == depth || selection.any(|shape| shape.group.get(depth) != first.group.get(depth))
         });
         for (action, enabled) in [
+            (Action::Experiments, !self.cutting),
             (Action::Save, !self.cutting), (Action::SaveAs, !self.cutting), (Action::Setup, !self.cutting),
             (Action::Print, self.print_job.is_none()), (Action::SaveSheet, self.print_job.is_none()),
+            (Action::SaveSvg, !self.preview && crate::svg_io::can_export(&self.doc)),
             (Action::PasteInFront, self.clipboard.can_paste()), (Action::DeselectAll, selected),
             (Action::SelectByColor, !self.doc.shapes.is_empty()), (Action::Duplicate, selected),
             (Action::FlipX, selected), (Action::FlipY, selected), (Action::Front, selected),
             (Action::Forward, selected), (Action::Backward, selected), (Action::Back, selected),
             (Action::Group, can_group),
-            (Action::Ungroup, selected && self.doc.selection().any(|x| !x.group.is_empty())),
+            (Action::Ungroup, selected && self.doc.selection().any(|x| x.group.len() > depth)),
+            (Action::EditGroup, !self.preview && self.doc.selected_group().is_some()),
+            (Action::LeaveGroup, !self.preview && depth > 0),
         ] {
             set(action.into(), CommandState::new().enabled(enabled));
         }
@@ -171,7 +186,7 @@ impl Studio {
     }
 
     pub(super) fn run(&mut self, action: Action) {
-        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Design | Action::Preview | Action::Setup
+        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Setup
             | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
@@ -182,6 +197,8 @@ impl Studio {
             }
             Action::New => return self.new_project(),
             Action::Open => self.ask = Some(Ask::Open),
+            Action::OpenRecent => self.open_recent(),
+            Action::RecoverDrafts => self.offer_drafts_for_ui(),
             Action::Save | Action::SaveAs => return self.save_project(action == Action::SaveAs),
             Action::TraceSelected => {
                 self.trace_request = self.selected_picture().map(|p| TraceSource::Placed(p.id));
@@ -202,6 +219,11 @@ impl Studio {
             Action::Preview => self.set_preview(true),
             Action::Print => self.output_sheet(false),
             Action::SaveSheet => self.output_sheet(true),
+            Action::SaveSvg => {
+                if crate::svg_io::can_export(&self.doc) {
+                    self.ask = Some(Ask::SaveSvg);
+                }
+            }
             Action::Duplicate => self.doc.duplicate_selected(),
             Action::FlipX => self.doc.mirror_selected(true),
             Action::FlipY => self.doc.mirror_selected(false),
@@ -211,6 +233,7 @@ impl Studio {
             Action::Grid => self.view.show_grid = !self.view.show_grid,
             Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
             Action::Agents => self.reveal = Some(super::Panel::Agents),
+            Action::Experiments => self.experiments.open = !self.cutting,
             Action::About => {
                 self.dialogs_host.open(crate::about::dialog());
             }
@@ -231,8 +254,9 @@ impl Studio {
             Action::SelectByColor => {
                 use crate::doc::Channel;
                 let other = if self.channel == Channel::Fill { Channel::Line } else { Channel::Fill };
-                if !self.doc.shapes.iter().any(|x| x.color(self.channel).is_some())
-                    && self.doc.shapes.iter().any(|x| x.color(other).is_some())
+                let mut shapes = self.doc.shapes.iter().filter(|shape| self.doc.in_scope(shape));
+                if !shapes.clone().any(|shape| shape.color(self.channel).is_some())
+                    && shapes.any(|shape| shape.color(other).is_some())
                 {
                     self.channel = other;
                 }
@@ -249,6 +273,18 @@ impl Studio {
                     self.note = "Select two or more objects to group.".into();
                 }
             }
+            Action::EditGroup => {
+                if self.doc.enter_group() {
+                    self.began_group_edit();
+                }
+            }
+            Action::LeaveGroup => {
+                if self.doc.leave_group() {
+                    self.view.cancel_gesture();
+                    self.choose_tool(Tool::Select);
+                    self.note = if self.doc.scope.is_empty() { "Editing the full design.".into() } else { "Editing parent group.".into() };
+                }
+            }
             Action::Ungroup => {
                 if !self.doc.ungroup_selected() {
                     self.note = "The selection has no group to undo.".into();
@@ -256,6 +292,12 @@ impl Studio {
             }
         }
         self.doc.touched();
+    }
+
+    pub(super) fn began_group_edit(&mut self) {
+        self.view.cancel_gesture();
+        self.choose_tool(Tool::Select);
+        self.note = "Editing group. Press Escape for its parent.".into();
     }
 
     /// The Edit menu's clipboard commands (they reach fields first; these run
@@ -400,6 +442,7 @@ fn parse(input: &str) -> Option<Command> {
         "new window" => Command::View(Action::NewWindow),
         "design" => Command::View(Action::Design),
         "cut preview" | "preview" => Command::View(Action::Preview),
+        "experimental" | "experiments" => Command::View(Action::Experiments),
         "agents" | "mcp" => Command::View(Action::Agents),
         "page setup" => Command::View(Action::Setup),
         "print" => Command::View(Action::Print),

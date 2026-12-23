@@ -4,6 +4,10 @@
 //! The v1 records are positional, so changes to their fields or enum order
 //! require a version bump and a reader for the previous layout.
 //! v2 appends CurvedText to Source. Other projects still use v1.
+//! v3 appends layer metadata to the manifest, leaving the object layout intact.
+//! v4 adds a picture source with print bleed and retains the v3 layer section.
+//! v5 adds editable text on a path, with its guide and saved placement.
+//! v6 appends metadata for a locked mat-photo reference after the layer section.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -18,6 +22,7 @@ use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
 
 use crate::doc::{Contour, Doc, Kind, Output, Pt, Rgb, Shape};
+use crate::layers::{Layer, Layers, MAX_NAME};
 use crate::paper::Paper;
 use crate::picture::PictureSpec;
 use crate::regmarks::RegMarks;
@@ -26,7 +31,7 @@ use crate::trace::{Padding, Picture, TraceMode, TraceSpec};
 
 pub const EXT: &str = "cameo";
 const MAGIC: &[u8; 6] = b"CAMEO\0";
-const VERSION: u8 = 2;
+const VERSION: u8 = 6;
 const MAX_MANIFEST: usize = 64 << 20;
 const MAX_IMAGE_BYTES: u64 = 2 << 30;
 
@@ -73,6 +78,15 @@ enum Source {
         threshold: u8, noise: u32, smooth: f64, invert: bool,
     },
     CurvedText { spec: TextSpec, curve: f64 },
+    PictureWithBleed { name: String, image: usize, mm: f64 },
+    TextOnPath { spec: TextSpec, fit: crate::text_path::Fit },
+}
+
+#[derive(Serialize, Deserialize)]
+struct MatPhoto {
+    name: String,
+    image: usize,
+    calibration: Option<crate::mat_photo::Calibration>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -106,8 +120,14 @@ impl Object {
             Kind::Star(n) => Source::Star(*n),
             Kind::Imported(name) => Source::Imported(name.clone()),
             Kind::Path(name) => Source::Path(name.clone()),
+            Kind::Text(spec) if let Some(fit) = &spec.path => {
+                Source::TextOnPath { spec: spec.clone(), fit: fit.clone() }
+            }
             Kind::Text(t) if t.curve != 0.0 => Source::CurvedText { spec: t.clone(), curve: t.curve },
             Kind::Text(t) => Source::Text(t.clone()),
+            Kind::Picture(p) if p.bleed.mm != 0.0 => Source::PictureWithBleed {
+                name: p.name.clone(), image: index(&p.picture, None), mm: p.bleed.mm,
+            },
             Kind::Picture(p) => Source::Picture { name: p.name.clone(), image: index(&p.picture, None) },
             Kind::Trace(t) => Source::Trace {
                 name: t.name.clone(), image: index(&t.picture, Some(&t.contrast)), mode: t.mode,
@@ -131,10 +151,15 @@ impl Object {
             Source::Imported(name) => Kind::Imported(name),
             Source::Path(name) => Kind::Path(name),
             Source::Text(t) => Kind::Text(t),
+            Source::TextOnPath { spec, fit } => Kind::Text(TextSpec { path: Some(fit), ..spec }),
             Source::CurvedText { spec, curve } => Kind::Text(TextSpec { curve, ..spec }),
             Source::Picture { name, image } => {
                 let p = images.get(image).context("Missing picture")?;
-                Kind::Picture(PictureSpec { name, picture: p.picture.clone() })
+                Kind::Picture(PictureSpec { name, picture: p.picture.clone(), bleed: Default::default() })
+            }
+            Source::PictureWithBleed { name, image, mm } => {
+                let p = images.get(image).context("Missing picture")?;
+                Kind::Picture(PictureSpec { name, picture: p.picture.clone(), bleed: crate::bleed::Bleed::with_mm(mm) })
             }
             Source::Trace { name, image, mode, padding_mm, min_contrast, threshold, noise, smooth, invert } => {
                 let p = images.get(image).context("Missing trace image")?;
@@ -164,7 +189,12 @@ impl Object {
 
 impl Project {
     fn version(&self) -> u8 {
-        if self.shapes.iter().any(|s| matches!(s.kind, Source::CurvedText { .. })) { 2 } else { 1 }
+        self.shapes.iter().map(|shape| match shape.kind {
+            Source::TextOnPath { .. } => 5,
+            Source::PictureWithBleed { .. } => 4,
+            Source::CurvedText { .. } => 2,
+            _ => 1,
+        }).max().unwrap_or(1)
     }
 
     // Check before allocating pixel buffers and before replacing a previous
@@ -195,8 +225,11 @@ impl Project {
             ensure!(!s.base.is_empty() && s.base.iter().all(|c| c.len() >= 2 && c.iter().all(point_ok)), "Invalid object outline");
             match &s.kind {
                 Source::Star(n) | Source::Polygon(n) => ensure!((3..=10000).contains(n), "Invalid shape"),
-                Source::Text(t) | Source::CurvedText { spec: t, .. } => {
+                Source::Text(t) | Source::CurvedText { spec: t, .. } | Source::TextOnPath { spec: t, .. } => {
                     ensure!(t.size_mm > 0. && t.size_mm.is_finite() && t.line.is_finite() && t.spacing_mm.is_finite(), "Invalid text settings");
+                    if let Source::TextOnPath { fit, .. } = &s.kind {
+                        ensure!(fit.guide != Some(s.id) && fit.valid() && !t.text.contains(['\r', '\n']), "Invalid text guide");
+                    }
                     if let Source::CurvedText { curve, .. } = &s.kind {
                         ensure!(curve.abs() <= 360. && !t.text.contains(['\n', '\r']), "Invalid text curve");
                     }
@@ -208,6 +241,10 @@ impl Project {
                     ensure!(lo.0 < hi.0 && lo.1 < hi.1, "Invalid trace bounds");
                 }
                 Source::Picture { image, .. } => ensure!(*image < self.images.len(), "Invalid picture source"),
+                Source::PictureWithBleed { image, mm, .. } => {
+                    ensure!(*image < self.images.len(), "Invalid picture source");
+                    ensure!((0.0..=crate::bleed::MAX_MM).contains(mm), "Invalid print bleed");
+                }
                 _ => {}
             }
         }
@@ -225,15 +262,30 @@ pub fn write_checked(
     path: &Path, doc: &Doc, paper: Paper, marks: RegMarks, print_cut_lines: bool, expected: Option<FileStamp>,
 ) -> Result<FileStamp, String> {
     let mut pixels = vec![];
+    let shapes = doc.shapes.iter().map(|s| Object::capture(s, &mut pixels)).collect();
+    let photo = doc.mat_photo.as_ref().map(|photo| {
+        let image = pixels.len();
+        pixels.push(Pixels { picture: photo.picture.clone(), contrast: None });
+        MatPhoto { name: photo.name.clone(), image, calibration: photo.calibration }
+    });
     let project = Project {
         paper: paper.label(), size_mm: paper.area(), inches: paper.inches(), marks, print_cut_lines,
-        shapes: doc.shapes.iter().map(|s| Object::capture(s, &mut pixels)).collect(),
+        shapes,
         images: pixels.iter().map(|p| Image {
             width: p.picture.0.width, height: p.picture.0.height, has_contrast: p.contrast.is_some(),
         }).collect(),
     };
     project.validate().map_err(|e| e.to_string())?;
-    let manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
+    let mut manifest = postcard::to_allocvec(&project).map_err(|e| e.to_string())?;
+    let layers = doc.live_layers();
+    let version = project.version().max(if photo.is_some() { 6 } else if layers.is_empty() { 1 } else { 3 });
+    if version >= 3 {
+        let entries: Vec<_> = layers.iter().collect();
+        manifest = postcard::to_extend(&entries, manifest).map_err(|e| e.to_string())?;
+    }
+    if let Some(photo) = &photo {
+        manifest = postcard::to_extend(photo, manifest).map_err(|e| e.to_string())?;
+    }
     if manifest.len() > MAX_MANIFEST {
         return Err("The project has too many paths to save.".into());
     }
@@ -241,7 +293,7 @@ pub fn write_checked(
     // saved the same project while this one was compressing its images.
     craft::atomic::atomic_write_checked(path, |file| {
         file.write_all(MAGIC)?;
-        file.write_all(&[project.version()])?;
+        file.write_all(&[version])?;
         let mut stream = GzEncoder::new(file, Compression::fast());
         stream.write_all(&(manifest.len() as u32).to_le_bytes())?;
         stream.write_all(&manifest)?;
@@ -295,9 +347,26 @@ fn decode(input: impl Read) -> Result<Contents> {
     let mut manifest = vec![0; len];
     stream.read_exact(&mut manifest)?;
     let (project, rest) = postcard::take_from_bytes::<Project>(&manifest).map_err(|_| anyhow::anyhow!("Invalid project manifest"))?;
-    ensure!(rest.is_empty(), "Unexpected data in project manifest");
-    ensure!(version[0] >= project.version(), "Unsupported content in a v1 project");
+    ensure!(version[0] >= project.version(), "Unsupported content in project version {}", version[0]);
     let paper = project.validate()?;
+    let (layers, rest) = if version[0] >= 3 {
+        read_layers(&project, rest)?
+    } else {
+        (Layers::new(), rest)
+    };
+    let photo: Option<MatPhoto> = if version[0] >= 6 {
+        let (photo, tail): (MatPhoto, _) = postcard::take_from_bytes(rest).context("Invalid mat photo reference")?;
+        ensure!(tail.is_empty(), "Unexpected data in project manifest");
+        let image = project.images.get(photo.image).context("Missing mat photo pixels")?;
+        ensure!(!image.has_contrast, "Invalid mat photo image");
+        if let Some(calibration) = photo.calibration {
+            calibration.fit((image.width.into(), image.height.into())).map_err(anyhow::Error::msg)?;
+        }
+        Some(photo)
+    } else {
+        ensure!(rest.is_empty(), "Unexpected data in project manifest");
+        None
+    };
     let mut images = vec![];
     for image in project.images {
         let pixels = image.width as usize * image.height as usize;
@@ -316,7 +385,26 @@ fn decode(input: impl Read) -> Result<Contents> {
     // Reading through EOF verifies the gzip checksum before the UI replaces the document.
     ensure!(stream.read(&mut [0])? == 0 && stream.into_inner().fill_buf()?.is_empty(), "Unexpected trailing project data");
     let shapes = project.shapes.into_iter().map(|s| s.restore(&images)).collect::<Result<Vec<_>>>()?;
-    Ok((Doc::from_shapes(shapes), paper, project.marks, project.print_cut_lines))
+    let mut doc = Doc::from_shapes(shapes);
+    doc.layers = layers;
+    doc.mat_photo = photo.map(|photo| crate::mat_photo::Reference {
+        name: photo.name, picture: images[photo.image].picture.clone(), calibration: photo.calibration,
+    });
+    Ok((doc, paper, project.marks, project.print_cut_lines))
+}
+
+fn read_layers<'a>(project: &Project, bytes: &'a [u8]) -> Result<(Layers, &'a [u8])> {
+    let (entries, rest) = postcard::take_from_bytes::<Vec<(u64, Layer)>>(bytes).context("Invalid layer metadata")?;
+    let ids: HashSet<_> = project.shapes.iter().flat_map(|shape| std::iter::once(shape.id).chain(shape.group.iter().copied())).collect();
+    let mut layers = Layers::new();
+    for (id, layer) in entries {
+        ensure!(ids.contains(&id), "Layer metadata refers to a missing object or group");
+        ensure!(layer.name.as_ref().is_none_or(|name| !name.trim().is_empty()
+            && name.chars().take(MAX_NAME + 1).count() <= MAX_NAME && !name.chars().any(char::is_control)), "Invalid layer name");
+        ensure!(layers.insert(id, layer).is_none(), "Repeated layer metadata");
+    }
+    layers.retain(|_, layer| *layer != Layer::default());
+    Ok((layers, rest))
 }
 
 #[cfg(test)]
@@ -338,7 +426,7 @@ mod tests {
         d.add(star);
         let spec = TextSpec {
             text: "Málaga".into(), family: "Missing font".into(), style: "Italic".into(),
-            size_mm: 16., spacing_mm: 0.8, line: 1.2, curve: 0.,
+            size_mm: 16., spacing_mm: 0.8, line: 1.2, curve: 0., path: None,
         };
         let text = Shape::new(d.next_id(), Kind::Text(spec), Kind::Ellipse.outline()).unwrap();
         d.add(text);
@@ -364,7 +452,7 @@ mod tests {
         let file = dir.path().join("Curve.cameo");
         let spec = TextSpec {
             text: "Half moon".into(), family: "Missing".into(), style: "Book".into(),
-            size_mm: 14., spacing_mm: 0.5, line: 1.2, curve: -135.,
+            size_mm: 14., spacing_mm: 0.5, line: 1.2, curve: -135., path: None,
         };
         let shape = Shape::new(1, Kind::Text(spec), Kind::Star(5).outline()).unwrap();
         let mut doc = Doc::from_shapes(vec![shape]);
@@ -379,6 +467,43 @@ mod tests {
         let Kind::Text(t) = &mut doc.shapes[0].kind else { panic!() };
         t.curve = f64::NAN;
         assert!(write(&file, &doc, Paper::default(), RegMarks::default(), false).is_err());
+    }
+
+    #[test]
+    fn v3_layers_round_trip_and_leave_legacy_saves_and_output_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Layers.cameo");
+        let save = |doc: &Doc| write(&file, doc, Paper::default(), RegMarks::default(), false).unwrap();
+        let mut label = Shape::drawn(1, Kind::Rect, 5., 8., 22., 12.);
+        label.fill = Some([230, 141, 27]);
+        label.group = vec![8, 9];
+        let mut second = Shape::drawn(2, Kind::Ellipse, 50., 28., 15., 12.);
+        second.group = vec![8];
+        second.output = Output::Skip;
+        let mut doc = Doc::from_shapes(vec![label, second]);
+        save(&doc);
+        let legacy = std::fs::read(&file).unwrap();
+        doc = read(&file).unwrap().0;
+        let contours = doc.cut_contours();
+        let print = |doc: &Doc| crate::print_sheet::sheet_pdf(doc, &Default::default(), 210., 297., false);
+        let pdf = print(&doc);
+        doc.set_layer(8, Layer { name: Some("Sticker sheet".into()), ..Default::default() });
+        doc.set_layer(9, Layer { locked: true, ..Default::default() });
+        doc.set_layer(1, Layer { name: Some("Warm amber".into()), hidden: true, ..Default::default() });
+        assert_eq!(doc.cut_contours(), contours);
+        assert_eq!(print(&doc), pdf);
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap()[MAGIC.len()], 3);
+        let loaded = read(&file).unwrap().0;
+        assert_eq!(loaded.layers, doc.layers);
+        assert_eq!(loaded.shapes, doc.shapes);
+        assert!(loaded.hidden(&loaded.shapes[0]) && loaded.locked(&loaded.shapes[0]));
+        assert!(!loaded.hidden(&loaded.shapes[1]) && !loaded.locked(&loaded.shapes[1]));
+        doc.undo();
+        doc.undo();
+        doc.undo();
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap(), legacy);
     }
 
     #[test]
@@ -412,6 +537,33 @@ mod tests {
         assert_eq!(trace::outline(t).unwrap(), outlines);
         assert_eq!(t.padding.mm, 2.4);
         assert_eq!(loaded.shapes[2].cut_paths(), doc.shapes[2].cut_paths());
+    }
+
+    #[test]
+    fn picture_bleed_round_trips_with_existing_layers_and_keeps_legacy_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Bleed.cameo");
+        let save = |doc: &Doc| write(&file, doc, Paper::default(), RegMarks::default(), false).unwrap();
+        let picture = PictureSpec::new("Label".into(), Raster::from_fn(12, 12, |_, _| [93, 14, 175, 255]));
+        let mut doc = Doc::from_shapes(vec![Shape::new(1, Kind::Picture(picture.clone()), picture.outline()).unwrap()]);
+        doc.set_layer(1, Layer { name: Some("Purple label".into()), ..Layer::default() });
+        save(&doc);
+        let legacy = std::fs::read(&file).unwrap();
+        assert_eq!(legacy[MAGIC.len()], 3);
+        doc.checkpoint();
+        let Kind::Picture(p) = &mut doc.shapes[0].kind else { panic!() };
+        p.bleed.mm = 1.25;
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap()[MAGIC.len()], 4);
+        let reopened = read(&file).unwrap().0;
+        let Kind::Picture(p) = &reopened.shapes[0].kind else { panic!() };
+        assert_eq!(p.bleed.mm, 1.25);
+        assert_eq!(p.picture.0.as_ref(), picture.picture.0.as_ref());
+        assert_eq!(reopened.shapes[0].world(), doc.shapes[0].world());
+        assert_eq!(reopened.layers, doc.layers);
+        doc.undo();
+        save(&doc);
+        assert_eq!(std::fs::read(&file).unwrap(), legacy);
     }
 
     #[test]

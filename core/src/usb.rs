@@ -168,7 +168,9 @@ impl Cutter {
         let deadline = Instant::now() + Duration::from_secs(4 * 3600);
         loop {
             self.check_cancel(true)?;
-            match self.status().context(RESET)? {
+            let status = self.status().context(RESET)?;
+            self.check_cancel(true)?;
+            match status {
                 Status::Ready => return Ok(()),
                 Status::Busy if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(200))

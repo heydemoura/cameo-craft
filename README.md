@@ -18,7 +18,7 @@ Craft UI kit (craft-libs).
 Draw or trace artwork, curve text, nest designs on a sheet and preview
 cuts by colour. For stickers, [print and cut with four registration marks](#print-and-cut-on-a-cameo-5-alpha).
 
-[Included features](FEATURES.md) · [Roadmap](ROADMAP.md)
+[Included features](FEATURES.md) · [Roadmap](ROADMAP.md) · [Experimental checklist](EXPERIMENTAL.md) · [Competitor research](COMPETITORS.md)
 
 - `app/` contains the desktop app for drawing, printing, tracing and cutting.
 - `core/` — the `cameo5a` crate for USB and Bluetooth links, job building
@@ -27,6 +27,21 @@ cuts by colour. For stickers, [print and cut with four registration marks](#prin
 Design cuts go through `CutFilter::try_paths`. The Alpha uses `job::build`
 or `job::build_registered` and the `protocol::pack` allowlist. The CAMEO 2
 uses `usb::build` with a separate, fixed set of single-tool commands.
+
+## Experimental features
+
+Cameo Craft 0.3.0 includes workflows awaiting manual testing. Choose
+**Help → Experimental features** from Design or Cut Preview, or enter
+`experimental` in the Design command field. Select a category to see the
+checks. **Copy checklist** copies the complete Markdown list for recording
+results. The same list is available offline with `cameo-craft --experimental`.
+The app stores no test results and sends no reports.
+
+Use copies of projects and scrap stock. Sketch assignments block design
+dispatch, and a mat photo disables cutter output. The Alpha’s 12 × 24 mat
+requires a manual size check. [Compare Alpha reports offline](core/README.md#collecting-alpha-hardware-evidence)
+to review the long mat and holder 2 without starting a cut.
+Hardware comparisons never change the device checks.
 
 ## Design and print
 
@@ -65,7 +80,7 @@ swatch. Shift-click another swatch to add matching objects.
 Choose **Add image** next to **Open** in Design, or choose **File → Add image
 or PDF**. You can also open artwork with **⌘O** (Ctrl+O elsewhere) or drop an
 image, PDF or SVG onto the page. Images and PDF pages
-are placed for printing. SVGs open as paths. Set vector fills and lines in
+are placed for printing. Set vector fills and lines in
 **Properties → Style**: click the colour well to open the colour picker
 (drag in the colour area or hue strip, set H S B, or type a hex code), or
 click a swatch. Colours you make join the swatches. Choose **Print** (⌘P on Mac, Ctrl+P elsewhere)
@@ -76,6 +91,41 @@ paper and actual size to preserve dimensions.
 For a full-page sticker sheet, place it first and then enable registration marks.
 White and transparent image margins can extend into the hatched areas. If the
 artwork itself overlaps a reserved area, the app tells you which object to move.
+
+## Merge colours and check repeated cuts
+
+In **Properties → Style**, choose Fill or Line, then expand **Merge colours**.
+Pick the exact colour to replace and its destination. Check the number of
+objects before applying. The change affects printed artwork and colour filters
+across the current group, or the whole design when outside a group. Hidden
+objects and locked groups stay unchanged. Open a group to edit the unlocked
+siblings of a locked object. One Undo restores the colours.
+
+**Sheet checks** flags repeated whole paths in the active colour before
+extra passes. It compares vertices at cutter precision in design coordinates,
+including reversed paths and closed loops starting at different corners.
+It does not check partial overlaps or differently sampled curves. **Locate
+object** takes you to the repeated object. Intentional repeats remain in the job.
+
+For an offline example, choose **Import editable** on [stacked.svg](examples/stacked.svg).
+Expect five paths and one duplicate warning. In Cut Preview, choose the blue
+fill. Expect two paths and no warning. Return to Design, replace red with
+yellow and check that exactly two objects change. Undo once.
+
+## Import and export SVG paths
+
+Open or drop an SVG to review its physical size, groups and solid colours.
+**Import editable** keeps separate vector objects, nested groups, solid fills
+and solid strokes. Choose **Outlines only** to bring all paths in as one
+object. The import dialog lists unsupported content and conversions before
+adding anything. Convert SVG text to paths in the source editor if you need
+its outlines.
+
+**File → Export SVG paths** writes vector artwork at the page’s physical size.
+Text and traces become paths. Pictures, registration marks, cut settings,
+and project-only editing controls stay in the Cameo Craft project. Shapes
+with neither fill nor stroke export with a black line so their paths remain
+visible. Save a `.cameo` file to keep the editable project and artwork together.
 
 ## Connect an AI agent with MCP
 
@@ -127,9 +177,38 @@ It draws a badge, traces a heart and checks both edits.
 uv run examples/mcp_check.py /path/to/cameo-craft
 ```
 
+## Recent projects and draft recovery
+
+Use **File → Open recent** to reopen a project you opened or saved.
+While you edit, each window keeps its own local draft. After an interruption,
+choose **Recover** to open an unsaved copy. The original project stays in
+place. The recovery dialog shows when the draft was written and when its
+original was last saved. Use **File → Recover drafts** to return later, or open
+a new window to recover another draft beside the first.
+
+**Discard** removes the selected draft from recovery. Saving a project or
+choosing **Don’t Save** when closing clears that window’s draft. Restored
+copies open offline with agent sharing off.
+
+## Edit inside a group
+
+Select a group in **Objects** and choose **Edit group**. Use its disclosure
+arrow to browse its contents, or open a nested group to work one level deeper.
+Selection and stacking shortcuts apply to the children of the open group.
+Choose **Parent group** or press Escape to return to the previous level.
+
+Use a row’s **More** menu or right-click it to rename, lock editing or hide it
+on the canvas. Locks also protect objects through their parent groups. To work
+on unlocked siblings of a locked object, open its group from the row menu.
+Hidden objects stay in print and cut output and are listed in **Cut Preview**.
+
+Design shows the group you are editing. Cut Preview and the print sheet
+still include the full design.
+
 ## Edit points
 
-Choose **Draw → Edit points** (**N**) and select one ungrouped vector shape.
+Choose **Draw → Edit points** (**N**) and select one vector shape. If it
+belongs to a group, open that group first.
 Drag a square to move it, or click an edge to add a point. For precise placement,
 select a point and enter **X** and **Y** in millimetres under **Properties**.
 The arrow keys move it 1 mm, or 10 mm with Shift. **Delete** removes the
@@ -148,23 +227,51 @@ Select a single line of text. Under **Properties → Transform**, scroll to
 resets the curve. Increase letter spacing if characters touch.
 
 Curves keep the text, font and spacing editable. Printing and cutting use
-the same outlines. Projects with curved text use the new v2 format and
-need a version of Cameo Craft with this feature. Existing v1 files open
-as before, and designs without curves still save as v1.
+the same outlines. Curved text needs at least project format v2. Cameo Craft 0.3.0 opens v1–v6
+and uses the earliest format that can preserve each design. Layer metadata
+needs v3, print bleed v4, text on a guide v5 and mat photos v6.
+
+### Fit text to a custom path
+
+Select a single-line text object, open **Properties → Transform**, and
+choose **Fit to path**. Click a line or vector outline on the canvas. Edit
+the words in the same Text field after fitting them. The guide stays a
+separate object with its own print and cut settings.
+
+Choose the side and direction in Properties. Drag the round handle along
+the guide to set the start, or Shift-click it to reverse the direction.
+Drag the square handle to change the baseline offset or cross to the
+other side. The inspector shows both distances and warns if a label
+extends past the guide or uses a substitute font. **Convert to outlines**
+keeps the lettering as an ordinary vector shape.
+
+A saved project keeps its words, placement and guide. If the guide goes
+away, choose another guide or keep the saved curve. The lettering remains
+editable either way.
 
 ## Check the cut
 
+When **Sheet checks** lists a print or cut issue, choose **Locate object** to
+find it in Design. The same checks appear in **Page Setup** and **Cut Preview**
+with machine readiness shown separately. Advice about open lines leaves the
+design editable and does not block an intentional line cut.
+
 Select a placed picture and choose **Trace for cutting** to add an aligned
-outline. For a standalone trace, use **File → Trace image**. Both offer two choices.
+outline. **Cut Preview** also offers **Trace for cutting** when the sheet has
+eligible print-only pictures and no blade paths. The picture and its new
+cut line move together, and one Undo removes the cut line. For a standalone
+trace, use **File → Trace image**. Both commands offer two choices.
 
 - **Image lines** includes interior details, such as the centre of a flower.
 - **Silhouettes** follows the outside of each separate object and leaves holes
   and interior details uncut. Use artwork with a transparent or plain background.
   Touching objects can share an outline.
 
-To change the mode, select the trace in Objects and open **Properties → Transform**.
-In Silhouettes, lower **Minimum contrast** to include fainter colours or increase it
-to exclude background noise. Group the trace with the picture to move them together.
+To change the mode or padding, select the group in Design and open
+**Properties → Transform → Edit cut line**. Use **Detach cut line** to edit
+the objects independently. For a standalone trace, select it and open
+**Properties → Transform**. In Silhouettes, lower **Minimum contrast** to
+include fainter colours or increase it to exclude background noise.
 
 Use **Cut padding** in either trace mode to leave a margin around the artwork.
 Drag the slider or type a distance from 0 to 10 mm. The red guide follows the
@@ -173,7 +280,28 @@ Nearby outlines in the same trace can join when their margins overlap. In
 **Image lines**, padding also shrinks holes. You can adjust the margin again
 in **Cut Preview**. For multiple traces, select the one you want in Design first.
 
-Use **Cut Preview** to see the mat, red cut paths and Send controls. Turn off
+Use **Print bleed** beside **Cut padding** to extend a picture’s edge
+colours into the surrounding transparent or white areas. Enclosed details
+keep their original colours. The amber guide shows the extra
+ink. The PDF prints it in the artwork’s own colours. Bleed leaves the blade
+path in place. Cut padding changes the blade path independently. The sheet
+checks flag any added ink that crosses a reserved registration area.
+
+In **Page Setup → Print**, choose **Save scale check PDF** for a sheet with
+horizontal and vertical measurement lines. Print it at actual size (100%)
+and measure both lines between the tick centres before printing the design.
+Expand **Check print scale** and enter the horizontal and vertical lengths
+in millimetres. Match the target printed on the PDF (50 or 100 mm).
+The readout compares the two axes independently. A 95 mm measurement on
+the 100 mm target shows 95%. Readings clear on a change of paper size
+or project and never adjust artwork, print settings or cutter coordinates.
+
+Use **Cut Preview** to see the mat and red cut paths. **Passes** lists the
+blade passes in send order and shows each path count and the total number of
+traversals. Select a pass to emphasize its paths. Select an excluded colour,
+Sketch, Skip, or Print only row to see its dashed outline. The destination
+and Send controls are pinned at the bottom of the panel. Changes to the job
+close an open confirmation, so review the updated passes before sending. Turn off
 **Show artwork** to inspect just the paths. Pictures and objects set to Skip
 stay out of the cut. **Design** returns to your page.
 
@@ -193,6 +321,43 @@ settings, print sheet and saved file unchanged. If you remove the chosen
 colour in Design, pick a new swatch or **All** before sending. New and
 opened projects start on **All**.
 
+## Plan a batch across mats
+
+In **Cut Preview → Batch mats**, choose one material or split by fill or
+line colour. Set the number of copies and choose **Plan mats**. With saved
+material presets, **Pack by assigned material** combines colours assigned
+to the same preset. Linked objects and groups move as a piece. Colours in
+one linked piece must use the same preset when packing by material.
+
+Select a mat to see its placement, choose its mirror and material settings,
+or step through its cut order. **Cut inside loops first** puts strictly
+nested closed paths before their enclosing paths. The plan uses temporary
+positions. Printing and the design continue to use the original positions.
+
+Review and confirm each mat separately after loading its material. After a
+finished mat the next pending one is selected. **Cancel batch** keeps
+unsent mats in the list and stops the current transfer or cut using the
+cutter's normal stop control. Registered sheets use their printed positions
+and the regular **Send to machine** workflow.
+
+## Save a material preset
+
+In **Cut Preview → Material**, choose the cutter and adjust depth, force,
+speed, passes and the applicable options under **More**. Use **Save as preset**
+to name those settings. Saved presets appear for the matching cutter and
+blade when you restart. Use **Save a copy** to keep a variation and **Revert**
+to restore the selected preset after an edit. Applying a preset changes the
+working settings. Sending still needs its own confirmation.
+
+Use **Test cut** on unmarked stock to try the current settings. Check the
+result before saving. For a registered Alpha sheet, **Read marks** replaces
+the test cut. For a CAMEO 2, set the shown blade depth by hand.
+
+For heat-transfer material, check the orientation and use **Mirror cut left
+to right** if needed. The red paths show the planned cut, reflected across
+the centre of the active paths. The editable artwork and print sheet keep
+their positions. Registered cuts use their printed positions.
+
 ## Weed vinyl
 
 Select the objects to cut and open **Properties → Modify → Weeding**.
@@ -207,18 +372,27 @@ form one editable object. They stay off the print unless you print cut
 lines. Review them in **Cut Preview**. If you move the artwork, move the
 box with it or make a new one. Undo removes the entire box in one step.
 
-## Make holes and remove overlaps
+## Preview shape edits
 
-Select closed vector shapes with the same machine output and open **Modify → Combine**.
+Select a closed shape and open **Properties → Modify → Stipple**. Choose
+**Preview dots** to adjust the centre spacing and dot radius. Dashed dots
+cross an outside edge or the edge of a hole. **Add dots** adds Cut paths
+and keeps the source shape. **Cancel** or Escape closes the preview.
+
+Select closed vector shapes and use **Properties → Modify → Combine** to
+preview a Boolean edit. If the inputs have different machine outputs, choose
+the output for the result before applying.
 
 - **Make compound path** keeps all outlines as one shape. Nested outlines
   make transparent holes. **Detach lines** separates the outlines again.
 - **Exclude** works on two shapes. It removes the shared area and redraws
   the edges around the remaining pieces.
 
-Both actions take the front shape’s fill, line and position in the stack.
-Text becomes outlines. Undo once to restore the originals. Pictures, traces
-and open lines are excluded. Use **Cut Preview** to check the outlines.
+Compound path and Exclude take the front shape’s fill, line and position in
+the stack. These actions convert text to outlines and require closed vector
+paths. Printing and cutting use the design as it was before the preview
+until you apply the edit. Undo once to restore the original selection and
+its output assignments.
 
 ## Choose a machine
 
@@ -255,6 +429,8 @@ still needs verification. Use a USB data cable and close other cutter apps.
 Use a manual blade, speed 1–10 and force 1–33. Set the displayed blade
 depth on the tool. The app cannot adjust it or check which tool is fitted.
 Use plain cuts with registration marks off. Start with **Test cut** on scrap.
+When the USB transfer finishes, inspect the sample on the cutter. The transfer
+status reports data delivery and the cutter's reported readiness.
 
 **Ready does not verify the mat or home position.** Before every cut, check
 that the mat is loaded, the carriage is parked left and the blade is set.
@@ -297,6 +473,30 @@ object shows the hole count in **Objects**. The holes cut without adding
 ink to your print. Check them in **Cut Preview** with **Show artwork**
 off. To try another size or spacing, **Undo** once and create the template
 again. Resizing the finished template also scales its holes.
+
+## Align a mat photo reference
+
+In **Design → Page Setup → Mat photo reference**, open an ordinary photo
+of a measured rectangle on your mat. **Save calibration grid** creates an
+A4 grid with corner and centre crosses. Print at actual size, measure the
+rectangle and note where the first cross sits relative to the mat's origin.
+Set those measurements and pick the four corners clockwise from top left,
+then the centre. Use **Enter photo coordinates** for keyboard entry in pixels.
+A steep camera angle or lens distortion may require retaking
+the photo straight above the mat.
+
+Cameo Craft fits the corners and checks the centre independently. It rejects
+an error above 0.75 mm at any of the marks. A successful alignment shows
+the scale and measured errors. **Show locked photo** toggles the reference.
+The project saves the photo and calibration, and PDF output uses only the
+regular artwork and print settings.
+
+Cutter output for mat-photo projects remains disabled pending a physical
+accuracy check. For that check, use the calibration grid and record the
+distance from each corner and centre cross to its measured machine mark.
+The acceptance threshold is **1.0 mm maximum** across the five points.
+Record the cutter, mat, measured width and height, the five distances and
+the photo.
 
 ## Nest designs on the page
 
@@ -341,8 +541,10 @@ includes four desktop packages and `SHA256SUMS.txt`.
 | `Cameo-Craft-macos-arm64.zip` | macOS app for Apple Silicon |
 | `Cameo-Craft-macos-x86_64.zip` | macOS app for Intel |
 
-Each archive includes the licences, this README, the [feature guide](FEATURES.md)
-and the [roadmap](ROADMAP.md). The Windows executable is unsigned. The
+Each archive includes the licences, this README, the [feature guide](FEATURES.md),
+the [roadmap](ROADMAP.md), the [experimental checklist](EXPERIMENTAL.md),
+[research notes](COMPETITORS.md) and a [sample SVG](examples/stacked.svg).
+The Windows executable is unsigned. The
 desktop packages omit the separate `core` CLI.
 
 ### Preparing a release

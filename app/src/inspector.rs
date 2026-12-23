@@ -18,6 +18,7 @@ use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, FieldGroup, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
+use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::sections::Section;
 use craft::ui::choice::Switch;
@@ -89,6 +90,7 @@ impl Studio {
 /// The same physical clearance control in Properties and Cut Preview.
 /// Padding is downstream of tracing, so changing it never reprocesses pixels.
 pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
+    let locked = s.doc.shapes.iter().find(|shape| shape.id == id).is_some_and(|shape| s.doc.locked(shape));
     let mut value = mm;
     let mut gesture = None;
     FieldGroup::new("Trace clearance").labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -100,12 +102,12 @@ pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
                 .step(0.1)
                 .typed_decimals(2)
                 .field_decimals(FieldDecimals::AtMost(2))
-                .enabled(!s.cutting)
+                .enabled(!s.cutting && !locked)
                 .show(ui);
             gesture = out.edit.events.iter().find_map(EditEvent::id);
         });
     });
-    if value != mm && value.is_finite() {
+    if !locked && value != mm && value.is_finite() {
         // Begin can precede the first changed value. Only coalesce updates
         // of the same gesture, never the preceding Trace command.
         let new_step = gesture.is_none() || gesture != s.padding_gesture;
@@ -126,34 +128,36 @@ pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
     }
 }
 
-// ---------------------------------------------------------------- Objects
-
-/// One row of the Objects tree: a whole unit (a shape, or an outer group).
-struct Unit {
-    /// The outer group's id, or `None` for a loose shape.
-    group: Option<u64>,
-    /// Member shape ids, frontmost first.
-    members: Vec<u64>,
-}
-
-/// The document's units, frontmost first.
-fn units_front_first(s: &Studio) -> Vec<Unit> {
-    let mut out: Vec<Unit> = vec![];
-    let mut at: HashMap<u64, usize> = HashMap::new();
-    for sh in s.doc.shapes.iter().rev() {
-        match sh.group.first() {
-            Some(&g) => match at.get(&g) {
-                Some(&i) => out[i].members.push(sh.id),
-                None => {
-                    at.insert(g, out.len());
-                    out.push(Unit { group: Some(g), members: vec![sh.id] });
-                }
-            },
-            None => out.push(Unit { group: None, members: vec![sh.id] }),
-        }
+pub(super) fn bleed_field(ui: &mut Ui, s: &mut Studio, id: u64) {
+    let Some(shape) = s.doc.shapes.iter().find(|shape| shape.id == id) else { return };
+    let Kind::Picture(p) = &shape.kind else { return };
+    let before = p.bleed.mm;
+    let enabled = !s.cutting && !s.doc.locked(shape);
+    let mut mm = before;
+    let mut gesture = None;
+    FieldGroup::new("Print edge colour").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Print bleed").show(ui, |ui, _| {
+            let out = SliderField::new("Print bleed", Bind::bound(&mut mm), 0.0..=crate::bleed::MAX_MM)
+                .layout(SliderFieldLayout::Inline).field_sizing(Sizing::Content)
+                .unit("mm").step(0.25).typed_decimals(2).field_decimals(FieldDecimals::AtMost(2))
+                .enabled(enabled).show(ui);
+            gesture = out.edit.events.iter().find_map(EditEvent::id);
+        });
+    });
+    if enabled && mm != before && (0.0..=crate::bleed::MAX_MM).contains(&mm) {
+        let new_step = gesture.is_none() || gesture != s.bleed_gesture;
+        s.bleed_gesture = gesture;
+        s.edit_step(new_step, |doc| {
+            doc.checkpoint();
+            if let Some(Shape { kind: Kind::Picture(p), .. }) = doc.shapes.iter_mut().find(|shape| shape.id == id) {
+                p.bleed = crate::bleed::Bleed::with_mm(mm);
+            }
+        });
     }
-    out
+    Text::new(format!("{}. Amber shows added ink. The blade path stays put.", crate::experimental::BLEED.label("Print bleed"))).shade(Shade::Muted).show(ui);
 }
+
+// ---------------------------------------------------------------- Objects
 
 fn glyph(kind: &Kind) -> &'static str {
     match kind {
@@ -172,14 +176,24 @@ fn glyph(kind: &Kind) -> &'static str {
 /// The output of some shapes as the tree writes it: one label, or "Mixed".
 fn output_label<'a>(shapes: impl Iterator<Item = &'a Shape>) -> &'static str {
     let mut seen: Option<Output> = None;
+    let mut has_picture = false;
     for s in shapes {
+        if matches!(s.kind, Kind::Picture(_)) {
+            has_picture = true;
+            continue;
+        }
         match seen {
             None => seen = Some(s.output),
             Some(o) if o != s.output => return "Mixed",
             _ => {}
         }
     }
-    seen.unwrap_or_default().label()
+    seen.map_or(if has_picture { "Print only" } else { "" }, Output::label)
+}
+
+fn row_status(output: &str, locked: bool, hidden: bool) -> String {
+    [locked.then_some("Locked"), hidden.then_some("Hidden on canvas"), Some(output)]
+        .into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// The rows of the Objects tree: units front first, members under open groups.
@@ -221,58 +235,75 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         Text::new("Draw a shape or drop an image, PDF or SVG onto the page.").shade(Shade::Muted).show(ui);
         return;
     }
-    let units = units_front_first(s);
-    let shape = |id: u64| s.doc.shapes.iter().find(|x| x.id == id);
-    let mut rows = Rows { rows: vec![], names: vec![], open: vec![] };
-    // what each row shows: icon, label, output
-    let mut look: HashMap<u64, (&'static str, String, &'static str)> = HashMap::new();
-    let mut members_of: HashMap<u64, Vec<u64>> = HashMap::new();
-    let mut picked: Vec<u64> = vec![];
-    for u in &units {
-        let members: Vec<&Shape> = u.members.iter().filter_map(|m| shape(*m)).collect();
-        let Some(first) = members.first() else { continue };
-        let selected = u.members.iter().all(|m| s.doc.is_selected(*m));
-        match u.group {
-            None => {
-                rows.rows.push((first.id, 0, false));
-                rows.names.push(first.name());
-                rows.open.push(false);
-                look.insert(first.id, (glyph(&first.kind), first.name(), output_label(std::iter::once(*first))));
-                if selected {
-                    picked.push(first.id);
-                }
+    let objects_id = ui.make_persistent_id("objects-tree");
+    // In isolation, a focused tree uses Escape to go up instead of deselecting rows.
+    if craft::ui::runtime::focus::focused_rec(ui.ctx()).is_some_and(|rec| rec.stop.root == objects_id) {
+        s.cancel_edit_on_escape(ui.ctx());
+        s.cancel_guide_on_escape(ui.ctx());
+        s.leave_group_on_escape(ui.ctx());
+    }
+    let mut children: HashMap<Option<u64>, Vec<u64>> = HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut groups: HashMap<u64, Vec<&Shape>> = HashMap::new();
+    let mut leaves = HashMap::new();
+    for shape in s.doc.shapes.iter().rev().filter(|shape| s.doc.in_scope(shape)) {
+        let mut parent = None;
+        for &group in &shape.group[s.doc.scope.len()..] {
+            groups.entry(group).or_default().push(shape);
+            if seen.insert(group) {
+                children.entry(parent).or_default().push(group);
             }
-            Some(g) => {
-                let open = s.expanded.contains(&g);
-                let name = format!("Group · {}", members.len());
-                rows.rows.push((g, 0, true));
-                rows.names.push(name.clone());
-                rows.open.push(open);
-                look.insert(g, ("layers", name, output_label(members.iter().copied())));
-                members_of.insert(g, u.members.clone());
-                if selected {
-                    picked.push(g);
-                }
-                if open {
-                    for m in &members {
-                        rows.rows.push((m.id, 1, false));
-                        rows.names.push(m.name());
-                        rows.open.push(false);
-                        look.insert(m.id, (glyph(&m.kind), m.name(), output_label(std::iter::once(*m))));
-                    }
-                }
+            parent = Some(group);
+        }
+        children.entry(parent).or_default().push(shape.id);
+        leaves.insert(shape.id, shape);
+    }
+    let mut rows = Rows { rows: vec![], names: vec![], open: vec![] };
+    let mut look: HashMap<u64, (&'static str, String, String)> = HashMap::new();
+    let mut members_of: HashMap<u64, Vec<u64>> = HashMap::new();
+    let mut picked = vec![];
+    let mut todo: Vec<(u64, usize)> = children.remove(&None).unwrap_or_default().into_iter().rev().map(|id| (id, 0)).collect();
+    while let Some((id, depth)) = todo.pop() {
+        if let Some(members) = groups.get(&id) {
+            let open = s.expanded.contains(&id);
+            let name = s.doc.layer_name(id).map_or_else(|| format!("Group · {}", members.len()), str::to_owned);
+            rows.rows.push((id, depth, true));
+            rows.names.push(name.clone());
+            rows.open.push(open);
+            let status = row_status(output_label(members.iter().copied()),
+                members.iter().any(|shape| s.doc.locked(shape)), members.iter().all(|shape| s.doc.hidden(shape)));
+            look.insert(id, ("layers", name, status));
+            members_of.insert(id, members.iter().map(|shape| shape.id).collect());
+            if depth == 0 && members.iter().all(|shape| s.doc.is_selected(shape.id)) {
+                picked.push(id);
+            }
+            if open && let Some(child_ids) = children.get(&Some(id)) {
+                todo.extend(child_ids.iter().rev().map(|&child| (child, depth + 1)));
+            }
+        } else if let Some(shape) = leaves.get(&id) {
+            let name = s.doc.object_name(shape);
+            rows.rows.push((id, depth, false));
+            rows.names.push(name.clone());
+            rows.open.push(false);
+            let status = row_status(output_label(std::iter::once(*shape)), s.doc.locked(shape), s.doc.hidden(shape));
+            look.insert(id, (glyph(&shape.kind), name, status));
+            if depth == 0 && s.doc.is_selected(id) {
+                picked.push(id);
             }
         }
     }
     let before = picked.clone();
     let mut sel = Selection::new(picked, before.first().copied(), before.first().copied());
     let out = List::<u64>::new("Objects")
+        .id(objects_id)
         .tree(true)
+        .rename(true)
+        .row_menu()
         .natural_height(true)
         .select(SelectMode::Multi)
         .selection(Bind::bound(&mut sel))
         .show_items(ui, &rows, &mut |key, _| {
-            let (g, name, output) = look.get(key).cloned().unwrap_or(("layers", String::new(), ""));
+            let (g, name, output) = look.get(key).cloned().unwrap_or_default();
             let at = rows.index_of(key).unwrap_or(0);
             let row = ListRow::new(name).depth(rows.rows[at].1).icon(icon(g).into()).trailing(output);
             if rows.rows[at].2 { row.group(rows.open[at]) } else { row }
@@ -287,7 +318,7 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         }
     }
     if sel.items != before {
-        // a group row or any member row selects the whole outer group
+        // A row selects its direct child unit in the current editing scope.
         let mut ids: Vec<u64> = vec![];
         for k in &sel.items {
             match members_of.get(k) {
@@ -299,23 +330,76 @@ pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
         s.doc.complete_groups();
         s.doc.touched();
     }
+    for event in &out.events {
+        if let CollectionEvent::Rename(EditEvent::Commit { after, .. }) = event {
+            let mut details = s.doc.layers.get(&after.key).cloned().unwrap_or_default();
+            let name: String = after.name.trim().chars().filter(|c| !c.is_control()).take(crate::layers::MAX_NAME).collect();
+            details.name = (!name.is_empty()).then_some(name);
+            s.doc.set_layer(after.key, details);
+        }
+    }
+    if let Some(id) = out.menu.as_ref().map(|request| request.key) {
+        let mut details = s.doc.layers.get(&id).cloned().unwrap_or_default();
+        let mut entries = vec![
+            Entry::new("rename", "Rename"),
+            Entry::new("lock", if details.locked { "Unlock editing" } else { "Lock editing" }),
+            Entry::new("hide", if details.hidden { "Show on canvas" } else { "Hide on canvas only" }),
+        ];
+        if !details.locked && rows.index_of(&id).is_some_and(|at| rows.rows[at].1 == 0 && rows.rows[at].2) {
+            entries.push(Entry::new("edit", "Edit group"));
+        }
+        match Menu::context("Object options", &out.response).pick(ui, &entries).picked {
+            Some("rename") => craft::ui::contract::request_rename(ui.ctx(), out.response.id, &id),
+            Some("lock") => {
+                details.locked = !details.locked;
+                s.doc.set_layer(id, details);
+                s.view.cancel_gesture();
+            }
+            Some("hide") => {
+                details.hidden = !details.hidden;
+                s.doc.set_layer(id, details);
+                s.view.cancel_gesture();
+            }
+            Some("edit") if s.doc.open_group(id) => s.began_group_edit(),
+            _ => {}
+        }
+    }
 }
 
 /// The Objects footer: stacking order, then Group and Ungroup.
 pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
     let any = !s.doc.selected.is_empty();
-    let grouped = s.doc.selection().any(|x| !x.group.is_empty());
+    let grouped = s.doc.selection().any(|x| x.group.len() > s.doc.scope.len());
     let units = s.doc.units().len();
-    for (action, glyph) in [
-        (Action::Back, "align_edge_bottom"),
-        (Action::Backward, "arrow_down"),
-        (Action::Forward, "arrow_up"),
-        (Action::Front, "align_edge_top"),
-    ] {
-        IconButton::command(icon(glyph), action).enabled(any).show(ui);
-    }
-    Button::command(Action::Group).enabled(units >= 2).show(ui);
-    Button::command(Action::Ungroup).enabled(grouped).show(ui);
+    craft::ui::layout_components::Stack::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            for (action, glyph) in [
+                (Action::Back, "align_edge_bottom"),
+                (Action::Backward, "arrow_down"),
+                (Action::Forward, "arrow_up"),
+                (Action::Front, "align_edge_top"),
+            ] {
+                IconButton::command(icon(glyph), action).enabled(any).show(ui);
+            }
+            Button::command(Action::Group).enabled(units >= 2).show(ui);
+            Button::command(Action::Ungroup).enabled(grouped).show(ui);
+        });
+        if !s.doc.scope.is_empty() || s.doc.selected_group().is_some() {
+            Row::new().wrap(true).show(ui, |ui, _| {
+                if !s.doc.scope.is_empty() {
+                    Button::command(Action::LeaveGroup).show(ui);
+                }
+                if s.doc.selected_group().is_some() {
+                    Button::command(Action::EditGroup).show(ui);
+                }
+                if !s.doc.scope.is_empty() {
+                    let name = s.doc.scope.last().and_then(|&id| s.doc.layer_name(id));
+                    let scope = crate::experimental::GROUPS.label(&name.map_or_else(|| "Editing group".into(), |name| format!("Editing {name}")));
+                    Text::new(scope).elide(Elide::End).shade(Shade::Muted).show(ui);
+                }
+            });
+        }
+    });
 }
 
 // ---------------------------------------------------------------- Design
@@ -323,7 +407,7 @@ pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
 fn point_panel(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Edit points").show(ui, |ui, _| {
         let single = s.doc.selection().next().filter(|_| s.doc.selected.len() == 1);
-        if let Some(shape) = single.filter(|shape| crate::canvas::points::editable(shape)) {
+        if let Some(shape) = single.filter(|shape| crate::canvas::points::editable(shape, &s.doc.scope)) {
             Text::new(shape.name()).role(TypeRole::Title).elide(Elide::Middle).show(ui);
             if let Some((index, count, (x, y))) = s.view.points.details(&s.doc) {
                 Text::new(format!("Point {index} of {count}")).role(TypeRole::BodyStrong).show(ui);
@@ -344,7 +428,7 @@ fn point_panel(ui: &mut Ui, s: &mut Studio) {
                 Text::new("Click a point to edit its position or remove it. Zoom in to separate nearby points.").shade(Shade::Muted).show(ui);
             }
         } else {
-            Text::new("Choose one ungrouped vector shape. Text, pictures and live traces keep their own editing tools.").shade(Shade::Muted).show(ui);
+            Text::new("Choose one vector shape. Open its group first if needed. Text, pictures and live traces keep their own editing tools.").shade(Shade::Muted).show(ui);
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Delete point").enabled(s.view.points.can_delete(&s.doc)).show(ui).clicked() {
@@ -358,6 +442,9 @@ fn point_panel(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn design_panel(ui: &mut Ui, s: &mut Studio) {
+    if s.edit_preview.is_some() {
+        return crate::edit_preview::panel(ui, s);
+    }
     if s.tool == crate::Tool::Points {
         return point_panel(ui, s);
     }
@@ -395,16 +482,75 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     let units = s.doc.units();
     let single: Option<Shape> = (s.doc.selected.len() == 1).then(|| s.doc.selection().next().cloned()).flatten();
     let title = match (&single, units.len()) {
-        (Some(sh), _) => sh.name(),
+        (Some(sh), _) => s.doc.object_name(sh),
         (None, 1) => format!("Group · {} shapes", s.doc.selected.len()),
         (None, n) => format!("{n} objects"),
     };
     Text::new(title).role(TypeRole::Title).elide(Elide::Middle).show(ui);
 
+    // Linked artwork gets its own cut controls without selecting a child.
+    let linked = {
+        let mut selection = s.doc.selection();
+        match (selection.next(), selection.next(), selection.next()) {
+            (Some(a), Some(b), None) if a.group.len() == s.doc.scope.len() + 1 && a.group == b.group => {
+                match (&a.kind, &b.kind) {
+                    (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some((a.id, b.clone())),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    };
+    if let Some((picture, trace)) = linked
+        && let Kind::Trace(spec) = &trace.kind
+    {
+        let mut detached = false;
+        Section::new("Edit cut line").initially_open(true).show(ui, |ui, _| {
+            let mut edited = trace.clone();
+            super::trace_fields(ui, s, spec, &mut edited, Some(picture));
+            if edited != trace {
+                s.doc.checkpoint();
+                if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == trace.id) {
+                    *shape = edited;
+                }
+            }
+            if Button::new("Detach cut line").show(ui).clicked() && s.doc.ungroup_selected() {
+                s.doc.select_unit(trace.id, false);
+                s.note = "The artwork and cut line can now be edited separately.".into();
+                detached = true;
+            }
+        });
+        if detached {
+            return;
+        }
+    }
+
     // The trace choice should be reachable without scrolling past all transforms.
     let mut edited = single.clone();
     if let (Some(Shape { kind: Kind::Trace(spec), .. }), Some(shape)) = (&single, &mut edited) {
-        super::trace_fields(ui, s, spec, shape);
+        super::trace_fields(ui, s, spec, shape, None);
+    }
+    if let Some(Shape { kind: Kind::Picture(_), id, .. }) = &single {
+        bleed_field(ui, s, *id);
+    }
+
+    if let Some(sh) = &single && let Kind::Text(spec) = &sh.kind {
+        let mut edited = sh.clone();
+        let mut new_step = true;
+        FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            new_step = super::text_fields(ui, s, spec, &mut edited);
+        });
+        if edited != *sh {
+            if new_step {
+                s.doc.checkpoint();
+            } else {
+                s.doc.touched();
+            }
+            if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
+                *t = edited;
+            }
+            ui.ctx().request_repaint();
+        }
     }
 
     let (w, h) = (hi.0 - lo.0, hi.1 - lo.1);
@@ -460,22 +606,13 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
 
     output_select(ui, s);
 
-    if let (Some(sh), Some(mut edited)) = (single, edited) {
-        let mut new_step = true;
-        if let Kind::Text(spec) = &sh.kind {
-            FieldGroup::new("Typography").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-                new_step = super::text_fields(ui, s, spec, &mut edited);
-            });
-        }
-        if edited != sh {
-            if new_step {
-                s.doc.checkpoint();
-            } else {
-                s.doc.touched();
-            }
-            if let Some(t) = s.doc.shapes.iter_mut().find(|t| t.id == sh.id) {
-                *t = edited;
-            }
+    if let (Some(sh), Some(edited)) = (single, edited)
+        && !matches!(sh.kind, Kind::Text(_))
+        && edited != sh
+    {
+        s.doc.checkpoint();
+        if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == sh.id) {
+            *shape = edited;
         }
     }
 }
@@ -512,7 +649,7 @@ fn output_select(ui: &mut Ui, s: &mut Studio) {
         s.doc.touched();
     }
     if now == Some(Output::Sketch) {
-        Text::new("Sketching with a pen in holder 2 is coming; until then these shapes block sending.").shade(Shade::Muted).show(ui);
+        Text::new(format!("{}. Sketch assignments block sending.", crate::experimental::PEN.title())).shade(Shade::Muted).show(ui);
     }
 }
 
@@ -590,6 +727,7 @@ fn align_page(ui: &mut Ui, s: &mut Studio) {
 }
 
 fn modify_page(ui: &mut Ui, s: &mut Studio) {
+    use crate::edit_preview::Edit;
     let shapes: Vec<Shape> = s.doc.selection().cloned().collect();
     if shapes.is_empty() {
         nothing_selected(ui, "change its outline");
@@ -607,60 +745,44 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
             Err(e) => e,
         };
     };
-    Section::fixed("Combine").show(ui, |ui, _| {
+    Section::fixed(crate::experimental::EDITS.label("Combine")).show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
             for (label, op) in [("Weld", ops::Combine::Weld), ("Intersect", ops::Combine::Intersect), ("Subtract", ops::Combine::Subtract)] {
                 if Button::new(label).enabled(two_plus).show(ui).clicked() {
-                    let r = ops::combine(&mut s.doc, op);
-                    run(s, label, r);
+                    s.begin_edit_preview(Edit::Combine(op));
                 }
             }
         });
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Crop").enabled(crop_ok).tooltip("Keep the part of the lower shape inside the upper one").show(ui).clicked() {
-                let r = ops::crop(&mut s.doc);
-                run(s, "Crop", r);
+                s.begin_edit_preview(Edit::Crop);
             }
             if Button::new("Subtract all").enabled(two_plus).tooltip("Cut every upper shape out of the bottom one").show(ui).clicked() {
-                let r = ops::subtract_all(&mut s.doc);
-                run(s, "Subtract all", r);
+                s.begin_edit_preview(Edit::SubtractAll);
             }
             if Button::new("Divide").enabled(two_plus).tooltip("Split overlapping shapes into separate pieces").show(ui).clicked() {
-                let r = ops::divide(&mut s.doc);
-                run(s, "Divide", r);
+                s.begin_edit_preview(Edit::Divide);
             }
             if Button::new("Exclude").enabled(vectors && shapes.len() == 2)
                 .tooltip("Remove the overlap of two closed vectors. Text becomes outlines.").show(ui).clicked() {
-                let r = ops::make_path(&mut s.doc, ops::PathAction::Exclude);
-                run(s, "Exclude", r);
+                s.begin_edit_preview(Edit::Exclude);
             }
         });
         Row::new().wrap(true).show(ui, |ui, _| {
             if Button::new("Make compound path").enabled(vectors)
                 .tooltip("Keep all outlines and turn nested shapes into holes. Text becomes outlines.").show(ui).clicked() {
-                let r = ops::make_path(&mut s.doc, ops::PathAction::Compound);
-                run(s, "Compound path", r);
+                s.begin_edit_preview(Edit::Compound);
             }
             if Button::new("Detach lines").enabled(multi_contour).tooltip("Make each outline of a shape its own shape").show(ui).clicked() {
-                let r = ops::detach_lines(&mut s.doc);
-                run(s, "Detach lines", r);
+                s.begin_edit_preview(Edit::Detach);
             }
         });
         Text::new("Subtract and Crop work on the bottom shape of the selection.").shade(Shade::Muted).show(ui);
     });
-    Section::fixed("Stipple").show(ui, |ui, _| {
-        FieldGroup::new("Dots").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            setting(ui, "Spacing", &mut s.stipple_spacing, "mm", 0.5..=50.0, 0.1);
-            setting(ui, "Dot radius", &mut s.stipple_radius, "mm", 0.05..=10.0, 0.05);
-        });
+    Section::fixed(crate::experimental::EDITS.label("Stipple")).show(ui, |ui, _| {
         let one_closed = shapes.len() == 1 && shapes.iter().all(closed);
-        if one_closed && shapes[0].output == Output::Skip {
-            Text::new("Original stays Skip · New dots use Cut · 1").shade(Shade::Muted).show(ui);
-        }
-        if Button::new("Fill with dots").enabled(one_closed).tooltip("Fill the shape with a grid of small circles").show(ui).clicked() {
-            let (sp, rad) = (s.stipple_spacing.unwrap_or(3.0), s.stipple_radius.unwrap_or(0.5));
-            let r = ops::stipple(&mut s.doc, sp, rad);
-            run(s, "Stipple", r);
+        if Button::new("Preview dots").enabled(one_closed).tooltip("Preview a grid of small circles inside the selected shape").show(ui).clicked() {
+            s.begin_edit_preview(Edit::Stipple);
         }
     });
     Section::fixed("Rhinestones").show(ui, |ui, _| {
@@ -752,7 +874,7 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
         let mut pick = None;
         let mut totals = HashMap::new();
         let selected: std::collections::HashSet<_> = s.doc.selected.iter().copied().collect();
-        for shape in &s.doc.shapes {
+        for shape in s.doc.shapes.iter().filter(|shape| s.doc.in_scope(shape)) {
             let (count, all_selected) = totals.entry(shape.color(ch)).or_insert((0usize, true));
             *count += 1;
             *all_selected &= selected.contains(&shape.id);
@@ -770,7 +892,7 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
                 }
             }
         });
-        if doc_colors.is_empty() {
+        if totals.keys().all(Option::is_none) {
             Text::new(format!("No shape has a {} colour yet.", ch_word(ch))).shade(Shade::Muted).show(ui);
         } else {
             Text::new("Click a colour to select its shapes. Shift adds to the selection.").shade(Shade::Muted).show(ui);
@@ -781,6 +903,7 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
             s.note = if count == 1 { "Selected 1 shape".into() } else { format!("Selected {count} shapes") };
         }
     });
+    crate::merge_colours::panel(ui, s);
     Text::new("Apply colour").role(TypeRole::BodyStrong).show(ui);
     let any = !s.doc.selected.is_empty();
     if any {
@@ -928,7 +1051,7 @@ fn replicate(doc: &mut Doc, r: &Replicate, page: (Pt, Pt)) -> usize {
 }
 
 /// Number field without a label column, for settings (no undo grouping).
-fn setting(ui: &mut Ui, label: &str, v: &mut Option<f64>, unit: &'static str, range: std::ops::RangeInclusive<f64>, step: f64) {
+pub(super) fn setting(ui: &mut Ui, label: &str, v: &mut Option<f64>, unit: &'static str, range: std::ops::RangeInclusive<f64>, step: f64) {
     Field::new(label.to_string()).show(ui, |ui, _| {
         NumberField::new(label.to_string(), Bind::bound(v))
             .unit(unit)

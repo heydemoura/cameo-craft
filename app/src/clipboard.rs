@@ -7,20 +7,23 @@
 //! like Studio; plain paste puts the copy on top of the stack.
 
 use crate::doc::{Doc, Shape};
+use crate::layers::Layers;
 
 /// The app's clipboard: shape snapshots, oldest first.
 #[derive(Default)]
 pub struct Clipboard {
     shapes: Vec<Shape>,
+    layers: Layers,
 }
 
 impl Clipboard {
     /// Copies the selection into the clipboard, replacing its content.
     pub fn copy(&mut self, doc: &Doc) -> Result<(), String> {
-        let sel: Vec<Shape> = doc.shapes.iter().filter(|s| doc.selected.contains(&s.id)).cloned().collect();
+        let sel = doc.copy_selection();
         if sel.is_empty() {
             return Err("Select a shape to copy.".into());
         }
+        self.layers = doc.layers_for(&sel);
         self.shapes = sel;
         Ok(())
     }
@@ -28,10 +31,7 @@ impl Clipboard {
     /// Copies the selection and removes it from the document.
     pub fn cut(&mut self, doc: &mut Doc) -> Result<(), String> {
         self.copy(doc)?;
-        let ids: Vec<u64> = self.shapes.iter().map(|s| s.id).collect();
-        doc.checkpoint();
-        doc.shapes.retain(|s| !ids.contains(&s.id));
-        doc.selected.clear();
+        doc.delete_selected();
         Ok(())
     }
 
@@ -62,7 +62,7 @@ impl Clipboard {
         }
         doc.checkpoint();
         // fresh shape ids and fresh group ids, so a pasted group is its own group
-        let mut copies = doc.fresh_copies(&self.shapes);
+        let mut copies = doc.fresh_copies_from(&self.shapes, &self.layers);
         if let Some((dx, dy)) = offset {
             for c in &mut copies {
                 c.x += dx;
@@ -81,6 +81,7 @@ impl Clipboard {
     /// Clears the clipboard.
     pub fn clear(&mut self) {
         self.shapes.clear();
+        self.layers.clear();
     }
 }
 

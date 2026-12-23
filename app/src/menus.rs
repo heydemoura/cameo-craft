@@ -17,9 +17,10 @@ fn model(preview: bool) -> MenuBar {
     let mut file = vec![];
     if !preview { file.push(item(Action::New)); }
     file.push(item(Action::NewWindow));
-    if !preview { file.extend([item(Action::Open), item(Action::Place), item(Action::Trace)]); }
+    if !preview { file.extend([item(Action::Open), item(Action::OpenRecent), item(Action::RecoverDrafts), item(Action::Place), item(Action::Trace)]); }
     file.push(Separator);
     file.extend([item(Action::Save), item(Action::SaveAs), Separator, item(Action::Setup), item(Action::Print), item(Action::SaveSheet)]);
+    if !preview { file.push(item(Action::SaveSvg)); }
     let mut menus = vec![Menu::new("File", file).role(MenuRole::File)];
     if !preview {
         menus.push(
@@ -56,6 +57,8 @@ fn model(preview: bool) -> MenuBar {
                 Separator,
                 item(Action::Group),
                 item(Action::Ungroup),
+                item(Action::EditGroup),
+                item(Action::LeaveGroup),
             ],
         ));
     }
@@ -75,7 +78,7 @@ fn model(preview: bool) -> MenuBar {
     view.extend([Separator, item(Action::Reset)]);
     if !preview { view.extend([Separator, item(Action::Agents)]); }
     menus.push(Menu::new("View", view).role(MenuRole::View));
-    menus.push(Menu::new("Help", vec![item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
+    menus.push(Menu::new("Help", vec![item(Action::Experiments), Separator, item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
     MenuBar::new(menus)
 }
 
@@ -130,7 +133,7 @@ impl Menus {
 
 impl Studio {
     pub(super) fn poll_menus(&mut self, ctx: &Context) {
-        let modal = self.file_busy() || self.prompt_pending() || !self.dialogs_host.is_empty();
+        let modal = self.file_busy() || self.prompt_pending() || self.recovery.showing() || !self.dialogs_host.is_empty();
         if let Some(native) = &mut self.menus.native {
             native.poll(ctx);
             native.set_gate(menu::Gate::default().modal(modal).text_editing(WindowHost::of(ctx).typing()));
@@ -151,6 +154,23 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::Ask;
+
+    #[test]
+    fn experimental_checks_are_available_in_both_workspaces_and_menus() {
+        for preview in [false, true] {
+            let bar = model(preview);
+            for menu in [&bar, &mac_layout(&bar).bar] {
+                assert!(menu.menu(MenuRole::Help).unwrap().children.iter()
+                    .any(|node| matches!(node, Node::Item(it) if it.command == Action::Experiments.into())));
+            }
+            let mut studio = Studio::new();
+            studio.set_preview(preview);
+            studio.run(Action::Experiments);
+            assert!(studio.experiments.open);
+            assert_eq!(studio.preview, preview);
+            assert!(!studio.cutting && studio.confirm.is_none());
+        }
+    }
 
     #[test]
     fn new_window_is_in_both_file_menus_even_during_cut_preview() {

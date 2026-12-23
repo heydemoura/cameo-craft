@@ -18,6 +18,14 @@ use uuid::Uuid;
 mod discovery;
 pub use discovery::{discover, Device};
 
+/// Device replies for a mat configuration check, without a cutting job.
+#[derive(Debug)]
+pub struct MatReport {
+    pub model: String,
+    pub holders: Vec<u8>,
+    pub units: Vec<u8>,
+}
+
 fn uuid(s: &str) -> Uuid {
     Uuid::parse_str(s).expect("static uuid")
 }
@@ -438,21 +446,42 @@ impl Cutter {
         Ok(())
     }
 
-    async fn verify_alpha(&mut self) -> Result<()> {
+    async fn alpha_model(&mut self) -> Result<String> {
         let id = self.query("FG").await?;
-        if !job::supports_registration(std::str::from_utf8(&id)?.trim_end_matches(ETX as char).trim()) {
-            bail!("four-point registration requires a CAMEO 5 ALPHA");
+        let model = std::str::from_utf8(&id)?.trim_end_matches(ETX as char).trim();
+        if !job::supports_registration(model) {
+            bail!("this operation requires a CAMEO 5 ALPHA");
         }
-        Ok(())
+        Ok(model.to_owned())
+    }
+
+    async fn read_mat_units(&mut self, header: &[String]) -> Result<Vec<u8>> {
+        self.send(header, &mut |_| {}).await?;
+        self.check_cancel()?;
+        self.query("U").await
+    }
+
+    /// Select the requested mat profile and capture its reply. Sends the same
+    /// setup header used by cutting, with no tool setup, scan or path commands.
+    pub async fn report_mat(&mut self, mat: Mat) -> Result<MatReport> {
+        self.check_start().await?;
+        let model = self.alpha_model().await?;
+        let holders = self.esc_query(Esc::Tool).await?;
+        self.check_start().await?;
+        let units = self.read_mat_units(&job::header(mat)).await?;
+        Ok(MatReport { model, holders, units })
     }
 
     async fn prepare_mat(&mut self, mat: Mat, header: &[String]) -> Result<()> {
-        self.send(header, &mut |_| {}).await?;
-        let u = protocol::parse_numbers(&self.query("U").await?);
+        let reply = self.read_mat_units(header).await?;
         match mat.expected_u() {
-            Some((a, b)) if u != [a, b] => bail!("unit check: got {u:?}, expected [{a}, {b}] — is the right mat loaded?"),
-            Some(_) => {}
-            None => eprintln!("unit check: {u:?} (not verified for this mat)"),
+            Some((a, b)) => {
+                let (feed, carriage) = protocol::parse_mat_units(&reply)?;
+                if (feed, carriage) != (a, b) {
+                    bail!("unit check: got [{feed}, {carriage}], expected [{a}, {b}] — is the right mat loaded?");
+                }
+            }
+            None => eprintln!("unit check: {} (no verified reply for this mat)", hex(&reply)),
         }
         Ok(())
     }
@@ -490,7 +519,7 @@ impl Cutter {
     /// Each actual cut must acquire a new registration for the loaded sheet.
     pub async fn read_marks(&mut self, reg: Registration) -> Result<()> {
         self.check_start().await?;
-        self.verify_alpha().await?;
+        self.alpha_model().await?;
         let mat = reg.mat();
         let result = async {
             self.prepare_mat(mat, &job::header(mat)).await?;
@@ -509,7 +538,7 @@ impl Cutter {
             if reg.mat() != mat {
                 bail!("the mat changed after preparing registration");
             }
-            self.verify_alpha().await?;
+            self.alpha_model().await?;
         }
         let tools = protocol::parse_holders(&self.esc_query(Esc::Tool).await?)?;
         let t1 = tools.first().copied().unwrap_or(0);

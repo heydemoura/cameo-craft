@@ -6,10 +6,11 @@ use craft::ui::contract::{SelectMode, ShowCollection as _};
 use craft::ui::display::{Elide, Shade};
 use craft::ui::list::{List, ListRow};
 use machine::{Scan, Target};
+use crate::materials::{Preset, Profile};
 use std::borrow::Cow;
 use std::sync::mpsc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Setup {
     pub mat: JobMat,
     pub material: usize,
@@ -19,6 +20,8 @@ pub(super) struct Setup {
     pub accel: f64,
     pub passes: f64,
     pub overlap: bool,
+    pub heat_transfer: bool,
+    pub mirror: bool,
 }
 
 impl Default for Setup {
@@ -27,6 +30,7 @@ impl Default for Setup {
         Self {
             mat: JobMat::M12x12, material: 0, depth: m.depth.into(), force: m.force.into(),
             speed: m.speed.into(), accel: 3.0, passes: m.passes.into(), overlap: true,
+            heat_transfer: false, mirror: false,
         }
     }
 }
@@ -35,6 +39,8 @@ pub(super) struct Machine {
     target: Option<Target>,
     found: bool,
     pub setup: Setup,
+    pub preset: Option<Preset>,
+    pub offline_profile: Profile,
     pub link: Option<Link>,
     pub conn: Conn,
     pub status: Option<Status>,
@@ -47,11 +53,34 @@ impl Machine {
             setup.speed = setup.speed.min(10.);
             setup.force = setup.force.min(33.);
         }
-        Self { target, found: true, setup, link: None, conn: Conn::Off, status: None, problem: None }
+        Self { target, found: true, setup, link: None, conn: Conn::Off, status: None, problem: None,
+            preset: None, offline_profile: Profile::AlphaAutoBlade }
+    }
+
+    pub fn profile(&self) -> Option<Profile> {
+        match (&self.target, &self.conn) {
+            (Some(Target::Usb(_)), _) => Some(Profile::Cameo2Manual),
+            (Some(Target::Bluetooth(_)), Conn::On { model, .. }) =>
+                supports_registration(model).then_some(Profile::AlphaAutoBlade),
+            (Some(Target::Bluetooth(d)), _) =>
+                supports_registration(&d.name).then_some(Profile::AlphaAutoBlade),
+            (None, Conn::On { model, .. }) => supports_registration(model).then_some(Profile::AlphaAutoBlade),
+            (None, _) => Some(self.offline_profile),
+        }
+    }
+
+    pub fn set_offline_profile(&mut self, profile: Profile) {
+        self.offline_profile = profile;
+        self.setup = Setup { mat: self.setup.mat, ..Setup::default() };
+        self.preset = None;
     }
 
     pub fn usb(&self) -> bool {
         self.target.as_ref().is_some_and(Target::is_usb)
+    }
+
+    pub fn target_key(&self) -> Option<(bool, &str)> {
+        self.target.as_ref().map(|target| (target.is_usb(), target.id()))
     }
 
     pub fn name(&self) -> String {
@@ -124,6 +153,12 @@ impl Machines {
     pub fn active(&self) -> &Machine { &self.items[self.selected] }
     pub fn active_mut(&mut self) -> &mut Machine { &mut self.items[self.selected] }
 
+    pub fn clear_mirror(&mut self) {
+        for machine in &mut self.items {
+            machine.setup.mirror = false;
+        }
+    }
+
     pub fn working(&self) -> bool {
         self.scan.is_some() || self.items.iter().any(|item| item.conn == Conn::Connecting)
     }
@@ -146,7 +181,13 @@ impl Machines {
                 slot.found = true;
                 slot.target = Some(device);
             } else {
-                self.items.push(Machine::new(Some(device), self.items[0].setup));
+                let offline = &self.items[0];
+                let mut machine = Machine::new(Some(device), Setup { mat: offline.setup.mat, ..Setup::default() });
+                if machine.profile() == Some(offline.offline_profile) {
+                    machine.setup = Setup { mirror: false, ..offline.setup };
+                    machine.preset = offline.preset.clone();
+                }
+                self.items.push(machine);
             }
         }
         // Preserve the selected slot even if unplugged. The list never
@@ -182,6 +223,7 @@ impl Studio {
         self.mark_read = None;
         self.progress = None;
         self.paused = false;
+        self.materials.reset_panel();
         self.note.clear();
         if mat != self.machine().setup.mat { self.view.refit(); }
     }
@@ -293,6 +335,10 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         };
         Text::new(details).elide(Elide::End).show(ui);
         Text::new(m.detail()).shade(Shade::Muted).elide(Elide::End).show(ui);
+        if m.usb() {
+            Notice::new(Tone::Warn, "Physical cutting with Cameo Craft still needs verification.")
+                .title(crate::experimental::USB.title()).show(ui);
+        }
     } else if !empty {
         Text::new("Select the cutter you want to use.").show(ui);
     }
@@ -380,7 +426,7 @@ mod tests {
         s.select_machine(2);
         s.machine_mut().setup.speed = 22.;
         s.machine_mut().setup.mat = JobMat::M12x24;
-        s.confirm = Some(Job::Test);
+        s.confirm = Some(crate::cut_plan::Confirmation::capture(&s, Job::Test));
         s.mark_read = Some(MarkRead::Checked);
         s.select_machine(1);
         assert!(s.confirm.is_none() && s.mark_read.is_none());
@@ -393,6 +439,21 @@ mod tests {
         assert_eq!(s.settings().mat, JobMat::M12x24);
         s.machines.merge(scan(vec![]));
         assert_eq!(s.machines.len(), 2, "connected devices may stop advertising");
+    }
+
+    #[test]
+    fn discovery_only_inherits_offline_settings_for_a_matching_profile() {
+        let mut s = Studio::new();
+        s.machine_mut().setup.speed = 21.;
+        s.machine_mut().setup.force = 37.;
+        s.machine_mut().setup.mirror = true;
+        s.machines.merge(scan(vec![wired("1"), alpha("2")]));
+        assert_eq!(s.machines.items[1].profile(), Some(Profile::Cameo2Manual));
+        assert_eq!(s.machines.items[1].setup.speed, 5.);
+        assert_eq!(s.machines.items[1].setup.force, 10.);
+        assert_eq!(s.machines.items[2].setup.speed, 21.);
+        assert_eq!(s.machines.items[2].setup.force, 37.);
+        assert!(!s.machines.items[2].setup.mirror);
     }
 
     #[test]
@@ -417,6 +478,18 @@ mod tests {
             s.machine_mut().status = status;
             assert!(s.prepare(Job::Test).is_err());
         }
+    }
+
+    #[test]
+    fn usb_completion_asks_for_a_visual_check() {
+        let mut s = Studio::new();
+        s.machines.merge(scan(vec![wired("7")]));
+        s.select_machine(1);
+        connected(&mut s, 1);
+        s.cutting = true;
+        s.machine_event(Event::JobDone(Ok(())));
+        assert!(!s.cutting);
+        assert_eq!(s.note, "USB transfer finished. Check the cut on the machine.");
     }
 
     #[test]

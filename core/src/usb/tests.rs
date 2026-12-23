@@ -118,6 +118,7 @@ struct Script {
     reads: VecDeque<Option<&'static [u8]>>,
     writes: Writes,
     short_write: Option<usize>,
+    cancel_on_last_read: Option<Arc<AtomicBool>>,
 }
 
 impl Wire for Script {
@@ -131,11 +132,13 @@ impl Wire for Script {
         }
     }
     fn read(&mut self, _: Duration) -> Result<Option<Vec<u8>>> {
-        Ok(self
-            .reads
-            .pop_front()
-            .expect("unexpected USB read")
-            .map(<[u8]>::to_vec))
+        let reply = self.reads.pop_front().expect("unexpected USB read").map(<[u8]>::to_vec);
+        if self.reads.is_empty() {
+            if let Some(cancel) = &self.cancel_on_last_read {
+                cancel.store(true, Ordering::SeqCst);
+            }
+        }
+        Ok(reply)
     }
 }
 
@@ -269,4 +272,23 @@ fn cancelling_one_usb_cutter_does_not_touch_its_neighbour() {
     assert_eq!(others.lock().unwrap().len(), 1);
     other.run_job(&settings(), &line(), |_, _| {}).unwrap();
     assert!(others.lock().unwrap()[2].ends_with(b"H\x03"));
+}
+
+
+#[test]
+fn stop_during_final_status_read_keeps_the_connection_closed_to_further_jobs() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let script = Script {
+        reads: [None, Some(&b"CAMEO 2 V1.60\x03"[..]), None, Some(b"0\x03"), None, Some(b"0\x03")].into(),
+        cancel_on_last_read: Some(cancel.clone()),
+        ..Script::default()
+    };
+    let writes = script.writes.clone();
+    let mut cutter = Cutter::identify(Box::new(script)).unwrap();
+    cutter.cancel = cancel;
+    let error = cutter.run_job(&settings(), &line(), |_, _| {}).unwrap_err();
+    assert!(error.is::<Cancelled>());
+    assert!(cutter.status().is_err());
+    assert!(cutter.run_job(&settings(), &line(), |_, _| panic!()).is_err());
+    assert_eq!(writes.lock().unwrap().len(), 4);
 }

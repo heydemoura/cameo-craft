@@ -5,6 +5,8 @@
 //! about the box centre and optionally mirrored. Moving, resizing, turning
 //! and mirroring only edit the box, so nothing degrades with repeated edits.
 
+use crate::layers::Layers;
+
 /// A point in millimetres: x to the right, y down, (0,0) at the mat's top-left.
 pub type Pt = (f64, f64);
 /// A polyline; closed when its last point equals its first.
@@ -144,7 +146,7 @@ impl Doc {
     /// `add` keeps the current selection. Returns how many leaves matched;
     /// none leaves the selection alone.
     pub fn select_by_color(&mut self, c: Channel, v: Option<Rgb>, add: bool) -> usize {
-        let hits: Vec<u64> = self.shapes.iter().filter(|s| s.color(c) == v).map(|s| s.id).collect();
+        let hits: Vec<u64> = self.shapes.iter().filter(|s| self.in_scope(s) && s.color(c) == v).map(|s| s.id).collect();
         if hits.is_empty() {
             return 0;
         }
@@ -321,6 +323,19 @@ impl Shape {
         true
     }
 
+    /// An outline already shaped in page units replaces its transform.
+    pub(crate) fn place_outline(&mut self, base: Vec<Contour>) {
+        let Some((lo, hi)) = bounds(&base) else { return };
+        self.bounds = (lo, hi);
+        self.base = base;
+        (self.x, self.y) = lo;
+        self.w = hi.0 - lo.0;
+        self.h = hi.1 - lo.1;
+        self.rot = 0.0;
+        self.flip_x = false;
+        self.flip_y = false;
+    }
+
     pub fn center(&self) -> Pt {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
@@ -392,7 +407,7 @@ fn seg_dist(p: Pt, a: Pt, b: Pt) -> f64 {
     ((p.0 - qx).powi(2) + (p.1 - qy).powi(2)).sqrt()
 }
 
-fn inside(p: Pt, c: &[Pt]) -> bool {
+pub(crate) fn inside(p: Pt, c: &[Pt]) -> bool {
     let mut odd = false;
     for s in c.windows(2) {
         let (a, b) = (s[0], s[1]);
@@ -408,11 +423,22 @@ fn inside(p: Pt, c: &[Pt]) -> bool {
 pub struct Doc {
     pub shapes: Vec<Shape>,
     pub selected: Vec<u64>,
+    /// The group currently open for editing. View state only.
+    pub(super) scope: Vec<u64>,
+    pub(crate) layers: Layers,
+    pub(crate) mat_photo: Option<crate::mat_photo::Reference>,
     next_id: u64,
-    undo: Vec<(Vec<Shape>, Vec<u64>)>,
-    redo: Vec<(Vec<Shape>, Vec<u64>)>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
     /// Bumped on every change, so views can tell when to re-read.
     pub revision: u64,
+}
+
+struct Snapshot {
+    mat_photo: Option<crate::mat_photo::Reference>,
+    shapes: Vec<Shape>,
+    selected: Vec<u64>,
+    layers: Layers,
 }
 
 impl Doc {
@@ -430,7 +456,7 @@ impl Doc {
 
     /// Saves the current state as an undo step. Call before an edit.
     pub fn checkpoint(&mut self) {
-        self.undo.push((self.shapes.clone(), self.selected.clone()));
+        self.undo.push(Snapshot { mat_photo: self.mat_photo.clone(), shapes: self.shapes.clone(), selected: self.selected.clone(), layers: self.live_layers() });
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -461,24 +487,52 @@ impl Doc {
 
     pub fn undo(&mut self) {
         if let Some(s) = self.undo.pop() {
-            self.redo.push((std::mem::take(&mut self.shapes), std::mem::take(&mut self.selected)));
-            (self.shapes, self.selected) = s;
-            self.revision += 1;
+            let previous = self.restore(s);
+            self.redo.push(previous);
         }
     }
 
     pub fn redo(&mut self) {
         if let Some(s) = self.redo.pop() {
-            self.undo.push((std::mem::take(&mut self.shapes), std::mem::take(&mut self.selected)));
-            (self.shapes, self.selected) = s;
-            self.revision += 1;
+            let previous = self.restore(s);
+            self.undo.push(previous);
         }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) -> Snapshot {
+        let previous = Snapshot {
+            mat_photo: std::mem::replace(&mut self.mat_photo, snapshot.mat_photo),
+            shapes: std::mem::replace(&mut self.shapes, snapshot.shapes),
+            selected: std::mem::replace(&mut self.selected, snapshot.selected),
+            layers: std::mem::replace(&mut self.layers, snapshot.layers),
+        };
+        self.reconcile_scope();
+        let order = self.selected.clone();
+        self.complete_groups();
+        if order.len() == self.selected.len() && order.iter().all(|id| self.selected.contains(id)) {
+            self.selected = order;
+        }
+        self.touched();
+        previous
     }
 
     pub fn add(&mut self, s: Shape) {
         self.checkpoint();
         self.selected = vec![s.id];
-        self.shapes.push(s);
+        self.insert_in_scope(self.append_index(), s);
+    }
+
+    pub(super) fn in_scope(&self, shape: &Shape) -> bool {
+        shape.group.starts_with(&self.scope)
+    }
+
+    pub(super) fn insert_in_scope(&mut self, at: usize, mut shape: Shape) {
+        shape.group.splice(..0, self.scope.iter().copied());
+        self.shapes.insert(at, shape);
+    }
+
+    pub(super) fn append_index(&self) -> usize {
+        self.shapes.iter().rposition(|shape| self.in_scope(shape)).map_or(self.shapes.len(), |last| last + 1)
     }
 
     pub fn is_selected(&self, id: u64) -> bool {
@@ -496,18 +550,18 @@ impl Doc {
 
     /// Bounds of the selected shapes on the mat.
     pub fn selection_bounds(&self) -> Option<(Pt, Pt)> {
-        let cs: Vec<Contour> = self.selection().flat_map(|s| {
-            let (a, b) = s.world_bounds();
-            [vec![a, b]]
+        self.selection_bounds_where(|_| true)
+    }
+
+    pub(crate) fn selection_bounds_where(&self, include: impl Fn(&Shape) -> bool) -> Option<(Pt, Pt)> {
+        let points: Contour = self.selection().filter(|shape| include(shape)).flat_map(|shape| {
+            let (lo, hi) = shape.world_bounds();
+            [lo, hi]
         }).collect();
-        bounds(&cs)
+        bounds(&[points])
     }
 
     /// Topmost shape at `p`.
-    pub fn pick(&self, p: Pt, tol: f64) -> Option<u64> {
-        self.shapes.iter().rev().find(|s| s.hit(p, tol)).map(|s| s.id)
-    }
-
     pub fn delete_selected(&mut self) {
         if self.selected.is_empty() {
             return;
@@ -515,38 +569,87 @@ impl Doc {
         self.checkpoint();
         let sel = std::mem::take(&mut self.selected);
         self.shapes.retain(|s| !sel.contains(&s.id));
+        self.reconcile_scope();
     }
 
-    /// Copies of `shapes` with new ids; each group among them becomes a
-    /// new group, so copies never join the originals' groups.
     /// A copy of the shapes and selection with no history, to preview an
     /// operation on without touching the document.
     pub fn scratch(&self) -> Doc {
-        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), next_id: self.next_id, ..Doc::default() }
+        Doc { shapes: self.shapes.clone(), selected: self.selected.clone(), scope: self.scope.clone(), layers: self.layers.clone(), mat_photo: self.mat_photo.clone(), next_id: self.next_id, ..Doc::default() }
     }
 
+    /// Installs a reviewed scratch edit as a single step. The caller has
+    /// already checked that the document and selection still match.
+    pub(crate) fn accept_preview(&mut self, draft: Doc) {
+        self.checkpoint();
+        self.shapes = draft.shapes;
+        self.layers = draft.layers;
+        self.selected = draft.selected;
+        self.next_id = self.next_id.max(draft.next_id);
+        self.reconcile_scope();
+    }
+
+    /// Clipboard and duplicate sources belong to the units relative to the
+    /// current group. The enclosing group is supplied at insertion time.
+    pub(super) fn copy_selection(&self) -> Vec<Shape> {
+        self.selection().cloned().map(|mut shape| {
+            if shape.group.starts_with(&self.scope) {
+                shape.group.drain(..self.scope.len());
+            }
+            shape
+        }).collect()
+    }
+
+    /// Copies with new ids and new groups, so copies never join the originals' groups.
     pub fn fresh_copies(&mut self, shapes: &[Shape]) -> Vec<Shape> {
+        let layers = self.layers_for(shapes);
+        self.fresh_copies_from(shapes, &layers)
+    }
+
+    pub(crate) fn fresh_copies_from(&mut self, shapes: &[Shape], layers: &Layers) -> Vec<Shape> {
         let mut regroup = std::collections::HashMap::new();
-        shapes
+        let mut ids = std::collections::HashMap::new();
+        let mut copies: Vec<_> = shapes
             .iter()
             .cloned()
             .map(|mut s| {
-                s.id = self.next_id();
+                let layer = layers.get(&s.id);
+                let id = self.next_id();
+                ids.insert(s.id, id);
+                s.id = id;
+                if let Some(layer) = layer {
+                    self.layers.insert(s.id, layer.clone());
+                }
                 for g in &mut s.group {
                     *g = *regroup.entry(*g).or_insert_with(|| {
-                        self.next_id += 1;
-                        self.next_id
+                        let id = self.next_id();
+                        if let Some(layer) = layers.get(g) {
+                            self.layers.insert(id, layer.clone());
+                        }
+                        id
                     });
                 }
                 s
             })
-            .collect()
+            .collect();
+        for copy in &mut copies {
+            if let Kind::Text(spec) = &mut copy.kind
+                && let Some(fit) = &mut spec.path
+            {
+                fit.guide = fit.guide.and_then(|id| ids.get(&id).copied());
+            }
+        }
+        copies
     }
 
     /// Adds `copies` on top and selects them (no undo step: the caller makes one).
-    pub fn push_selected(&mut self, copies: Vec<Shape>) {
+    pub fn push_selected(&mut self, mut copies: Vec<Shape>) {
         self.selected = copies.iter().map(|s| s.id).collect();
-        self.shapes.extend(copies);
+        for shape in &mut copies {
+            shape.group.splice(..0, self.scope.iter().copied());
+        }
+        let at = self.append_index();
+        self.shapes.splice(at..at, copies);
         self.revision += 1;
     }
 
@@ -555,7 +658,7 @@ impl Doc {
             return;
         }
         self.checkpoint();
-        let sel: Vec<Shape> = self.selection().cloned().collect();
+        let sel = self.copy_selection();
         let mut copies = self.fresh_copies(&sel);
         for s in &mut copies {
             s.x += 5.0;
@@ -592,7 +695,10 @@ impl Doc {
     }
 
     pub fn select_all(&mut self) {
-        self.selected = self.shapes.iter().map(|s| s.id).collect();
+        self.selected = self.shapes.iter().filter(|s| self.in_scope(s)).map(|s| s.id).collect();
+        if self.layers.values().any(|layer| layer.locked) {
+            self.complete_groups();
+        }
         self.revision += 1;
     }
 
@@ -632,14 +738,16 @@ pub enum CutFilter {
 }
 
 impl CutFilter {
+    pub(super) fn includes(self, shape: &Shape) -> bool {
+        shape.is_cut() && match self {
+            Self::All => true,
+            Self::Choose(_) => false,
+            Self::One(channel, colour) => shape.color(channel) == colour,
+        }
+    }
+
     pub fn shapes(self, doc: &Doc) -> impl Iterator<Item = &Shape> {
-        doc.shapes.iter().filter(move |shape| {
-            shape.is_cut() && match self {
-                Self::All => true,
-                Self::Choose(_) => false,
-                Self::One(channel, colour) => shape.color(channel) == colour,
-            }
-        })
+        doc.shapes.iter().filter(move |shape| self.includes(shape))
     }
 
     pub fn paths(self, doc: &Doc) -> Vec<Contour> {

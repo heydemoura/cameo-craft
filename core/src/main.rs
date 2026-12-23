@@ -3,6 +3,8 @@ use cameo5a::{job, protocol, svg};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
+mod reports;
+
 #[derive(Parser)]
 #[command(version, about = "Silhouette cutter tools")]
 struct Cli {
@@ -21,12 +23,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Inspect a CAMEO 2 over USB or preview a job without moving the cutter
+    /// Experimental. Inspect a CAMEO 2 over USB or preview a job without moving the cutter
     #[cfg(feature = "usb")]
     #[command(subcommand)]
     Usb(Usb),
     /// Identify, tool, status and position (read-only)
     Info,
+    /// Experimental. Select the mat profile and report the Alpha's replies without cutting
+    #[cfg(feature = "ble")]
+    MatReport {
+        #[arg(long, value_enum)]
+        mat: job::Mat,
+    },
+    /// Experimental. Compare two saved Alpha mat reports offline
+    #[command(subcommand)]
+    CompareReports(reports::Comparison),
     /// Print the machine status
     Status,
     /// Stop/cancel the current job (ESC 09 twice)
@@ -109,11 +120,17 @@ fn inspect_usb(command: &Usb) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Cmd::CompareReports(check) = &cli.cmd {
+        return check.run();
+    }
     #[cfg(feature = "usb")]
     if let Cmd::Usb(command) = &cli.cmd {
         return inspect_usb(command);
     }
     if let Cmd::Cut { svg: path, settings, x, y, tolerance, dry_run, yes } = &cli.cmd {
+        if settings.mat.expected_u().is_none() {
+            eprintln!("Experimental 12x24 mat. The cutter's unit reply is logged without verification.");
+        }
         let contours = svg::load(path, *tolerance, (*x, *y))?;
         let points: usize = contours.iter().map(Vec::len).sum();
         let j = job::build(settings, &contours)?;
@@ -156,11 +173,16 @@ async fn run_ble(cli: &Cli, job: Option<job::Job>) -> Result<()> {
     use cameo5a::ble::{Cutter, Progress};
     use protocol::{parse_numbers, tool_name, Esc, Status};
 
-    let mut c = Cutter::connect(cli.name.as_deref(), cli.scan, cli.verbose).await?;
+    let name = cli.name.as_deref().or(match cli.cmd {
+        Cmd::MatReport { .. } => Some("CAMEO 5 ALPHA"),
+        _ => None,
+    });
+    let mut c = Cutter::connect(name, cli.scan, cli.verbose).await?;
     let result = async {
         match &cli.cmd {
             #[cfg(feature = "usb")]
             Cmd::Usb(_) => unreachable!("USB commands use a separate transport"),
+            Cmd::CompareReports(_) => unreachable!("report comparison runs offline"),
             Cmd::Status => println!("{:?}", c.status().await?),
             Cmd::Stop => {
                 c.stop().await?;
@@ -175,6 +197,35 @@ async fn run_ble(cli: &Cli, job: Option<job::Job>) -> Result<()> {
                 }
                 println!("status:   {:?}", c.status().await?);
                 println!("position: {:?}", parse_numbers(&c.query("G").await?));
+            }
+            Cmd::MatReport { mat } => {
+                let report = c.report_mat(*mat).await?;
+                let profile = match mat {
+                    job::Mat::M12x12 => "12x12",
+                    job::Mat::M12x24 => "12x24",
+                };
+                println!("# Experimental Alpha diagnostics");
+                println!("model:       {}", report.model);
+                println!("mat profile: {profile}");
+                println!("U bytes:     {}", protocol::hex(&report.units));
+                println!("tool bytes:  {}", protocol::hex(&report.holders));
+                match protocol::parse_mat_units(&report.units) {
+                    Ok((feed, carriage)) => {
+                        println!("U units:     {feed}, {carriage} (feed, carriage)");
+                        match mat.expected_u() {
+                            Some(expected) if expected == (feed, carriage) => println!("unit check:  matches {profile}"),
+                            Some((a, b)) => println!("unit check:  expected {a}, {b} for {profile}"),
+                            None => println!("unit check:  awaiting a hardware baseline for {profile}"),
+                        }
+                    }
+                    Err(reason) => println!("unit check:  {reason}"),
+                }
+                match protocol::parse_holders(&report.holders) {
+                    Ok(holders) => for (i, code) in holders.into_iter().enumerate() {
+                        println!("holder {}:    {code} ({})", i + 1, tool_name(code));
+                    },
+                    Err(reason) => println!("tool reply:  {reason}"),
+                }
             }
             Cmd::Cut { settings, .. } => {
                 let j = job.expect("job built");

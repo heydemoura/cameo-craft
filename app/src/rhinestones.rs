@@ -139,7 +139,7 @@ impl Studio {
         self.doc.checkpoint();
         self.doc.selection_mut().next().unwrap().output = Output::Skip;
         self.doc.selected = vec![template.id];
-        self.doc.shapes.push(template);
+        self.doc.insert_in_scope(self.doc.append_index(), template);
         Ok(count)
     }
 }

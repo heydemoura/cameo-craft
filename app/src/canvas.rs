@@ -5,6 +5,7 @@ mod freehand;
 pub(crate) mod points;
 
 use crate::doc::{Contour, Doc, Kind, Pt, Shape, rotate};
+use std::sync::Arc;
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{
     CanvasView, CursorIcon, CursorPriority, Intent, NavMove, PointerButton, PressPhase, RulerUnits, TickLabels, Ticks, ZoomFloor,
@@ -113,6 +114,18 @@ enum Drag {
     Point(Pt),
 }
 
+#[derive(Clone, Copy)]
+enum GuideHandle { Start, Baseline }
+
+struct GuideDrag {
+    id: u64,
+    handle: GuideHandle,
+    origin: Pt,
+    normal: Pt,
+    initial_offset: f64,
+    checkpointed: bool,
+}
+
 pub struct View {
     camera: CanvasView,
     /// Keep the whole mat in view as the dock changes until the user navigates.
@@ -131,12 +144,17 @@ pub struct View {
     rubber: Option<(Pt, Pt)>,
     /// A text just placed, for the properties panel to focus.
     pub new_text: Option<u64>,
+    pub guide_pick: Option<u64>,
+    pub photo_hit: Option<Pt>,
+    guide_drag: Option<GuideDrag>,
     /// A problem to show in the status bar (e.g. no fonts).
     pub error: Option<String>,
     /// Outlines previewed by a panel (Replicate), drawn faintly; never cut.
     pub ghosts: Vec<Contour>,
+    pub edit_overlay: Option<Arc<crate::edit_preview::Overlay>>,
     /// Uploaded pictures, by their raster's address.
     textures: std::collections::HashMap<usize, TextureHandle>,
+    bleed_textures: std::collections::HashMap<u64, (Arc<crate::bleed::Ink>, TextureHandle)>,
 }
 
 impl Default for View {
@@ -154,21 +172,32 @@ impl Default for View {
             points: points::Editor::default(),
             rubber: None,
             new_text: None,
+            guide_pick: None,
+            photo_hit: None,
+            guide_drag: None,
             ghosts: vec![],
+            edit_overlay: None,
             textures: Default::default(),
+            bleed_textures: Default::default(),
             error: None,
         }
     }
 }
 
-pub struct Mat {
+pub struct Mat<'a> {
     /// Artwork keeps the same physical coordinates in both modes.
     pub page: Pt,
     pub cut_area: Option<Pt>,
     pub inches: bool,
     pub show_artwork: bool,
     pub cut_filter: crate::doc::CutFilter,
+    pub mirror_cut: bool,
+    pub blade_overlap: f64,
+    pub batch: Option<(&'a [Contour], Option<usize>)>,
+    pub photo: Option<crate::mat_photo_ui::ViewPhoto<'a>>,
+    pub highlight: Option<crate::cut_plan::Row>,
     pub guides: Option<crate::regmarks::Guides>,
+    pub edit_preview: bool,
 }
 
 impl View {
@@ -179,6 +208,7 @@ impl View {
     pub fn cancel_gesture(&mut self) {
         self.drag = Drag::None;
         self.rubber = None;
+        self.guide_drag = None;
         self.ghosts.clear();
         self.points = points::Editor::default();
         self.pointer = None;
@@ -197,6 +227,17 @@ impl View {
 
     pub fn refit(&mut self) {
         self.fitted = true;
+    }
+
+    /// Focus an issue's object in the design pane using its document bounds.
+    pub fn focus_object(&mut self, ((x, y), (r, b)): (Pt, Pt)) {
+        self.cancel_gesture();
+        self.camera.center = Point::new((x + r) / 2.0, (y + b) / 2.0);
+        let width = f64::from(self.camera.rect.width()).max(160.0);
+        let height = f64::from(self.camera.rect.height()).max(120.0);
+        let zoom = (width / (r - x).max(16.0)).min(height / (b - y).max(16.0)) * 0.7;
+        self.camera.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.fitted = false;
     }
 
     fn snap_pt(&self, p: Pt) -> Pt {
@@ -284,6 +325,7 @@ impl View {
 
         // pictures: upload each raster once, drop the ones no longer used
         let mut used = std::collections::HashSet::new();
+        let mut used_bleed = std::collections::HashSet::new();
         for shape in &doc.shapes {
             if let Kind::Picture(p) = &shape.kind {
                 let key = std::sync::Arc::as_ptr(&p.picture.0) as usize;
@@ -293,10 +335,43 @@ impl View {
                     let image = ColorImage::from_rgba_unmultiplied([r.width as usize, r.height as usize], &r.rgba);
                     ui.ctx().load_texture(format!("picture-{key}"), image, TextureOptions::LINEAR)
                 });
+                if mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))
+                    && let Some(ink) = p.bleed.ink(&p.picture, (shape.w, shape.h))
+                {
+                    used_bleed.insert(shape.id);
+                    if self.bleed_textures.get(&shape.id).is_none_or(|(current, _)| !Arc::ptr_eq(current, &ink)) {
+                        let pixels = ink.rgba.iter().map(|px| Color32::from_rgba_unmultiplied(232, 157, 37, px[3].min(180))).collect();
+                        let overlay = ColorImage::new([ink.width, ink.height], pixels);
+                        let tex = ui.ctx().load_texture(format!("print-bleed-{}", shape.id), overlay, TextureOptions::NEAREST);
+                        self.bleed_textures.insert(shape.id, (ink, tex));
+                    }
+                }
+            }
+        }
+        let mut photo_raw = None;
+        let mut photo_quad = None;
+        if let Some(photo) = &mat.photo {
+            let raster = &photo.reference.picture.0;
+            let key = Arc::as_ptr(raster) as usize;
+            used.insert(key);
+            let texture = self.textures.entry(key).or_insert_with(|| {
+                let pixels = ColorImage::from_rgba_unmultiplied([raster.width as usize, raster.height as usize], &raster.rgba);
+                ui.ctx().load_texture(format!("mat-photo-{key}"), pixels, TextureOptions::LINEAR)
+            });
+            let (w, h) = photo.reference.size();
+            let corners = [(0., 0.), (w, 0.), (w, h), (0., h)];
+            if let Some(points) = photo.raw_points {
+                let (origin, zoom) = photo.reference.preview_box(mat.page);
+                let map = |(x, y): Pt| (origin.0 + x * zoom, origin.1 + y * zoom);
+                photo_raw = Some((origin, zoom, (w, h)));
+                photo_quad = Some((texture.id(), corners.map(map).map(to_s), points.iter().copied().map(map).map(to_s).collect::<Vec<_>>()));
+            } else if let Some(fit) = photo.reference.fit() {
+                photo_quad = Some((texture.id(), corners.map(|p| fit.map(p)).map(to_s), vec![]));
             }
         }
         self.textures.retain(|k, _| used.contains(k));
-        let single = if doc.selected.len() == 1 { doc.selection().next().cloned() } else { None };
+        self.bleed_textures.retain(|id, _| used_bleed.contains(id));
+        let single = if doc.selected.len() == 1 { doc.selection().next().filter(|shape| !doc.hidden(shape)).cloned() } else { None };
         let editing = !preview && *tool == Tool::Points;
         let draft = match self.drag {
             Drag::Point(p) if editing => self.points.moved(doc, p),
@@ -305,19 +380,49 @@ impl View {
         let mut handle_pts = Vec::new();
         let mut rot_handle = None;
         let handles = tokens.size.handle;
+        let selected_fit = match single.as_ref() {
+            Some(Shape { id, kind: Kind::Text(spec), .. }) if !preview && *tool == Tool::Select
+                && self.guide_pick.is_none() && !mat.edit_preview => spec.path.as_ref().map(|fit| (*id, fit)),
+            _ => None,
+        };
+        let track = selected_fit.and_then(|(_, fit)| fit.track());
+        let path_handles = match (selected_fit, &track) {
+            (Some((_, fit)), Some(track)) => {
+                let (start, _) = track.at(fit.start_mm);
+                let (base, tangent) = track.at((fit.start_mm + 12.0).min(track.length));
+                let normal = (-tangent.1, tangent.0);
+                let gap = view.doc_len(handles.md * 1.6);
+                let distance = if fit.below { fit.offset_mm + gap } else { -fit.offset_mm - gap };
+                let offset = (base.0 + normal.0 * distance, base.1 + normal.1 * distance);
+                Some((to_s(start), to_s(base), to_s(offset), normal))
+            }
+            _ => None,
+        };
         space.paint_overlay(ui, |draw, style| {
-            for shape in doc.shapes.iter().filter(|_| mat.show_artwork) {
+            if let Some((texture, corners, marks)) = &photo_quad {
+                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                draw.texture_quad(*corners, *texture, uv);
+                if photo_raw.is_some() {
+                    let ink = style.color(colors.data.red);
+                    for &at in marks {
+                        let ring = PaintShape::Circle(at, handles.md * 0.75);
+                        draw.stroke(&ring, StrokeWidth::Heavy, paper);
+                        draw.stroke(&ring, StrokeWidth::Thick, ink);
+                    }
+                    return;
+                }
+            }
+            for shape in doc.shapes.iter().filter(|shape| mat.show_artwork && (preview || doc.in_scope(shape) && !doc.hidden(shape))) {
                 if let Kind::Picture(p) = &shape.kind
                     && let Some(tex) = self.textures.get(&(std::sync::Arc::as_ptr(&p.picture.0) as usize))
                 {
-                    let [tl, tr, br, bl] = shape.corners().map(to_s);
-                    let quad = match (shape.flip_x, shape.flip_y) {
-                        (false, false) => [tl, tr, br, bl],
-                        (true, false) => [tr, tl, bl, br],
-                        (false, true) => [bl, br, tr, tl],
-                        (true, true) => [br, bl, tl, tr],
-                    };
-                    draw.texture_quad(quad, tex.id(), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)));
+                    let [tl, tr, bl] = crate::bleed::image_corners(shape).map(to_s);
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                    draw.texture_quad([tl, tr, tr + (bl - tl), bl], tex.id(), uv);
+                    if let Some((ink, texture)) = self.bleed_textures.get(&shape.id) {
+                        let [tl, tr, bl] = ink.frame(shape).map(to_s);
+                        draw.texture_quad([tl, tr, tr + (bl - tl), bl], texture.id(), uv);
+                    }
                     continue;
                 }
                 let world = match &draft {
@@ -355,15 +460,38 @@ impl View {
                     let bounds = Rect::from_min_max(to_s((0.0, 0.0)), to_s((sheet.x1, sheet.y1)));
                     draw.data_fill(&PaintShape::Rect(bounds, CornerRadius::ZERO), wash);
                 }
-                for path in mat.cut_filter.paths(doc) {
-                    let pts: Vec<_> = path.into_iter().map(to_s).collect();
+                use crate::cut_plan::Row;
+                let active = matches!(mat.highlight, Some(Row::Pass(_)));
+                let reference = mat.highlight.filter(|row| !matches!(row, Row::Pass(_)));
+                let regular;
+                let (paths, index) = match mat.batch {
+                    Some(batch) => batch,
+                    None => {
+                        regular = crate::cut_plan::paths(doc, mat.cut_filter, mat.mirror_cut).unwrap_or_default();
+                        (&regular[..], None)
+                    }
+                };
+                for (i, path) in paths.iter().enumerate() {
+                    let pts: Vec<_> = cameo5a::job::with_overlap(path, mat.blade_overlap).into_iter().map(to_s).collect();
+                    let width = if active || index == Some(i) { StrokeWidth::Heavy }
+                        else if reference.is_some() || index.is_some() { StrokeWidth::Thin } else { StrokeWidth::Thick };
                     draw.stroke_path(pts.clone(), StrokeWidth::Heavy, paper);
-                    draw.stroke_path(pts, StrokeWidth::Thick, style.color(colors.data.red));
+                    draw.stroke_path(pts, width, style.color(colors.data.red));
+                }
+                if let Some(row) = reference {
+                    let ink = DataColor::new(Color32::from_rgb(30, 64, 131));
+                    for contour in crate::cut_plan::reference_paths(row, doc, mat.cut_filter) {
+                        let pts: Vec<_> = contour.into_iter().map(to_s).collect();
+                        draw.dashed(&pts, draw.dashes(), StrokeWidth::Heavy, paper);
+                        draw.dashed(&pts, draw.dashes(), StrokeWidth::Thick, ink);
+                    }
                 }
             }
-            // Padded cuts are guides only. Draw above the ink so the margin
-            // is visible as it changes without adding a printable stroke.
-            for shape in doc.shapes.iter().filter(|s| !preview && s.padded()) {
+            // Show the selected cut line in Design so edits to its mode and
+            // padding can be compared with the artwork on the same canvas.
+            for shape in doc.shapes.iter().filter(|s| {
+                !preview && doc.in_scope(s) && !doc.hidden(s) && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
+            }) {
                 match shape.cut_paths() {
                     Ok(paths) => for path in paths {
                         draw.stroke_path(path.into_iter().map(to_s).collect(), StrokeWidth::Thin, style.color(colors.data.red));
@@ -373,7 +501,7 @@ impl View {
                     },
                 }
             }
-            if !preview && let Some(guides) = mat.guides {
+            if let Some(guides) = mat.guides {
                 // Keep the hatch phase anchored to the page. Clip each band first,
                 // so even at high zoom we only generate the visible diagonals.
                 let origin = to_s((0.0, 0.0));
@@ -410,9 +538,12 @@ impl View {
                     if width < 1.5 * pixel { Pos2::new(snap(pos.x), snap(pos.y)) } else { pos }
                 };
                 let corners = guides.corners().map(|c| c.map(screen));
-                if !preview {
-                    let [tl, tr, br, bl] = corners;
-                    for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
+                let [tl, tr, br, bl] = corners;
+                for ends in [[tl[0], tr[0]], [tr[2], br[2]], [br[0], bl[0]], [bl[2], tl[2]]] {
+                    if preview {
+                        let border = DataColor::new(rgba_color(Srgba::BLACK.to_rgba()).linear_multiply(0.48));
+                        draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, border);
+                    } else {
                         draw.stroke_path(ends.to_vec(), StrokeWidth::Hairline, style.color(colors.data.red));
                     }
                 }
@@ -429,6 +560,26 @@ impl View {
             for contour in &self.ghosts {
                 draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thin, accent);
             }
+            if let Some(overlay) = &self.edit_overlay {
+                for contour in &overlay.paths {
+                    draw.stroke_path(contour.iter().copied().map(to_s).collect(), StrokeWidth::Thick, accent);
+                }
+                let warning = style.color(colors.data.red);
+                for contour in &overlay.crossing {
+                    let points: Vec<_> = contour.iter().copied().map(to_s).collect();
+                    draw.dashed(&points, draw.dashes(), StrokeWidth::Thick, warning);
+                }
+            }
+            if let (Some((_, fit)), Some((start, base, offset, _))) = (selected_fit, path_handles) {
+                let points: Vec<_> = fit.points.iter().copied().map(to_s).collect();
+                draw.dashed(&points, draw.dashes(), StrokeWidth::Thick, accent);
+                draw.stroke_path(vec![base, offset], StrokeWidth::Thin, accent);
+                let handle = style.handle();
+                draw.handle(&handle, HandleShape::Circle, start, &StateSet::default());
+                draw.handle(&handle, HandleShape::Square, offset, &StateSet::default());
+                return;
+            }
+            if self.guide_pick.is_some() { return; }
             if *tool == Tool::Freehand {
                 if let Drag::Freehand(stroke) = &self.drag
                     && let Some(path) = stroke.outline(self.smoothing, self.close_path || shown.press.mods.shift)
@@ -439,7 +590,7 @@ impl View {
                 return;
             }
             if editing {
-                if let Some(s) = single.as_ref().filter(|s| points::editable(s)) {
+                if let Some(s) = single.as_ref().filter(|s| points::editable(s, &doc.scope)) {
                     let handle = style.handle();
                     let world = draft.unwrap_or_else(|| s.world());
                     for c in &world {
@@ -473,7 +624,7 @@ impl View {
                     draw.handle(&handle, HandleShape::Square, at, &StateSet::default());
                     handle_pts.push((h, at));
                 }
-            } else if let Some((lo, hi)) = doc.selection_bounds() {
+            } else if let Some((lo, hi)) = doc.selection_bounds_where(|shape| !doc.hidden(shape)) {
                 let bounds = PaintShape::Rect(Rect::from_min_max(to_s(lo), to_s(hi)), CornerRadius::ZERO);
                 draw.stroke(&bounds, StrokeWidth::Thin, accent);
             }
@@ -546,6 +697,117 @@ impl View {
         let click = shown.click_at().filter(|_| primary.is_some());
         let started = primary.filter(|_| matches!(phase, PressPhase::DragStart { .. })).map(|start| start.origin);
         let shift = press.mods.shift;
+        if let Some((origin, zoom, size)) = photo_raw {
+            if hover.is_some() {
+                cursor::request(ui.ctx(), CursorIcon::Crosshair.into(), CursorPriority::Tool);
+            }
+            if let Some(p) = click {
+                let (x, y) = to_m(p);
+                let (px, py) = ((x - origin.0) / zoom, (y - origin.1) / zoom);
+                if (0.0..=size.0).contains(&px) && (0.0..=size.1).contains(&py) {
+                    self.photo_hit = Some((px, py));
+                }
+            }
+            return false;
+        }
+        if let Some(id) = self.guide_pick {
+            if hover.is_some() {
+                cursor::request(ui.ctx(), CursorIcon::Crosshair.into(), CursorPriority::Tool);
+            }
+            if doc.selected.as_slice() != [id] {
+                self.guide_pick = None;
+            } else if let Some(p) = click {
+                if let Some(mut fit) = crate::text_path::pick(doc, to_m(p), tol) {
+                    if let Some(Kind::Text(spec)) = doc.selection().next().map(|s| &s.kind)
+                        && let Some(old) = &spec.path
+                    {
+                        fit.below = old.below;
+                        fit.reversed = old.reversed;
+                        fit.offset_mm = old.offset_mm;
+                        fit.start_mm = fit.track().map_or(0.0, |track| old.start_mm.min(track.length));
+                    }
+                    match crate::text_path::fit_text(doc, id, fit) {
+                        Ok(()) => {
+                            self.guide_pick = None;
+                            self.error = Some("Text fitted to path.".into());
+                            changed = true;
+                        }
+                        Err(reason) => self.error = Some(reason.to_string()),
+                    }
+                } else {
+                    self.error = Some("Click the edge of a vector shape or line.".into());
+                }
+                ui.ctx().request_repaint();
+            }
+            return changed;
+        }
+
+        if let (Some((id, fit)), Some((start, _, offset, normal))) = (selected_fit, path_handles) {
+            if hover.is_some_and(|p| near(start, p) || near(offset, p)) {
+                cursor::request(ui.ctx(), CursorIcon::Grab.into(), CursorPriority::Tool);
+            }
+            if let Some(p) = click && (near(start, p) || near(offset, p)) {
+                if shift && near(start, p) {
+                    let mut fit = fit.clone();
+                    fit.reversed = !fit.reversed;
+                    match crate::text_path::fit_text(doc, id, fit) {
+                        Ok(()) => changed = true,
+                        Err(reason) => self.error = Some(reason.to_string()),
+                    }
+                    ui.ctx().request_repaint();
+                }
+                return changed;
+            }
+            if let Some(p) = started {
+                let handle = if near(start, p) { Some(GuideHandle::Start) }
+                    else if near(offset, p) { Some(GuideHandle::Baseline) } else { None };
+                if let Some(handle) = handle {
+                    self.guide_drag = Some(GuideDrag {
+                        id, handle, origin: to_m(p), normal,
+                        initial_offset: fit.offset_mm * if fit.below { 1.0 } else { -1.0 },
+                        checkpointed: false,
+                    });
+                }
+            }
+        }
+        if let Some(drag) = &mut self.guide_drag {
+            match phase {
+                PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } => {
+                    if let (Some((id, _)), Some(track)) = (selected_fit, &track)
+                        && id == drag.id
+                        && let Some(shape) = single.as_ref()
+                        && let Kind::Text(mut spec) = shape.kind.clone()
+                        && let Some(fit) = &mut spec.path
+                    {
+                        let p = to_m(pos);
+                        match drag.handle {
+                            GuideHandle::Start => fit.start_mm = track.nearest(p).0,
+                            GuideHandle::Baseline => {
+                                let shift = (p.0 - drag.origin.0) * drag.normal.0 + (p.1 - drag.origin.1) * drag.normal.1;
+                                let signed = drag.initial_offset + shift;
+                                fit.below = signed > 0.0;
+                                fit.offset_mm = signed.abs().min(200.0);
+                            }
+                        }
+                        match crate::text_path::reshape(shape, spec) {
+                            Ok(edited) if edited != *shape => {
+                                if drag.checkpointed { doc.touched(); } else { doc.checkpoint(); }
+                                drag.checkpointed = true;
+                                if let Some(target) = doc.shapes.iter_mut().find(|s| s.id == id) { *target = edited; }
+                                changed = true;
+                            }
+                            Ok(_) => {}
+                            Err(reason) => self.error = Some(reason.to_string()),
+                        }
+                    }
+                }
+                PressPhase::Release { .. } | PressPhase::Cancel { .. } => self.guide_drag = None,
+                _ => {}
+            }
+            ui.ctx().request_repaint();
+            return changed;
+        }
+
         if editing {
             if let Some(p) = started.or(click) {
                 let radius = view.doc_len(handles.md / 2.0 + tokens.size.hit.slop);
@@ -707,6 +969,7 @@ impl View {
                     if let Some((a, b)) = self.rubber.take() {
                         let r = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
                         for s in &doc.shapes {
+                            if !doc.in_scope(s) || doc.hidden(s) { continue; }
                             let (lo, hi) = s.world_bounds();
                             if lo.0 >= r.0 && lo.1 >= r.1 && hi.0 <= r.2 && hi.1 <= r.3 && !doc.selected.contains(&s.id) {
                                 doc.selected.push(s.id);
@@ -757,7 +1020,9 @@ impl View {
                 changed = true;
             }
         }
-        if keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
+        let canvas_cancel = !mat.edit_preview
+            && (doc.scope.is_empty() || *tool != Tool::Select || !matches!(self.drag, Drag::None));
+        if canvas_cancel && keys::with_canvas_window_intents(ui.ctx(), false, |window| window.take(Intent::Cancel)) {
             if matches!(self.drag, Drag::Freehand(_) | Drag::Point(_)) {
                 self.drag = Drag::None;
             }
