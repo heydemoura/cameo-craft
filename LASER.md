@@ -43,3 +43,34 @@ session. Developer builds with `--features laser-motion` can also offer
 qualified jog, beam-off framing and vector jobs after the diagnostic and
 operator checks. Review [USB qualification](laser-usb/README.md) first.
 Software Stop is best effort. Use the machine's emergency stop in an emergency.
+
+## Engraving and fit
+
+Open `examples/Orbit.cameo` for a dithered image, filled stars and a nested
+cut. Like Alpine, this example contains illustration settings only.
+
+- Select a placed image and choose **Add Image**. Threshold turns darker
+  pixels into solid marks. Dither distributes dots with Floyd–Steinberg error
+  diffusion. Grayscale varies power up to the operation limit. Clear pixels
+  stay off. Scaling, rotation and flips use the picture’s world coordinates.
+- Choose **Fill** for closed vectors. Compound paths preserve holes using
+  even–odd parity. Engraving runs before cuts, with inner cuts before outer
+  cuts. Check **Run order** in Setup, especially after moving a row.
+- Both modes scan one way horizontally. Interval in mm sets the row spacing.
+  Acceleration space on each end assumes 500 mm/s² plus a 1 mm margin.
+  The planner rejects overscan outside the bed. Confirm the acceleration
+  and edge behaviour before any physical work. USB raster jobs are limited
+  to the simulator until real throughput and banding have been measured.
+- On a blank project, enter two tested speeds and two tested power values
+  to add a 3 × 3 score grid. Each square is a separate editable operation.
+  Creating the grid never starts a job.
+- Kerf is the measured full cut width. The centre line moves half that width
+  toward waste, including inward for holes. This calibration applies to all
+  enabled cuts and resets when the project is reopened. Verify the setting at
+  review. Unsupported intersections or collapsed features block the job.
+
+The preview may sample dense paths. G-code uses the entire checked plan.
+The implementation caps jobs at 500,000 moves and limits geometry work and
+image sampling. Split large jobs if the planner rejects them. No automatic
+homing, rotary output, camera alignment, preset material library or remote
+start is provided.

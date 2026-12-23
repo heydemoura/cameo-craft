@@ -328,6 +328,36 @@ mod tests {
     }
 
     #[test]
+    fn example_programs_survive_card_readback_and_the_usb_validator() {
+        for name in ["Alpine", "Orbit"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../examples/{name}.cameo"));
+            let mut s = Studio::new();
+            s.doc = crate::project::read(&path).unwrap().0;
+            s.run(Action::Laser);
+            s.laser.refresh(&s.doc);
+            assert_eq!(raster_enabled(&s), name == "Orbit");
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("A1.gcode");
+            s.laser.page = 1;
+            s.laser.card = true;
+            s.laser.checked = true;
+            s.laser.pending = Some((s.doc.revision, true));
+            export::answer(&mut s, craft::dialogs::Answer::Paths(vec![file.clone()]));
+            let card = std::fs::read_to_string(file).unwrap();
+
+            s.laser.page = 2;
+            s.laser.usb.session = Some(Session::simulator());
+            wait_for(&s, Phase::Ready);
+            s.laser.checked = true;
+            assert_eq!(export::reviewed(&s).unwrap(), card);
+            run(&mut s, false).unwrap();
+            let status = wait_for(&s, Phase::Complete);
+            assert_eq!(status.acknowledged, card.lines().count());
+            assert!(!s.laser.checked);
+        }
+    }
+
+    #[test]
     fn simulator_requires_fresh_review_for_frame_and_job() {
         let mut s = Studio::new();
         s.doc = Doc::from_shapes(vec![Shape::drawn(1, Kind::Rect, 10., 20., 15., 5.)]);

@@ -18,6 +18,11 @@ Craft UI kit (craft-libs).
 Draw or trace artwork, curve text, nest designs on a sheet and preview
 cuts by colour. For stickers, [print and cut with four registration marks](#print-and-cut-on-a-cameo-5-alpha).
 
+The experimental [Creality Falcon A1 workspace](LASER.md) supports vector
+cutting, scoring, filled shapes and image engraving. Preview a job, save G-code
+for microSD or rehearse a USB transfer in the simulator. Physical USB motion
+is disabled by default. The examples use placeholder settings.
+
 [Included features](FEATURES.md) · [Roadmap](ROADMAP.md) · [Experimental checklist](EXPERIMENTAL.md) · [Competitor research](COMPETITORS.md)
 
 - `app/` contains the desktop app for drawing, printing, tracing and cutting.
