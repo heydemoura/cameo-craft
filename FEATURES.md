@@ -7,7 +7,7 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 
 [Project guide](README.md) · [Roadmap](ROADMAP.md) · [Manual test checklist](EXPERIMENTAL.md)
 
-This describes the development branch. Open **Help → Experimental features**
+This guide covers Cameo Craft 0.3.0. Open **Help → Experimental features**
 to see which workflows still need manual verification. The checklist includes
 the manual checks for roadmap items 01–12 and the new tools below.
 

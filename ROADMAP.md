@@ -10,12 +10,12 @@ Keep offline design and preview on Linux, macOS and Windows. Cameo Craft already
 
 ## Implementation status · 23 December 2026
 
-The development branch has implementations for 01–12. The original scope
+Cameo Craft 0.3.0 includes experiments for items 01–12. The original scope
 and acceptance tests follow below. Manual acceptance is still open.
 [Experimental features](EXPERIMENTAL.md) lists each check by roadmap number
 or short ID. Checklists are available in both workspaces under **Help**.
 
-| Area | Implemented in this branch | Remaining evidence |
+| Area | Implemented in 0.3.0 | Remaining evidence |
 | --- | --- | --- |
 | 01–03 | Linked traces, shared review, whole-sheet registration checks, ordered passes and duplicate path advice | Timed sticker trial, registration failures and physical pass order |
 | 04–08 | Nested edits, editable SVG, exact colour merge, cutter presets, bleed, print measurements and offline recovery | Real designs, application interoperability, measured prints and cuts, interrupted desktop sessions |
@@ -241,7 +241,7 @@ These observations use the Linux release offline at 960 × 640.
 
 ## What similar suites offer
 
-This comparison uses the 0.2.0 baseline. See [new research](COMPETITORS.md) for the development branch.
+This comparison uses the 0.2.0 baseline. See [new research](COMPETITORS.md) for 0.3.0.
 
 The comparison covers Silhouette Studio, Cricut Design Space and Brother CanvasWorkspace for desktop. The edition labels distinguish optional upgrades.
 

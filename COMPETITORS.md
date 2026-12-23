@@ -2,7 +2,7 @@
 
 Reviewed 23 December 2026 against the [roadmap](ROADMAP.md) and the
 implementation at `9504cbb`. The linked vendor guides describe product
-behaviour. The first three ideas are now experimental on this branch. The remaining ideas are proposals.
+behaviour. The first three ideas are now experimental in 0.3.0. The remaining ideas are proposals.
 No cutter or printer was used for this comparison.
 
 ## Implemented experiments
