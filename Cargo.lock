@@ -852,6 +852,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cameo-laser"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "cameo5a"
 version = "0.1.0"
 dependencies = [
