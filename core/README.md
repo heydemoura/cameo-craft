@@ -6,7 +6,9 @@ Bluetooth protocol reverse-engineered and verified live on CAMEO 5 ALPHA V1.02
 
 ```
 cameo5a info                          # model, tool, status, position (read-only)
-cameo5a mat-report --mat 12x24        # Alpha firmware, both holder replies and mat units
+cameo5a mat-report --mat 12x24        # experimental Alpha diagnostics
+cameo5a compare-reports mat small.txt long.txt  # experimental offline mat comparison
+cameo5a compare-reports pen small.txt pen.txt   # experimental offline holder comparison
 cameo5a status
 cameo5a stop                          # ESC 09 twice
 cameo5a cut design.svg --dry-run      # print the exact BLE writes, no connection
@@ -20,25 +22,43 @@ cameo5a cut design.svg --yes          # cut (without --yes it only dry-runs)
 Bluetooth safety checks use an allowlist (`protocol::check_command`) with range
 checks; ESC is an enum of only 05/09/15, so the firmware-update ESC 11 and other
 dangerous codes can't be sent. `cut` checks status, that holder 1 has the
-AutoBlade, and the `U` unit reply (6100,6100 for 12x12) before cutting. Ctrl-C
-sends stop.
+AutoBlade, and the `U` unit reply (6100,6100 for 12x12) before cutting.
+The experimental 12x24 profile only logs the reply. Ctrl-C sends stop.
 
 ### Collecting Alpha hardware evidence
 
-For the long-mat check, load the correct mat, close any other cutter app,
-and run `cameo5a mat-report --mat 12x24` while the cutter reports Ready.
-Run it again with `--mat 12x12` after loading the 12 × 12 mat to capture a
-comparison from the same firmware. Use `--name` to select the intended
-cutter when several are visible. The command configures the selected mat
-profile and reads the firmware, tool-holder and unit replies. It sends
-zero path, registration-scan and blade-setup commands.
+**Experimental.** Use the same CAMEO 5 Alpha and firmware for each capture.
+Close other cutter apps and wait for Ready before each command. Use
+`--name` to select the intended cutter when several are visible.
+`mat-report` selects the specified mat profile and reads the replies. It
+sends zero path, registration-scan or blade-setup commands.
 
-Keep the model, mat profile, and both hex replies. The 12 × 12 check uses
-the observed unit baseline. The 12 × 24 report stays diagnostic until a
-matching reply is recorded on a physical Alpha. For the pen check,
-capture one holder reply with holder 2 empty and another with a pen fitted
-in the appropriate adapter. A numeric code in a simulated reply is only
-test data.
+1. Load the 12 × 12 mat with holder 2 empty. Run
+   `cameo5a mat-report --mat 12x12 > small.txt`.
+2. For the mat comparison, load the 12 × 24 mat with both holders unchanged.
+   Run `cameo5a mat-report --mat 12x24 > long.txt`.
+3. For the pen comparison, use the 12 × 12 mat again. Keep holder 1
+   unchanged and fit the pen in its adapter in holder 2. Run
+   `cameo5a mat-report --mat 12x12 > pen.txt`.
+
+Compare either pair offline, even on a build without Bluetooth.
+
+```sh
+cameo5a compare-reports mat small.txt long.txt
+cameo5a compare-reports pen small.txt pen.txt
+```
+
+The checks decode raw hex from the original or current report format.
+They require matching model and firmware, two complete holder codes,
+and a 12 × 12 control matching the verified dimensions. The mat check
+tests whether the feed dimension doubles while the carriage stays the
+same. The pen check looks for a change from empty to the provisional pen
+code on holder 2. A mismatch or incomplete report exits nonzero. Keep both
+reports for review, including unexpected replies.
+
+A match only supports a hypothesis. Reports cannot establish which
+physical mat or tool was loaded. The commands never save a baseline,
+enable pen output or change the checks used for cutting.
 
 ## Desktop app
 

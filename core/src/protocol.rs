@@ -65,6 +65,9 @@ impl Status {
     }
 }
 
+/// Provisional diagnostic label. Never use this code to authorise dispatch.
+pub const CANDIDATE_PEN_CODE: i64 = 7;
+
 pub fn tool_name(code: i64) -> &'static str {
     match code {
         0 => "none",
@@ -74,7 +77,7 @@ pub fn tool_name(code: i64) -> &'static str {
         4 => "kraft blade",
         5 => "rotary blade",
         6 => "punch",
-        7 => "pen",
+        CANDIDATE_PEN_CODE => "pen",
         8 => "foil",
         _ => "unknown",
     }

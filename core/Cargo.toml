@@ -17,6 +17,10 @@ name = "cameo5a-app"
 path = "src/bin/cameo5a-app.rs"
 required-features = ["gui"]
 
+[[example]]
+name = "scan_probe"
+required-features = ["ble"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
