@@ -155,6 +155,7 @@ impl Snapshot {
 
     fn same(&self, s: &Studio) -> bool {
         self.0.shapes == s.doc.shapes && self.0.live_layers() == s.doc.live_layers()
+            && self.0.mat_photo == s.doc.mat_photo
             && self.1 == s.paper && self.2 == s.marks && self.3 == s.print_cut_lines
     }
 }
@@ -439,6 +440,36 @@ mod tests {
         studio.autosave(&egui::Context::default());
         let active = studio.recovery.active.as_mut().unwrap();
         active.written = Some(active.worker.take().unwrap().join().unwrap().unwrap());
+    }
+
+    #[test]
+    fn photo_only_changes_refresh_the_draft_and_keep_recovered_output_locked() {
+        use crate::mat_photo::{OUTPUT_LOCK, Reference};
+        use crate::trace::Picture;
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut studio = window(temp.path());
+        studio.doc = design(Kind::Rect);
+        flush(&mut studio);
+
+        studio.doc.mat_photo = Some(Reference {
+            name: "Mat".into(),
+            picture: Picture(Arc::new(craft::trace::Raster::from_fn(64, 64, |_, _| [120, 150, 170, 255]))),
+            calibration: None,
+        });
+        studio.recovery.active.as_mut().unwrap().next_write = Instant::now();
+        flush(&mut studio);
+        drop(studio);
+
+        let mut studio = window(temp.path());
+        let drafts = candidates(&temp.path().join("drafts")).unwrap();
+        studio.request_recovery(drafts[0].key.clone());
+        assert_eq!(studio.doc.mat_photo.as_ref().unwrap().name, "Mat");
+        assert_eq!(studio.blocked(Job::Design).as_deref(), Some(OUTPUT_LOCK));
+        let snapshot = Snapshot::capture(&studio);
+        assert!(snapshot.same(&studio));
+        studio.doc.mat_photo = None;
+        assert!(!snapshot.same(&studio));
     }
 
     #[test]

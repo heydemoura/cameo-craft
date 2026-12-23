@@ -541,7 +541,7 @@ includes four desktop packages and `SHA256SUMS.txt`.
 | `Cameo-Craft-macos-arm64.zip` | macOS app for Apple Silicon |
 | `Cameo-Craft-macos-x86_64.zip` | macOS app for Intel |
 
-Each archive includes the licences, this README, the [feature guide](FEATURES.md)
+Each archive includes the licences, this README, the [feature guide](FEATURES.md),
 the [roadmap](ROADMAP.md), the [experimental checklist](EXPERIMENTAL.md),
 [research notes](COMPETITORS.md) and a [sample SVG](examples/stacked.svg).
 The Windows executable is unsigned. The
