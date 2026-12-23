@@ -7,7 +7,7 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 
 [Project guide](README.md) · [Roadmap](ROADMAP.md) · [Manual test checklist](EXPERIMENTAL.md)
 
-This guide covers Cameo Craft 0.3.0. Open **Help → Experimental features**
+This guide covers Cameo Craft 0.4.0. Open **Help → Experimental features**
 to see which workflows still need manual verification. The checklist includes
 the manual checks for roadmap items 01–12 and the new tools below.
 
@@ -15,7 +15,7 @@ the manual checks for roadmap items 01–12 and the new tools below.
 
 | File | What you can do |
 | --- | --- |
-| `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. The reader supports v1–v6. Saves use the earliest format that preserves all features, including layers, bleed, fitted text and mat photos. |
+| `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. The reader supports v1–v7. Saving laser operations requires v7. Saves use the earliest format that preserves all features, including layers, bleed, fitted text and mat photos. |
 | SVG | [Import editable](README.md#import-and-export-svg-paths) keeps supported solid colours, groups and separate objects. Outlines only creates one shape. Export writes paths, converting text and traces. |
 | PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to add an editable outline that moves with the picture. |
 | PDF | Place up to 20 pages as separate pictures on the same sheet. They can overlap. Oversized pages shrink to fit. Rendering is limited to 300 dpi and 6,000 pixels on the longest side. |
@@ -24,6 +24,19 @@ the manual checks for roadmap items 01–12 and the new tools below.
 opens the system print dialog on macOS and the PDF viewer on Linux and
 Windows. Print at actual size to preserve dimensions. Cut guides stay off
 the sheet unless you enable **Page Setup → Print → Print the cut lines too**.
+
+## Laser cutting and engraving
+
+The experimental [Laser workspace](LASER.md) targets the Creality Falcon A1
+10 W. Open `examples/Alpine.cameo` to preview scoring and cutting. Try
+`examples/Orbit.cameo` to see a dithered picture, filled shapes and nested cuts.
+Both examples use placeholder settings.
+
+- Assign operations, review the run order and inspect travel on the bed.
+- Export G-code to a new file on disk or on a dedicated microSD card.
+- Use **Laser → USB → Use simulator** to practise framing, pause and resume.
+  The published builds allow read-only USB diagnostics on a real controller.
+  Physical USB motion is disabled.
 
 ## Draw and edit
 

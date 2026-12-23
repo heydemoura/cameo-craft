@@ -62,10 +62,11 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then git config --global core.longpaths true; fi
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
           rustc -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.host }}'
-          mkdir -p "stage/Cameo Craft/app/assets/icon" "stage/Cameo Craft/examples" dist
-          cp examples/mcp_check.py examples/stacked.svg "stage/Cameo Craft/examples/"
+          mkdir -p "stage/Cameo Craft/app/assets/icon" "stage/Cameo Craft/examples" "stage/Cameo Craft/laser-usb" dist
+          cp examples/mcp_check.py examples/stacked.svg examples/Alpine.cameo examples/Orbit.cameo "stage/Cameo Craft/examples/"
+          cp laser-usb/README.md "stage/Cameo Craft/laser-usb/"
           cp app/assets/icon/icon-256.png "stage/Cameo Craft/app/assets/icon/"
-          cp LICENSE README.md FEATURES.md ROADMAP.md EXPERIMENTAL.md COMPETITORS.md app/licenses/craft-MIT.txt "stage/Cameo Craft/"
+          cp LICENSE README.md LASER.md FEATURES.md ROADMAP.md EXPERIMENTAL.md COMPETITORS.md app/licenses/craft-MIT.txt "stage/Cameo Craft/"
 
       - name: Build the desktop executable
         if: runner.os != 'macOS'
@@ -131,7 +132,7 @@ jobs:
           for arch in arm64 x86_64; do
             unzip -Z1 "Cameo-Craft-macos-$arch.zip" | grep -Fx 'Cameo Craft/Cameo Craft.app/Contents/MacOS/cameo-craft'
           done
-          for file in examples/mcp_check.py examples/stacked.svg EXPERIMENTAL.md COMPETITORS.md; do
+          for file in examples/mcp_check.py examples/stacked.svg examples/Alpine.cameo examples/Orbit.cameo LASER.md laser-usb/README.md EXPERIMENTAL.md COMPETITORS.md; do
             tar -tzf Cameo-Craft-linux-x86_64.tar.gz | grep -Fx "Cameo Craft/$file"
             for archive in Cameo-Craft-{windows-x86_64,macos-arm64,macos-x86_64}.zip; do
               unzip -Z1 "$archive" | tr '\134' '/' | grep -Fx "Cameo Craft/$file"
