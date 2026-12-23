@@ -95,6 +95,8 @@ pub(super) enum Action {
     Reset,
     #[command(label = "AI agents (MCP)")]
     Agents,
+    #[command(label = "Experimental features…")]
+    Experiments,
     #[command(label = "About Cameo Craft")]
     About,
     #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
@@ -158,6 +160,7 @@ impl Studio {
             first.group.len() == depth || selection.any(|shape| shape.group.get(depth) != first.group.get(depth))
         });
         for (action, enabled) in [
+            (Action::Experiments, !self.cutting),
             (Action::Save, !self.cutting), (Action::SaveAs, !self.cutting), (Action::Setup, !self.cutting),
             (Action::Print, self.print_job.is_none()), (Action::SaveSheet, self.print_job.is_none()),
             (Action::SaveSvg, !self.preview && crate::svg_io::can_export(&self.doc)),
@@ -183,7 +186,7 @@ impl Studio {
     }
 
     pub(super) fn run(&mut self, action: Action) {
-        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Design | Action::Preview | Action::Setup
+        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Setup
             | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
@@ -230,6 +233,7 @@ impl Studio {
             Action::Grid => self.view.show_grid = !self.view.show_grid,
             Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
             Action::Agents => self.reveal = Some(super::Panel::Agents),
+            Action::Experiments => self.experiments.open = !self.cutting,
             Action::About => {
                 self.dialogs_host.open(crate::about::dialog());
             }
@@ -438,6 +442,7 @@ fn parse(input: &str) -> Option<Command> {
         "new window" => Command::View(Action::NewWindow),
         "design" => Command::View(Action::Design),
         "cut preview" | "preview" => Command::View(Action::Preview),
+        "experimental" | "experiments" => Command::View(Action::Experiments),
         "agents" | "mcp" => Command::View(Action::Agents),
         "page setup" => Command::View(Action::Setup),
         "print" => Command::View(Action::Print),

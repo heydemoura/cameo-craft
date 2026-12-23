@@ -250,6 +250,8 @@ impl Studio {
         self.svg_import = None;
         self.trace_refocus = None;
         self.review = Default::default();
+        self.colour_merge = Default::default();
+        self.scale_readings = [None; 2];
         self.mark_read = None;
         self.confirm = None;
         self.highlighted_pass = None;

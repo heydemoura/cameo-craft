@@ -87,7 +87,7 @@ pub(super) fn controls(ui: &mut Ui, s: &mut Studio, id: u64, spec: &mut TextSpec
         return false;
     }
     let Some(fit) = &mut spec.path else {
-        if Button::new("Fit to path").enabled(!spec.text.contains(['\r', '\n'])).show(ui).clicked() {
+        if Button::new(crate::experimental::TYPE.title()).enabled(!spec.text.contains(['\r', '\n'])).show(ui).clicked() {
             s.begin_guide_pick(id);
             ui.ctx().request_repaint();
         }

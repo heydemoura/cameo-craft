@@ -15,6 +15,9 @@ mod doc;
 mod files;
 mod recovery;
 mod edit_preview;
+mod experimental;
+mod duplicate_paths;
+mod merge_colours;
 mod inspector;
 mod layers;
 mod machine;
@@ -29,6 +32,7 @@ mod ops;
 mod picture;
 mod regmarks;
 mod print_sheet;
+mod print_scale;
 mod paper;
 mod printing;
 mod project;
@@ -286,6 +290,7 @@ struct Studio {
     intake: Option<craft::platform::open::FileIntake>,
     /// In-window dialogs (Help › About).
     dialogs_host: craft::ui::dialog::DialogHost,
+    experiments: experimental::Browser,
     clipboard: clipboard::Clipboard,
     /// The Design tab's page, kept across selection changes.
     page: inspector::Page,
@@ -310,8 +315,10 @@ struct Studio {
     marks_in_inches: bool,
     /// Print the cut lines on the sheet too (off: artwork and marks only).
     print_cut_lines: bool,
+    scale_readings: [Option<f64>; 2],
     /// Style page: the colour channel, the hex field's last valid value, and
     /// colours typed this session (offered to the next selection)
+    colour_merge: merge_colours::Choice,
     channel: doc::Channel,
     hex_last: craft::theme::Rgba,
     /// The Style colour picker was open last pass.
@@ -398,6 +405,7 @@ impl Studio {
             },
             intake: None,
             dialogs_host: craft::ui::dialog::DialogHost::new(),
+            experiments: experimental::Browser::default(),
             open_args: std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--")).map(PathBuf::from).collect(),
             clipboard: clipboard::Clipboard::default(),
             page: inspector::Page::default(),
@@ -420,6 +428,8 @@ impl Studio {
             marks: regmarks::RegMarks::default(),
             marks_in_inches: false,
             print_cut_lines: false,
+            scale_readings: [None; 2],
+            colour_merge: Default::default(),
             channel: doc::Channel::Fill,
             hex_last: craft::theme::Rgba([0x2F, 0x6B, 0xDF, 255]),
             color_open: false,
@@ -594,11 +604,15 @@ impl Studio {
 
     /// Why a cut can't start now, if it can't.
     fn blocked(&self, job: Job) -> Option<String> {
-        self.prepare(job).err()
+        self.prepare_with_review(job, review::cached_print_count(self)).err()
     }
 
     /// Check again at confirmation and send exactly what was checked.
     fn prepare(&self, job: Job) -> Result<Cmd, String> {
+        self.prepare_with_review(job, None)
+    }
+
+    fn prepare_with_review(&self, job: Job, reviewed_print_issues: Option<usize>) -> Result<Cmd, String> {
         if self.doc.mat_photo.is_some() {
             return Err(mat_photo::OUTPUT_LOCK.into());
         }
@@ -654,6 +668,17 @@ impl Studio {
         }
         if review::outside_registration(&contours, self.marks, self.paper.area()) {
             return Err("Move cut paths inside the red border and clear of the hatched corners in Design.".into());
+        }
+        // Colour and Skip filter the blade, never the printed sheet. Ink or
+        // bleed from another object can still obscure a registration mark.
+        if job == Job::Design && registration.is_some() {
+            let issues = reviewed_print_issues.unwrap_or_else(|| {
+                print_sheet::sheet_issues(&self.doc, &self.marks, self.paper.area(), self.print_cut_lines).len()
+            });
+            if issues > 0 {
+                let noun = if issues == 1 { "issue" } else { "issues" };
+                return Err(format!("Fix {issues} print {noun} in Sheet checks before cutting."));
+            }
         }
         let settings = Self::blade_settings(setup);
         if self.machine().usb() {
@@ -909,7 +934,7 @@ impl Studio {
             } else if self.trace_request.is_some() {
                 host.open(
                     StandardPrompt::custom("What should the trace follow?")
-                        .title("Trace image")
+                        .title(experimental::TRACING.label("Trace image"))
                         .paragraph("Image lines include interior details. Silhouettes trace only the outside of each separate object.")
                         .button(PromptChoice::Cancel, "Cancel")
                         .button(PromptChoice::Alternate, "Silhouettes")
@@ -1006,8 +1031,10 @@ impl Studio {
         self.doc.shapes.iter().filter_map(|shape| {
             let Kind::Picture(picture) = &shape.kind else { return None };
             if self.doc.locked(shape) { return None; }
-            let has_trace = self.doc.shapes.iter().any(|other| {
-                matches!(&other.kind, Kind::Trace(spec) if spec.name == picture.name)
+            // The same file may be placed more than once. Only a trace in
+            // the picture's own saved group belongs to this placement.
+            let has_trace = !shape.group.is_empty() && self.doc.shapes.iter().any(|other| {
+                shape.group == other.group && matches!(&other.kind, Kind::Trace(spec) if spec.name == picture.name)
             });
             (!has_trace).then(|| (shape.id, self.doc.object_name(shape)))
         }).collect()
@@ -1360,7 +1387,7 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
 
 fn send_panel(ui: &mut Ui, s: &mut Studio) {
     if s.doc.mat_photo.is_some() {
-        Notice::new(Tone::Warn, mat_photo::OUTPUT_LOCK).title("Mat photo reference").show(ui);
+        Notice::new(Tone::Warn, mat_photo::OUTPUT_LOCK).title(experimental::PHOTO.title()).show(ui);
     } else {
         mat_batch_ui::panel(ui, s);
     }
@@ -1371,7 +1398,7 @@ fn send_panel(ui: &mut Ui, s: &mut Studio) {
         cut_plan::panel(ui, s);
         review::panel(ui, s);
     }
-    Section::fixed("Material").show(ui, |ui, _| materials::panel(ui, s));
+    Section::fixed(experimental::PRESETS.label("Material")).show(ui, |ui, _| materials::panel(ui, s));
 }
 
 fn cut_controls(ui: &mut Ui, s: &mut Studio) {
@@ -1435,6 +1462,9 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         let ready = why.is_none();
         Notice::new(if ready { Tone::Info } else { Tone::Warn }, why.unwrap_or(question))
             .title(s.machine().name()).announce(Politeness::Polite).show(ui);
+        if ready && !s.machine().usb() && s.machine().setup.mat == JobMat::M12x24 {
+            Text::new(experimental::LONG_MAT.label("Verify the 12 × 24 in mat by hand")).show(ui);
+        }
         if ready && !s.machine().usb() {
             Text::new(s.machine().detail()).show(ui);
         }
@@ -1445,7 +1475,7 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         }
         if ready && s.machine().usb() {
             let depth = Studio::blade_settings(s.job_setup(job).unwrap_or(s.machine().setup)).depth;
-            Text::new("Experimental CAMEO 2 USB").role(craft::ui::style::TypeRole::BodyStrong).show(ui);
+            Text::new(experimental::USB.title()).role(craft::ui::style::TypeRole::BodyStrong).show(ui);
             Text::new(format!("Load the mat, check the head is parked left and set the blade to {depth} by hand.")).show(ui);
             Checkbox::new(Bind::bound(&mut s.checked_setup)).label("I checked the mat, head and blade").show(ui);
         }
@@ -1526,6 +1556,10 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     }
     let (w, h) = s.mat_area();
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
+    if s.machine().setup.mat == JobMat::M12x24 && !s.machine().usb() {
+        Notice::new(Tone::Warn, "Check the loaded mat. Automatic size verification is unavailable.")
+            .title(experimental::LONG_MAT.title()).show(ui);
+    }
     if s.batch.draft.is_some() {
         Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show mat grid").show(ui);
         return;
@@ -1575,6 +1609,7 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
     Section::fixed("Paper").show(ui, |ui, _| paper::controls(ui, &mut s.paper));
     if s.paper != before {
         if s.paper.area() != before.area() {
+            s.scale_readings = [None; 2];
             s.view.refit();
             s.rep_key = None;
         }
@@ -1595,15 +1630,16 @@ fn page_setup(ui: &mut Ui, s: &mut Studio) {
         if s.marks.enabled {
             Text::new("The white sheet shows the paper size. Check your printer’s margins in the print dialog.").show(ui);
         }
-        Text::new("Print at actual size (100%). Measure both sides of the scale check before printing your design.").show(ui);
+        Text::new("Print at actual size (100%). Measure both axes of the scale check.").show(ui);
         Row::new().wrap(true).show(ui, |ui, _| {
             Button::command(chrome::Action::Print).variant(Variant::PRIMARY).enabled(s.print_job.is_none()).show(ui);
             Button::command(chrome::Action::SaveSheet).enabled(s.print_job.is_none()).show(ui);
-            if Button::new("Save scale check PDF…").enabled(w.min(h) >= 70.0 && s.print_job.is_none()).show(ui).clicked() {
+            if Button::new("Save scale check PDF…").enabled(print_sheet::scale_span((w, h)).is_ok() && s.print_job.is_none()).show(ui).clicked() {
                 s.ask = Some(Ask::SaveScale);
             }
         });
     });
+    print_scale::panel(ui, &mut s.scale_readings, s.paper.area());
     Section::new("Drawing options").initially_open(false).show(ui, |ui, _| {
         Switch::new(Bind::bound(&mut s.view.show_grid)).label("Show grid").show(ui);
         let mut snap = s.view.snap > 0.0;
@@ -1828,6 +1864,8 @@ impl ShellApp for Studio {
         if let Err(error) = self.windows.poll(&ctx, self.env.mode == craft::theme::ModeChoice::Light) {
             self.note = format!("Couldn’t open a new window. {error}");
         }
+        if self.cutting { self.experiments.open = false; }
+        self.experiments.show(ui);
         self.dialogs_host.run(ui);
         let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
         self.recovery_ui(ui);
@@ -1860,6 +1898,10 @@ fn window_spec() -> AppSpec {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--experimental")) {
+        print!("{}", experimental::checklist());
+        return;
+    }
     if std::env::args().any(|a| a == "--version") {
         println!("{} {}\n{}", about::APP_NAME, about::version(), about::notice());
         return;
@@ -2112,6 +2154,42 @@ mod tests {
         sketch.fill = Some(doc::INK);
         s.doc.add(sketch);
         assert!(s.blocked(Job::Design).unwrap().contains("Sketch"));
+    }
+
+    #[test]
+    fn a_registered_colour_pass_rechecks_print_only_ink_and_bleed_before_dispatch() {
+        let mut s = ready_sheet();
+        s.cut_filter = CutFilter::One(doc::Channel::Line, Some(doc::INK));
+        let (link, mut commands, _) = machine::test_link();
+        s.machine_mut().link = Some(link);
+        let mut ink = Shape::drawn(s.doc.next_id(), Kind::Rect, 20., 20., 6., 6.);
+        ink.output = doc::Output::Skip;
+        s.doc.add(ink);
+        let raster = craft::trace::Raster::from_fn(48, 48, |_, _| [26, 102, 150, 255]);
+        let mut picture = picture::PictureSpec::new("Blue".into(), raster);
+        picture.bleed.mm = 2.;
+        let outline = picture.outline();
+        let mut image = Shape::new(s.doc.next_id(), Kind::Picture(picture), outline).unwrap();
+        (image.x, image.y, image.w, image.h) = (37., 22., 6., 6.);
+        s.doc.add(image);
+
+        assert_eq!(s.pass_plan().unwrap().once, s.doc.shapes[0].world());
+        assert!(s.blocked(Job::Design).unwrap().contains("2 print issues"));
+        assert!(matches!(s.prepare(Job::ReadMarks), Ok(Cmd::ReadMarks(_))));
+        s.doc.shapes[1].y += 40.;
+        s.doc.touched();
+        assert!(s.blocked(Job::Design).unwrap().contains("1 print issue"));
+        s.confirm = Some(cut_plan::Confirmation::capture(&s, Job::Design));
+        s.confirm_job();
+        assert!(commands.try_recv().is_err() && !s.cutting);
+        assert!(s.note.contains("1 print issue"));
+
+        s.doc.shapes[2].x += 40.;
+        s.doc.touched();
+        assert!(s.blocked(Job::Design).is_none());
+        s.confirm = Some(cut_plan::Confirmation::capture(&s, Job::Design));
+        s.confirm_job();
+        assert!(matches!(commands.try_recv(), Ok(Cmd::Cut { registration: Some(_), .. })));
     }
 
     #[test]
@@ -2378,6 +2456,32 @@ mod tests {
         assert!(saved.ungroup_selected());
         assert_eq!(saved.cut_contours(), paths);
         assert_eq!(saved.units().len(), 2);
+    }
+
+    #[test]
+    fn a_skipped_trace_only_hides_the_shortcut_for_its_own_placement() {
+        let mut s = Studio::new();
+        let image = craft::trace::Raster::from_fn(50, 50, |x, y| {
+            if (10..40).contains(&x) && (10..40).contains(&y) { [0, 0, 0, 255] } else { [255; 4] }
+        });
+        let picture = picture::PictureSpec::new("Repeat.png".into(), image);
+        let first = s.doc.next_id();
+        let mut art = Shape::new(first, Kind::Picture(picture.clone()), picture.outline()).unwrap();
+        s.doc.add(art.clone());
+        let second = s.doc.next_id();
+        art.id = second;
+        art.x += 60.;
+        s.doc.add(art);
+        s.set_preview(true);
+        s.trace_picture(first, TraceMode::Silhouettes);
+        assert!(s.preview_trace_targets().is_empty());
+        assert!(matches!(s.doc.shapes[1].kind, Kind::Trace(_)));
+        s.doc.shapes[1].output = doc::Output::Skip;
+        assert_eq!(s.preview_trace_targets(), [(second, "Repeat.png".into())]);
+        s.trace_request = Some(TraceSource::FromPreview(second));
+        s.finish_trace_request(Some(TraceMode::Silhouettes));
+        assert_ne!(s.doc.shapes[0].group, s.doc.shapes[2].group);
+        assert_eq!(s.doc.cut_contours().len(), 1);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::doc::{Channel, Rgb};
 use crate::mat_batch::Status;
 
 pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
-    Section::fixed("Batch mats").show(ui, |ui, _| {
+    Section::fixed(crate::experimental::BATCH.title()).show(ui, |ui, _| {
         if s.batch.draft.is_none() {
             if s.marks.enabled {
                 Text::new("Registered sheets use their printed positions. Send each sheet from Cut Preview.").shade(Shade::Muted).show(ui);

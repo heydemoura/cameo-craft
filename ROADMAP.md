@@ -8,7 +8,38 @@ Reviewed 22 December 2026 against [Release 0.2.0](https://github.com/heydemoura/
 
 Keep offline design and preview on Linux, macOS and Windows. Cameo Craft already has tracing, offsets, curved text, point editing, shape operations, groups, replication, rectangular nesting, colour filtering, weeding and PDF sheets. It also supports separate windows, opt-in MCP editing and a choice of cutters. Build on these tools.
 
-## First change
+## Implementation status · 23 December 2026
+
+The development branch has implementations for 01–12. The original scope
+and acceptance tests follow below. Manual acceptance is still open.
+[Experimental features](EXPERIMENTAL.md) lists each check by roadmap number
+or short ID. Checklists are available in both workspaces under **Help**.
+
+| Area | Implemented in this branch | Remaining evidence |
+| --- | --- | --- |
+| 01–03 | Linked traces, shared review, whole-sheet registration checks, ordered passes and duplicate path advice | Timed sticker trial, registration failures and physical pass order |
+| 04–08 | Nested edits, editable SVG, exact colour merge, cutter presets, bleed, print measurements and offline recovery | Real designs, application interoperability, measured prints and cuts, interrupted desktop sessions |
+| 09–12 | Non-destructive previews, text on guides, per-mat confirmation and photo calibration | Real project trials, supervised batch cancellation and grid measurements. Photo jobs stay locked. |
+| Hardware | Experimental CAMEO 2 USB, Alpha mat and tool reports and offline comparisons | USB trials, measured long-mat replies and positive pen identification. Sketch dispatch stays blocked. |
+
+The [competitor review](COMPETITORS.md) explains why colour consolidation,
+duplicate advice and print-scale comparison came first. Next candidates are
+fixed-position colour sequences and reversible contour omission.
+
+### Maintaining the experimental list
+
+Add each workflow needing manual evidence to the registry in
+[`experimental.rs`](app/src/experimental.rs). Use its label at the control.
+Describe the equipment, action and observable result. From the repository
+root, regenerate the list with `cargo run --locked -q -p cameo-craft -- --experimental > EXPERIMENTAL.md`.
+The desktop test suite checks unique IDs, completeness and the generated file.
+For promotion, review recorded results first, then update the registry,
+control labels and documentation together. Keep physical checks independent
+of the list. Recording results must never unlock a cutter.
+
+## Original plan after 0.2.0
+
+### First change
 
 Begin in Cut Preview. When the whole document contains just one untraced picture, add a button that opens Trace for cutting on that image. Reuse the existing trace choices. Cancel must preserve the design and return focus. Then add the linked result and one-step Undo.
 
@@ -210,6 +241,8 @@ These observations use the Linux release offline at 960 × 640.
 
 ## What similar suites offer
 
+This comparison uses the 0.2.0 baseline. See [new research](COMPETITORS.md) for the development branch.
+
 The comparison covers Silhouette Studio, Cricut Design Space and Brother CanvasWorkspace for desktop. The edition labels distinguish optional upgrades.
 
 | Workflow | Vendor evidence | Cameo Craft decision | Work |
@@ -223,7 +256,7 @@ The comparison covers Silhouette Studio, Cricut Design Space and Brother CanvasW
 
 ## Planned
 
-### Pen in holder 2
+### Pen in holder 2 · Experimental diagnostics
 
 Sketch · Tool 2 is saved. Any Sketch object blocks the whole design, even outside the chosen colour. Keep assignments intact.
 
@@ -233,13 +266,13 @@ On a CAMEO 5 Alpha, verify positive pen identification and pen-only output on as
 
 ## Hardware verification
 
-### 12 × 24 inch mat
+### 12 × 24 inch mat · Experimental
 
 Both mat sizes are selectable. The Alpha checks the 12 × 12 reply but only logs the larger mat reply.
 
 Capture the larger mat’s reported dimensions on the Alpha. Add tests for both a matching response and a mismatch that stops dispatch. Retain the existing small-mat check.
 
-The [mat report command](core/README.md#collecting-alpha-hardware-evidence) captures the raw unit reply and tool-holder codes from a connected Alpha. The larger mat still needs a real capture.
+The [mat report command](core/README.md#collecting-alpha-hardware-evidence) captures the raw unit reply and tool-holder codes from a connected Alpha. Use `compare-reports mat` or `compare-reports pen` on saved controls and test captures. The larger mat still needs a real capture.
 
 [Mat sizes](https://github.com/heydemoura/cameo-craft/blob/9a23b3719788aa41575fc20f39b20b8d16aa1da2/core/src/job.rs#L34-L41)
 

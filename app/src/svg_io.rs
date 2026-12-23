@@ -45,6 +45,7 @@ impl PendingImport {
                 palette(objects.iter().filter_map(|item| item.fill)),
                 palette(objects.iter().filter_map(|item| item.stroke)),
             ))
+            .paragraph(format!("{}. Supported groups and colours stay editable.", crate::experimental::SVG.title()))
             .paragraph("Outlines only places all paths in one object.");
         if !warnings.is_empty() {
             prompt = prompt.paragraph(warnings.iter().copied().collect::<Vec<_>>().join(" "));

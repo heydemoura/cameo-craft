@@ -154,7 +154,7 @@ pub(super) fn bleed_field(ui: &mut Ui, s: &mut Studio, id: u64) {
             }
         });
     }
-    Text::new("Amber shows added print ink. The red blade path keeps its position.").shade(Shade::Muted).show(ui);
+    Text::new(format!("{}. Amber shows added ink. The blade path stays put.", crate::experimental::BLEED.label("Print bleed"))).shade(Shade::Muted).show(ui);
 }
 
 // ---------------------------------------------------------------- Objects
@@ -394,7 +394,7 @@ pub(super) fn objects_footer(ui: &mut Ui, s: &mut Studio) {
                 }
                 if !s.doc.scope.is_empty() {
                     let name = s.doc.scope.last().and_then(|&id| s.doc.layer_name(id));
-                    let scope = name.map_or_else(|| "Editing group".into(), |name| format!("Editing {name}"));
+                    let scope = crate::experimental::GROUPS.label(&name.map_or_else(|| "Editing group".into(), |name| format!("Editing {name}")));
                     Text::new(scope).elide(Elide::End).shade(Shade::Muted).show(ui);
                 }
             });
@@ -649,7 +649,7 @@ fn output_select(ui: &mut Ui, s: &mut Studio) {
         s.doc.touched();
     }
     if now == Some(Output::Sketch) {
-        Text::new("Sketching with a pen in holder 2 is coming; until then these shapes block sending.").shade(Shade::Muted).show(ui);
+        Text::new(format!("{}. Sketch assignments block sending.", crate::experimental::PEN.title())).shade(Shade::Muted).show(ui);
     }
 }
 
@@ -745,7 +745,7 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
             Err(e) => e,
         };
     };
-    Section::fixed("Combine").show(ui, |ui, _| {
+    Section::fixed(crate::experimental::EDITS.label("Combine")).show(ui, |ui, _| {
         Row::new().wrap(true).show(ui, |ui, _| {
             for (label, op) in [("Weld", ops::Combine::Weld), ("Intersect", ops::Combine::Intersect), ("Subtract", ops::Combine::Subtract)] {
                 if Button::new(label).enabled(two_plus).show(ui).clicked() {
@@ -779,7 +779,7 @@ fn modify_page(ui: &mut Ui, s: &mut Studio) {
         });
         Text::new("Subtract and Crop work on the bottom shape of the selection.").shade(Shade::Muted).show(ui);
     });
-    Section::fixed("Stipple").show(ui, |ui, _| {
+    Section::fixed(crate::experimental::EDITS.label("Stipple")).show(ui, |ui, _| {
         let one_closed = shapes.len() == 1 && shapes.iter().all(closed);
         if Button::new("Preview dots").enabled(one_closed).tooltip("Preview a grid of small circles inside the selected shape").show(ui).clicked() {
             s.begin_edit_preview(Edit::Stipple);
@@ -903,6 +903,7 @@ fn style_page(ui: &mut Ui, s: &mut Studio) {
             s.note = if count == 1 { "Selected 1 shape".into() } else { format!("Selected {count} shapes") };
         }
     });
+    crate::merge_colours::panel(ui, s);
     Text::new("Apply colour").role(TypeRole::BodyStrong).show(ui);
     let any = !s.doc.selected.is_empty();
     if any {

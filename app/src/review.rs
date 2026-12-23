@@ -37,13 +37,14 @@ enum CutIssue {
     OutsideMat(u64),
     RegistrationZone(u64),
     OpenPath(u64),
+    Duplicate(u64),
 }
 
 impl CutIssue {
     fn object(&self) -> u64 {
         match self {
             Self::Sketch(id) | Self::Padding(id, _) | Self::OutsideMat(id)
-            | Self::RegistrationZone(id) | Self::OpenPath(id) => *id,
+            | Self::RegistrationZone(id) | Self::OpenPath(id) | Self::Duplicate(id) => *id,
         }
     }
 
@@ -53,6 +54,7 @@ impl CutIssue {
             Self::Padding(_, reason) => reason,
             Self::OutsideMat(_) => "Move the cut path inside the mat's cut area.",
             Self::RegistrationZone(_) => "Keep the cut path inside the registration border and clear of the hatched corners.",
+            Self::Duplicate(_) => "A cut path repeats before extra passes. Check whether you want both cuts.",
             Self::OpenPath(_) => "The cut path is open. Leave it open if you want to cut a line.",
         }
     }
@@ -82,6 +84,7 @@ fn cut_issues(doc: &Doc, key: SheetKey) -> Vec<CutIssue> {
     let axis = if key.mirror {
         key.filter.try_paths(doc).ok().and_then(|paths| crate::cut_plan::mirror_axis(&paths))
     } else { None };
+    let mut seen = crate::duplicate_paths::Seen::default();
     for shape in key.filter.shapes(doc) {
         let mut paths = match shape.cut_paths() {
             Ok(paths) => paths,
@@ -92,6 +95,14 @@ fn cut_issues(doc: &Doc, key: SheetKey) -> Vec<CutIssue> {
         };
         if let Some(axis) = axis {
             crate::cut_plan::mirror_paths(&mut paths, axis);
+        }
+        // Visit every path even after a match so later objects see the entire shape.
+        let mut duplicate = false;
+        for path in &paths {
+            duplicate |= !seen.insert(path);
+        }
+        if duplicate {
+            issues.push(CutIssue::Duplicate(shape.id));
         }
         if outside_mat(&paths, key.mat.area_mm(), key.overlap) {
             issues.push(CutIssue::OutsideMat(shape.id));
@@ -113,8 +124,8 @@ fn issue_row(ui: &mut Ui, doc: &Doc, id: u64, message: &str, enabled: bool) -> b
     Button::new("Locate object").enabled(enabled).show(ui).clicked()
 }
 
-pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
-    let key = SheetKey {
+fn sheet_key(s: &Studio) -> SheetKey {
+    SheetKey {
         revision: s.doc.revision,
         size: s.paper.area(),
         marks: s.marks,
@@ -123,7 +134,18 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         mirror: s.machine().setup.mirror && !s.marks.enabled,
         filter: s.cut_filter,
         print_cut_lines: s.print_cut_lines,
-    };
+    }
+}
+
+/// Reuse the panel's raster checks while painting Send controls. The cutter
+/// preflight always checks the actual sheet again at dispatch.
+pub(super) fn cached_print_count(s: &Studio) -> Option<usize> {
+    let (cached, sheet, _) = s.review.cache.as_ref()?;
+    (*cached == sheet_key(s)).then_some(sheet.len())
+}
+
+pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
+    let key = sheet_key(s);
     if !s.review.cache.as_ref().is_some_and(|(cached, ..)| *cached == key) {
         s.review.cache = Some((key, sheet_issues(&s.doc, &s.marks, key.size, key.print_cut_lines), cut_issues(&s.doc, key)));
     }
@@ -134,7 +156,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
 
     let mut locate = None;
     let enabled = !s.cutting && !s.prompt_pending();
-    Section::fixed("Sheet checks").show(ui, |ui, _| {
+    Section::fixed(crate::experimental::SHEET.title()).show(ui, |ui, _| {
         if !sheet.is_empty() {
             Notice::new(Tone::Warn, format!("Print sheet · {} {}", sheet.len(), if sheet.len() == 1 { "issue" } else { "issues" })).show(ui);
         }
@@ -155,7 +177,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
             });
         }
 
-        let blockers = cut.iter().filter(|issue| !matches!(issue, CutIssue::OpenPath(_))).count();
+        let blockers = cut.iter().filter(|issue| !matches!(issue, CutIssue::OpenPath(_) | CutIssue::Duplicate(_))).count();
         if !cut.is_empty() {
             let advice = cut.len() - blockers;
             let summary = match (blockers, advice) {
@@ -167,6 +189,9 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         }
         for (index, issue) in cut.iter().enumerate() {
             ui.push_id(("cut issue", index), |ui| {
+                if matches!(issue, CutIssue::Duplicate(_)) {
+                    Text::new(crate::experimental::DUPLICATES.title()).show(ui);
+                }
                 if issue_row(ui, &s.doc, issue.object(), issue.message(), enabled) {
                     locate = Some(issue.object());
                 }
@@ -197,6 +222,51 @@ pub(super) fn locate_object(s: &mut Studio, ctx: &craft::egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_print_count_expires_after_artwork_or_page_changes() {
+        let mut s = Studio::new();
+        s.marks.enabled = true;
+        let id = s.doc.next_id();
+        s.doc.add(crate::doc::Shape::drawn(id, Kind::Rect, 20., 20., 6., 6.));
+        let key = sheet_key(&s);
+        s.review.cache = Some((key, sheet_issues(&s.doc, &s.marks, key.size, false), vec![]));
+        assert_eq!(cached_print_count(&s), Some(1));
+        s.print_cut_lines = true;
+        assert_eq!(cached_print_count(&s), None);
+        s.print_cut_lines = false;
+        s.marks.enabled = false;
+        assert_eq!(cached_print_count(&s), None);
+        s.marks.enabled = true;
+        s.doc.nudge((40., 0.));
+        assert_eq!(cached_print_count(&s), None);
+    }
+
+    #[test]
+    fn duplicate_advice_follows_colour_without_changing_job_order_or_repeats() {
+        use crate::doc::{Channel, Shape};
+        let mut s = Studio::new();
+        let mut a = Shape::drawn(1, Kind::Rect, 60., 60., 20., 20.);
+        a.fill = Some([120, 0, 0]);
+        let mut b = a.clone();
+        b.id = 2;
+        b.fill = Some([0, 120, 0]);
+        b.base[0].reverse();
+        s.doc = Doc::from_shapes(vec![a, b]);
+        let before = s.doc.shapes.clone();
+        let mut key = sheet_key(&s);
+        assert_eq!(cut_issues(&s.doc, key), [CutIssue::Duplicate(2)]);
+        assert_eq!(s.pass_plan().unwrap().once.len(), 2);
+        for shape in &s.doc.shapes {
+            key.filter = CutFilter::One(Channel::Fill, shape.fill);
+            assert!(cut_issues(&s.doc, key).is_empty());
+            let plan = crate::cut_plan::Plan::new(&s.doc, key.filter, 2., false).unwrap();
+            assert_eq!(plan.ordered_paths().len(), 2);
+        }
+        assert_eq!(s.doc.shapes, before);
+        s.doc.shapes[1].x += 1.;
+        assert!(cut_issues(&s.doc, sheet_key(&s)).is_empty());
+    }
 
     #[test]
     fn overview_counts_each_kind_of_cut_issue_once_per_object() {

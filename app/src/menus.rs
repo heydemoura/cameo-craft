@@ -78,7 +78,7 @@ fn model(preview: bool) -> MenuBar {
     view.extend([Separator, item(Action::Reset)]);
     if !preview { view.extend([Separator, item(Action::Agents)]); }
     menus.push(Menu::new("View", view).role(MenuRole::View));
-    menus.push(Menu::new("Help", vec![item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
+    menus.push(Menu::new("Help", vec![item(Action::Experiments), Separator, item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
     MenuBar::new(menus)
 }
 
@@ -154,6 +154,23 @@ impl Studio {
 mod tests {
     use super::*;
     use crate::Ask;
+
+    #[test]
+    fn experimental_checks_are_available_in_both_workspaces_and_menus() {
+        for preview in [false, true] {
+            let bar = model(preview);
+            for menu in [&bar, &mac_layout(&bar).bar] {
+                assert!(menu.menu(MenuRole::Help).unwrap().children.iter()
+                    .any(|node| matches!(node, Node::Item(it) if it.command == Action::Experiments.into())));
+            }
+            let mut studio = Studio::new();
+            studio.set_preview(preview);
+            studio.run(Action::Experiments);
+            assert!(studio.experiments.open);
+            assert_eq!(studio.preview, preview);
+            assert!(!studio.cutting && studio.confirm.is_none());
+        }
+    }
 
     #[test]
     fn new_window_is_in_both_file_menus_even_during_cut_preview() {

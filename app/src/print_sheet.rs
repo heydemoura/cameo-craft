@@ -373,15 +373,20 @@ pub fn check_artwork(doc: &Doc, marks: &RegMarks, w: f64, h: f64, print_cut_line
     if messages.is_empty() { Ok(()) } else { Err(messages.join(" ")) }
 }
 
+/// The PDF and the readout must agree, even on small custom paper.
+pub(super) fn scale_span((w, h): Pt) -> Result<f64, String> {
+    if !w.is_finite() || !h.is_finite() || w.min(h) < 70.0 {
+        return Err("Choose paper at least 70 mm wide and tall for the scale check.".into());
+    }
+    Ok(if w.min(h) >= 120.0 { 100.0 } else { 50.0 })
+}
+
 /// Printable scale target with two orthogonal sides measured between
 /// the centres of their end ticks. Registration and artwork are absent.
 pub(super) fn scale_check(size: Pt) -> Result<Vec<u8>, String> {
     use std::fmt::Write as _;
     let (w, h) = size;
-    if !w.is_finite() || !h.is_finite() || w.min(h) < 70.0 {
-        return Err("Choose paper at least 70 mm wide and tall for the scale check.".into());
-    }
-    let span = if w.min(h) >= 120.0 { 100.0 } else { 50.0 };
+    let span = scale_span(size)?;
     let start = ((w - span) / 2.0, (h - span) / 2.0 + 3.0);
     let point = |(x, y)| to_pt_f((x, y), h * PT_PER_MM);
     let (x, y) = start;

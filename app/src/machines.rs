@@ -337,7 +337,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         Text::new(m.detail()).shade(Shade::Muted).elide(Elide::End).show(ui);
         if m.usb() {
             Notice::new(Tone::Warn, "Physical cutting with Cameo Craft still needs verification.")
-                .title("Experimental CAMEO 2 USB").show(ui);
+                .title(crate::experimental::USB.title()).show(ui);
         }
     } else if !empty {
         Text::new("Select the cutter you want to use.").show(ui);

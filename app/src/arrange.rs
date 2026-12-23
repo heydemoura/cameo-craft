@@ -56,6 +56,16 @@ impl Doc {
             .filter_map(|shape| Self::key(shape, &self.scope)).collect()
     }
 
+    /// Recolour individual leaves without expanding a match to its siblings.
+    /// An unopened unit containing a locked child has the same protection as in pick().
+    pub(super) fn editable_artwork(&self) -> impl Iterator<Item = &Shape> {
+        let blocked = self.blocked_units();
+        self.shapes.iter().filter(move |shape| {
+            Self::key(shape, &self.scope).is_some_and(|key| !blocked.contains(&key))
+                && !self.hidden(shape) && !matches!(shape.kind, crate::doc::Kind::Picture(_))
+        })
+    }
+
     /// Topmost visible shape that can be edited in the current scope.
     pub fn pick(&self, p: Pt, tol: f64) -> Option<u64> {
         let blocked = self.blocked_units();

@@ -329,7 +329,7 @@ impl Studio {
                 format!("Last saved {}.", env.relative_age(age(time).as_secs(), AgeStyle::Long))
             });
             RecoveredDocument::new(item.key.clone(), item.origin.name.clone(), age(item.time))
-                .note(format!("{saved} Recover opens an unsaved copy."))
+                .note(format!("{saved} {}. Recover opens an unsaved copy.", crate::experimental::DRAFTS.title()))
         });
         if let Some(dialog) = RecoveryDialog::sessions(documents) {
             self.recovery.offered = list;

@@ -18,7 +18,7 @@ Craft UI kit (craft-libs).
 Draw or trace artwork, curve text, nest designs on a sheet and preview
 cuts by colour. For stickers, [print and cut with four registration marks](#print-and-cut-on-a-cameo-5-alpha).
 
-[Included features](FEATURES.md) · [Roadmap](ROADMAP.md)
+[Included features](FEATURES.md) · [Roadmap](ROADMAP.md) · [Experimental checklist](EXPERIMENTAL.md) · [Competitor research](COMPETITORS.md)
 
 - `app/` contains the desktop app for drawing, printing, tracing and cutting.
 - `core/` — the `cameo5a` crate for USB and Bluetooth links, job building
@@ -27,6 +27,21 @@ cuts by colour. For stickers, [print and cut with four registration marks](#prin
 Design cuts go through `CutFilter::try_paths`. The Alpha uses `job::build`
 or `job::build_registered` and the `protocol::pack` allowlist. The CAMEO 2
 uses `usb::build` with a separate, fixed set of single-tool commands.
+
+## Experimental features
+
+This development branch includes workflows awaiting manual testing. Choose
+**Help → Experimental features** from Design or Cut Preview, or enter
+`experimental` in the Design command field. Select a category to see the
+checks. **Copy checklist** copies the complete Markdown list for recording
+results. The same list is available offline with `cameo-craft --experimental`.
+The app stores no test results and sends no reports.
+
+Use copies of projects and scrap stock. Sketch assignments block design
+dispatch, and a mat photo disables cutter output. The Alpha’s 12 × 24 mat
+requires a manual size check. [Compare Alpha reports offline](core/README.md#collecting-alpha-hardware-evidence)
+to review the long mat and holder 2 without starting a cut.
+Hardware comparisons never change the device checks.
 
 ## Design and print
 
@@ -76,6 +91,26 @@ paper and actual size to preserve dimensions.
 For a full-page sticker sheet, place it first and then enable registration marks.
 White and transparent image margins can extend into the hatched areas. If the
 artwork itself overlaps a reserved area, the app tells you which object to move.
+
+## Merge colours and check repeated cuts
+
+In **Properties → Style**, choose Fill or Line, then expand **Merge colours**.
+Pick the exact colour to replace and its destination. Check the number of
+objects before applying. The change affects printed artwork and colour filters
+across the current group, or the whole design when outside a group. Hidden
+objects and locked groups stay unchanged. Open a group to edit the unlocked
+siblings of a locked object. One Undo restores the colours.
+
+**Sheet checks** flags repeated whole paths in the active colour before
+extra passes. It compares vertices at cutter precision in design coordinates,
+including reversed paths and closed loops starting at different corners.
+It does not check partial overlaps or differently sampled curves. **Locate
+object** takes you to the repeated object. Intentional repeats remain in the job.
+
+For an offline example, choose **Import editable** on [stacked.svg](examples/stacked.svg).
+Expect five paths and one duplicate warning. In Cut Preview, choose the blue
+fill. Expect two paths and no warning. Return to Design, replace red with
+yellow and check that exactly two objects change. Undo once.
 
 ## Import and export SVG paths
 
@@ -192,9 +227,9 @@ Select a single line of text. Under **Properties → Transform**, scroll to
 resets the curve. Increase letter spacing if characters touch.
 
 Curves keep the text, font and spacing editable. Printing and cutting use
-the same outlines. Projects with curved text use the new v2 format and
-need a version of Cameo Craft with this feature. Existing v1 files open
-as before, and designs without curves still save as v1.
+the same outlines. Curved text needs at least project format v2. This branch opens v1–v6
+and uses the earliest format that can preserve each design. Layer metadata
+needs v3, print bleed v4, text on a guide v5 and mat photos v6.
 
 ### Fit text to a custom path
 
@@ -255,6 +290,11 @@ checks flag any added ink that crosses a reserved registration area.
 In **Page Setup → Print**, choose **Save scale check PDF** for a sheet with
 horizontal and vertical measurement lines. Print it at actual size (100%)
 and measure both lines between the tick centres before printing the design.
+Expand **Check print scale** and enter the horizontal and vertical lengths
+in millimetres. Match the target printed on the PDF (50 or 100 mm).
+The readout compares the two axes independently. A 95 mm measurement on
+the 100 mm target shows 95%. Readings clear on a change of paper size
+or project and never adjust artwork, print settings or cutter coordinates.
 
 Use **Cut Preview** to see the mat and red cut paths. **Passes** lists the
 blade passes in send order and shows each path count and the total number of

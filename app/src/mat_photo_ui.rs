@@ -150,7 +150,7 @@ impl Studio {
 }
 
 pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
-    Section::new("Mat photo reference").initially_open(s.doc.mat_photo.is_some()).show(ui, |ui, _| {
+    Section::new(crate::experimental::PHOTO.title()).initially_open(s.doc.mat_photo.is_some()).show(ui, |ui, _| {
         if let Some(picking) = &s.mat_photo.picking {
             let next = picking.points.len();
             if let Some(mark) = POINT_NAMES.get(next) {

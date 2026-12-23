@@ -167,7 +167,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     if plan.is_none() && other.is_empty() && hidden.is_empty() {
         return;
     }
-    Section::fixed("Passes").show(ui, |ui, _| {
+    Section::fixed(crate::experimental::PASSES.title()).show(ui, |ui, _| {
         if let Some(plan) = &plan {
             let paths = plan.once.len();
             let traversals = paths * plan.passes;
