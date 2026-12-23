@@ -1,0 +1,11 @@
+[package]
+name = "cameo-laser"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Offline laser planning and G-code for Cameo Craft"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
