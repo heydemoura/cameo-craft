@@ -1,0 +1,13 @@
+[package]
+name = "cameo-laser-usb"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-or-later"
+description = "Falcon A1 serial diagnostics and offline GRBL controller simulator"
+
+[features]
+motion = []
+
+[dependencies]
+serialport = { version = "4.9", default-features = false }

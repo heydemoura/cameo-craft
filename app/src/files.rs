@@ -142,7 +142,7 @@ impl Studio {
     pub(super) fn allow_close(&mut self) -> bool {
         if self.files.close { return true; }
         if self.file_busy() || self.prompt_pending() || self.recovery.showing() { return false; }
-        if self.cutting {
+        if self.cutting || self.laser.busy() {
             self.note = "Wait for the machine to finish or stop it before closing.".into();
             return false;
         }
@@ -266,7 +266,7 @@ impl Studio {
     }
 
     pub(super) fn save_project(&mut self, save_as: bool) {
-        if self.cutting || self.file_busy() { return; }
+        if self.cutting || self.laser.busy() || self.file_busy() { return; }
         if !save_as && let Some((path, stamp)) = self.files.path.clone().zip(self.files.stamp) {
             self.write_project(path, Some(stamp));
         } else {

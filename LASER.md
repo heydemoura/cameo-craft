@@ -29,3 +29,17 @@ Physical dimensions, motion, interlocks, air assist and offline file selection
 need verification on the target machine.
 
 [Creality data and sample programs](https://wiki.creality.com/en/laser-engraver/falcon-a1/random-data)
+
+## USB
+
+In **Laser → USB**, choose **Simulator** to rehearse a job without a device.
+A simulator session never changes to a hardware connection. The workspace
+keeps Stop and Pause or Resume visible during transfer. Progress counts
+acknowledged lines. Completion requires a separate Idle report.
+
+The default build permits read-only checks on an explicitly selected serial
+port. Opening a port can reset the controller. Leaving USB disconnects the
+session. Developer builds with `--features laser-motion` can also offer
+qualified jog, beam-off framing and vector jobs after the diagnostic and
+operator checks. Review [USB qualification](laser-usb/README.md) first.
+Software Stop is best effort. Use the machine's emergency stop in an emergency.

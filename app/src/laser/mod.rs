@@ -2,6 +2,7 @@
 //! Never convert Silhouette blade settings or infer laser output from ink.
 pub(super) mod export;
 mod media;
+mod usb;
 use super::{Doc, Kind, Mat, Studio};
 use crate::laser_setup::Op;
 use cameo_laser::{Geometry, ImageMode, Mode, Operation, Plan, Profile};
@@ -22,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(super) struct State {
     pub active: bool,
+    usb: usb::Connection,
     page: u8,
     checked: bool,
     card: bool,
@@ -36,6 +38,13 @@ pub(super) struct State {
 }
 
 impl State {
+    pub fn busy(&self) -> bool {
+        self.usb.busy()
+    }
+    pub fn disconnect(&mut self) {
+        self.usb = usb::Connection::default();
+        self.checked = false;
+    }
     pub fn invalidate(&mut self) {
         self.revision = None;
         self.checked = false;
@@ -110,6 +119,29 @@ pub(crate) struct Overlay<'a> {
     pub travel: bool,
 }
 
+// Count powered strokes separately from travel. Alternating rapid and mark
+// pairs would otherwise lose every mark at an even sampling stride.
+impl Overlay<'_> {
+    pub fn visible(&self) -> impl Iterator<Item = &cameo_laser::Move> {
+        let stride = self.moves.len().div_ceil(35_000).max(1);
+        let mut counts = [0usize; 2];
+        let mut group = None;
+        self.moves.iter().filter(move |m| {
+            if m.from == m.to || (m.power == 0 && !self.travel) {
+                return false;
+            }
+            if group != Some((m.op, m.pass)) {
+                counts = [0; 2];
+                group = Some((m.op, m.pass));
+            }
+            let count = &mut counts[usize::from(m.power > 0)];
+            let draw = (*count).is_multiple_of(stride);
+            *count += 1;
+            draw
+        })
+    }
+}
+
 pub(super) fn surface(s: &State) -> Mat<'_> {
     let bed = Profile::FalconA1.bed();
     let moves = s.plan().map_or(&[][..], |p| p.moves.as_slice());
@@ -164,6 +196,9 @@ fn assign(doc: &mut Doc, mode: Mode) -> Result<u64, String> {
 }
 
 pub(super) fn toolbar(ui: &mut Ui, s: &mut Studio) {
+    if s.laser.busy() {
+        return usb::toolbar(ui, s);
+    }
     Text::new("Falcon A1  ·  10 W  ·  Experimental").role(TypeRole::BodyStrong).show(ui);
     craft::ui::display::Divider::vertical().show(ui);
     Button::command(super::chrome::Action::Save).show(ui);
@@ -341,12 +376,20 @@ fn review(ui: &mut Ui, s: &mut Studio) {
 }
 
 pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
-    let tabs = [Entry::new(0, "Setup"), Entry::new(1, "G-code")];
+    let tabs = [Entry::new(0, "Setup"), Entry::new(1, "G-code"), Entry::new(2, "USB")];
     let old = s.laser.page;
-    Segmented::new("Laser workflow", Bind::bound(&mut s.laser.page), &tabs).sizing(Sizing::FillWidth).show(ui);
+    let can_switch = !s.laser.busy() && !s.file_busy();
+    Segmented::new("Laser workflow", Bind::bound(&mut s.laser.page), &tabs)
+        .enabled(can_switch)
+        .sizing(Sizing::FillWidth)
+        .show(ui);
     if s.laser.page != old {
+        s.laser.disconnect();
         s.laser.invalidate();
         s.laser.refresh(&s.doc);
+    }
+    if s.laser.page == 2 {
+        return usb::panel(ui, s);
     }
     if s.laser.page == 1 {
         return export::panel(ui, s);
@@ -365,7 +408,14 @@ pub(super) fn footer(ui: &mut Ui, s: &mut Studio) {
         Text::new(format!("{:.2} × {:.2} mm  ·  {} moves", r - x, b - y, p.moves.len()))
             .role(TypeRole::BodyStrong)
             .show(ui);
-        Text::new(if s.laser.through.is_some() { "Partial preview" } else { "Offline preview" }).show(ui);
+        Text::new(if s.laser.through.is_some() {
+            "Partial preview"
+        } else if s.laser.usb.connected() {
+            "USB session"
+        } else {
+            "Offline preview"
+        })
+        .show(ui);
     } else if let Some(Err(reason)) = &s.laser.result {
         Notice::new(Tone::Warn, reason.clone()).show(ui);
     }
@@ -395,6 +445,36 @@ mod tests {
         s.run(crate::chrome::Action::Preview);
         assert!(s.preview && !s.laser.active && s.laser.plan().is_none());
         assert!(s.pass_plan().unwrap().once.is_empty());
+    }
+
+    #[test]
+    fn dense_preview_includes_powered_strokes_and_travel() {
+        let line = cameo_laser::Move {
+            from: (0., 0.),
+            to: (1., 1.),
+            power: 0,
+            speed: 0.,
+            op: 1,
+            pass: 1,
+            rapid: true,
+            air: false,
+        };
+        let moves = [line, cameo_laser::Move { power: 50, rapid: false, speed: 3000., ..line }].repeat(18_000);
+        let overlay = Overlay { moves: &moves, cuts: &HashSet::new(), travel: true };
+        assert_eq!(overlay.visible().filter(|m| m.power != 0).count(), 9_000);
+        assert_eq!(overlay.visible().filter(|m| m.power == 0).count(), 9_000);
+    }
+
+    #[test]
+    fn laser_selection_cannot_unlock_artwork_for_design() {
+        let mut s = Studio::new();
+        s.doc = Doc::from_shapes(vec![Shape::drawn(1, Kind::Rect, 10., 20., 15., 5.)]);
+        s.doc.layers.entry(1).or_default().locked = true;
+        s.run(crate::chrome::Action::Laser);
+        s.doc.selected = vec![1];
+        s.run(crate::chrome::Action::Design);
+        s.doc.delete_selected();
+        assert_eq!(s.doc.shapes.len(), 1);
     }
 
     #[test]

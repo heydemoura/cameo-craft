@@ -1,6 +1,6 @@
 # Cameo Craft experimental features
 
-21 checks still need manual testing. Open **Help → Experimental features** in Design or Cut Preview.
+22 checks still need manual testing. Open **Help → Experimental features** in Design or Cut Preview.
 
 Record the build, operating system, equipment, steps, expected and observed results, and measurements. Use copies of projects and scrap material. A local check does not change release status or unlock output.
 
@@ -15,6 +15,7 @@ Record the build, operating system, equipment, steps, expected and observed resu
 
 - [ ] **Falcon A1 preview** (`laser`) — Assign an off-centre outline and a score. Check orientation, enabled operations, duplicate detection, undo, save and reopen before considering machine output.
 - [ ] **Falcon A1 G-code** (`laser-export`) — Compare the file with a known job. Check FAT32 media, a second job, interrupted saves and the physical orientation with supervision. Panel framing can emit light.
+- [ ] **Falcon A1 USB** (`laser-usb`) — Use the simulator first. Verify the firmware profile, stop behaviour, origin, interlocks, framing and controller throughput on a supervised test rig.
 - [ ] **Sheet checks** (`02`) — Place ink and a padded cut over separate marks. Locate both objects, move them clear and check Print and Send again. A failed four-mark scan must prevent cutting.
 - [ ] **Passes** (`03`) — Review six paths with two passes. Check the order of all twelve traversals and the visibility of Stop. Changing cutter, material or colour must cancel confirmation.
 - [ ] **Material presets and mirroring** (`06`) — Test on scrap and restart. Match the saved settings to the correct cutter and blade. Check a mirrored transfer against the preview. Registered sheets must stay unmirrored.

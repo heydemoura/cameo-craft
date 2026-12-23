@@ -463,9 +463,7 @@ impl View {
                         draw.dashed(&pts, draw.dashes(), StrokeWidth::Heavy, DataColor::new(Color32::from_rgb(15, 132, 132)));
                     }
                 }
-                let stride = laser.moves.len().div_ceil(35_000).max(1);
-                for (i, m) in laser.moves.iter().enumerate() {
-                    if m.from == m.to || (stride > 1 && i % stride != 0 && !m.rapid) { continue; }
+                for m in laser.visible() {
                     let pts = [to_s(m.from), to_s(m.to)];
                     if !Rect::from_two_pos(pts[0], pts[1]).expand(3.).intersects(draw.clip_rect()) { continue; }
                     if m.power == 0 {
