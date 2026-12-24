@@ -35,7 +35,7 @@ uses `usb::build` with a separate, fixed set of single-tool commands.
 
 ## Experimental features
 
-Cameo Craft 0.4.0 includes workflows awaiting manual testing. Choose
+Cameo Craft 0.4.1 includes workflows awaiting manual testing. Choose
 **Help → Experimental features** from Design or Cut Preview, or enter
 `experimental` in the Design command field. Select a category to see the
 checks. **Copy checklist** copies the complete Markdown list for recording
@@ -232,7 +232,7 @@ Select a single line of text. Under **Properties → Transform**, scroll to
 resets the curve. Increase letter spacing if characters touch.
 
 Curves keep the text, font and spacing editable. Printing and cutting use
-the same outlines. Curved text needs at least project format v2. Cameo Craft 0.4.0 opens v1–v7
+the same outlines. Curved text needs at least project format v2. Cameo Craft 0.4.1 opens v1–v7
 and uses the earliest format that can preserve each design. Layer metadata
 needs v3, print bleed v4, text on a guide v5, mat photos v6 and laser operations v7.
 Save a separate copy before adding laser operations if you use earlier versions.
