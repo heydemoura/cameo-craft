@@ -290,7 +290,7 @@ impl Shape {
             c.iter().map(|&(x, y)| ((x - x0) * sx, (y - y0) * sy)).collect()
         }).collect();
         let mut paths = t.padding.paths(local, t.mode)
-            .ok_or_else(|| format!("Could not pad {}. Reduce Cut padding or set it to 0 mm.", self.name()))?;
+            .ok_or_else(|| format!("Could not pad {}. Reduce Cut offset or set it to 0 mm.", self.name()))?;
         for p in paths.iter_mut().flatten() {
             let x = if self.flip_x { self.w - p.0 } else { p.0 };
             let y = if self.flip_y { self.h - p.1 } else { p.1 };

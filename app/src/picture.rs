@@ -94,6 +94,16 @@ fn pdf_pages(bytes: Vec<u8>) -> Result<Vec<(Raster, (f64, f64))>> {
     Ok(out)
 }
 
+/// Draws a one-page sheet `scale` pixels to the millimetre, as straight RGBA.
+/// Give an opaque background for colours; without one only alpha is exact.
+pub fn draw_sheet(pdf: Vec<u8>, scale: f64, size: [u32; 2], background: [u8; 4]) -> Result<Vec<u8>> {
+    let doc = craft::pdf::open(Arc::new(pdf), None).map_err(|e| anyhow!("{e}"))?;
+    let page = doc.pages().first().ok_or_else(|| anyhow!("the sheet is empty"))?;
+    let options = Options { scale: [(scale * MM_PER_INCH / 72.0) as f32; 2], size: Some(size), background, ..Options::default() };
+    let r = raster::render(page, &RenderCache::new(), &InterpreterSettings::default(), &options).map_err(|e| anyhow!("{e}"))?;
+    Ok(r.bytes().to_vec())
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }

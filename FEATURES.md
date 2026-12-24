@@ -85,7 +85,8 @@ Both examples use placeholder settings.
 
 | Task | Where to start |
 | --- | --- |
-| Cut around a picture | [Trace](README.md#check-the-cut) with **Image lines** for interior detail or **Silhouettes** for outside edges. Adjust smoothing and speck removal. Add 0–10 mm of cut padding without resizing the print. |
+| Cut around everything on the canvas | **Trace Canvas**, then adjust the cut line in the **Trace** tab. |
+| Cut around a picture | [Trace](README.md#check-the-cut) with **Image lines** for interior detail or **Silhouettes** for outside edges. Adjust smoothing and speck removal. Add 0–10 mm of cut offset without resizing the print. |
 | Combine shapes | [Modify → Combine](README.md#preview-shape-edits) previews Weld, Intersect, Subtract, Subtract all, Crop and Divide. Exclude or make a compound path to remove overlaps or create holes. **Detach lines** separates outlines. |
 | Add a border | **Modify → Offset** adds an inner or outer outline up to 10 mm from a closed shape. Round the corners if needed. Set the original to **Skip** to cut only the new outline. |
 | Fill an area with dots | [Modify → Stipple](README.md#preview-shape-edits) previews staggered rows with adjustable spacing and dot radius. Dashed dots mark edge crossings. New dots use Cut and the original keeps its output. |

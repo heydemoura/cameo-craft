@@ -262,35 +262,43 @@ find it in Design. The same checks appear in **Page Setup** and **Cut Preview**
 with machine readiness shown separately. Advice about open lines leaves the
 design editable and does not block an intentional line cut.
 
-Select a placed picture and choose **Trace for cutting** to add an aligned
-outline. **Cut Preview** also offers **Trace for cutting** when the sheet has
-eligible print-only pictures and no blade paths. The picture and its new
-cut line move together, and one Undo removes the cut line. For a standalone
-trace, use **File → Trace image**. Both commands offer two choices.
+Choose **Trace Canvas** to add a cut line around everything on the canvas:
+pictures, text and shapes. Hidden objects and existing traces are left out. With a
+single picture on the canvas, the picture and its cut line move together.
+Otherwise the cut line is a separate object. After you move or add artwork,
+choose **Trace Canvas** again to update it and keep its settings.
+Text and shapes still cut too, unless you set their **Output** to **Skip**.
+
+To trace one picture among several, select it and choose **Properties →
+Transform → Trace for cutting**. **Cut Preview** offers the same command when
+the sheet has eligible print-only pictures and no blade paths. One Undo
+removes a new cut line. The first trace offers two choices.
 
 - **Image lines** includes interior details, such as the centre of a flower.
 - **Silhouettes** follows the outside of each separate object and leaves holes
   and interior details uncut. Use artwork with a transparent or plain background.
   Touching objects can share an outline.
 
-To change the mode or padding, select the group in Design and open
-**Properties → Transform → Edit cut line**. Use **Detach cut line** to edit
-the objects independently. For a standalone trace, select it and open
-**Properties → Transform**. In Silhouettes, lower **Minimum contrast** to
+Open the **Trace** tab to adjust the mode, **Cut offset**, threshold, specks and
+smoothness at any time. The latest trace is ready to edit even with nothing
+selected. With several traces, choose one under **Cut line** or select it on the
+canvas. The same settings appear in **Properties → Transform** for a selected
+trace. Use **Detach cut line** there to edit a picture and its cut line
+independently. In Silhouettes, lower **Minimum contrast** to
 include fainter colours or increase it to exclude background noise.
 
-Use **Cut padding** in either trace mode to leave a margin around the artwork.
+Use **Cut offset** in either trace mode to leave a margin around the artwork.
 Drag the slider or type a distance from 0 to 10 mm. The red guide follows the
 cut and the printed artwork keeps its size. Set it to 0 for the original outline.
 Nearby outlines in the same trace can join when their margins overlap. In
-**Image lines**, padding also shrinks holes. You can adjust the margin again
+**Image lines**, the offset also shrinks holes. You can adjust the offset again
 in **Cut Preview**. For multiple traces, select the one you want in Design first.
 
-Use **Print bleed** beside **Cut padding** to extend a picture’s edge
+Use **Print bleed** beside **Cut offset** to extend a picture’s edge
 colours into the surrounding transparent or white areas. Enclosed details
 keep their original colours. The amber guide shows the extra
 ink. The PDF prints it in the artwork’s own colours. Bleed leaves the blade
-path in place. Cut padding changes the blade path independently. The sheet
+path in place. Cut offset changes the blade path independently. The sheet
 checks flag any added ink that crosses a reserved registration area.
 
 In **Page Setup → Print**, choose **Save scale check PDF** for a sheet with
@@ -513,7 +521,7 @@ doesn't matter. Choose **Nest on page** to pack the selection from the
 top left. Group any pictures with their traces first so they stay aligned.
 
 Nesting keeps object sizes, treats groups as single pieces and leaves
-unselected objects in place. It reserves space for cut padding and
+unselected objects in place. It reserves space for cut offset and
 registration marks. If you select cut paths, the layout also fits inside
 the selected mat. It packs rectangular bounds largest first, so it may
 leave gaps between irregular outlines. If it can't fit the whole selection,

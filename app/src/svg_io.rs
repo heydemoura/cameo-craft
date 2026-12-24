@@ -191,7 +191,7 @@ fn export(doc: &Doc, (width, height): Pt) -> Result<(String, Vec<&'static str>),
             changes.insert("Text converted to paths");
         }
         if matches!(shape.kind, Kind::Trace(_)) {
-            changes.insert("Traces exported as paths without cut padding");
+            changes.insert("Traces exported as paths without their cut offset");
         }
         let contours = shape.world();
         let name = doc.object_name(shape);

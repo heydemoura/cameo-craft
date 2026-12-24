@@ -17,7 +17,7 @@ fn model(preview: bool) -> MenuBar {
     let mut file = vec![];
     if !preview { file.push(item(Action::New)); }
     file.push(item(Action::NewWindow));
-    if !preview { file.extend([item(Action::Open), item(Action::OpenRecent), item(Action::RecoverDrafts), item(Action::Place), item(Action::Trace)]); }
+    if !preview { file.extend([item(Action::Open), item(Action::OpenRecent), item(Action::RecoverDrafts), item(Action::Place)]); }
     file.push(Separator);
     file.extend([item(Action::Save), item(Action::SaveAs), Separator, item(Action::Setup), item(Action::Print), item(Action::SaveSheet)]);
     if !preview { file.push(item(Action::SaveSvg)); }
@@ -59,6 +59,8 @@ fn model(preview: bool) -> MenuBar {
                 item(Action::Ungroup),
                 item(Action::EditGroup),
                 item(Action::LeaveGroup),
+                Separator,
+                item(Action::Trace),
             ],
         ));
     }

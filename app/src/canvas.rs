@@ -516,7 +516,7 @@ impl View {
             // Show the selected cut line in Design so edits to its mode and
             // padding can be compared with the artwork on the same canvas.
             for shape in doc.shapes.iter().filter(|s| {
-                !preview && doc.in_scope(s) && !doc.hidden(s) && (s.padded() || (s.is_cut() && doc.is_selected(s.id) && matches!(s.kind, Kind::Trace(_))))
+                !preview && doc.in_scope(s) && !doc.hidden(s) && s.is_cut() && matches!(s.kind, Kind::Trace(_))
             }) {
                 match shape.cut_paths() {
                     Ok(paths) => for path in paths {

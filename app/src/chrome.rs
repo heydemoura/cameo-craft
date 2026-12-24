@@ -57,7 +57,7 @@ pub(super) enum Action {
     Save,
     #[command(label = "Save As…", default = "Cmd+Shift+S")]
     SaveAs,
-    #[command(label = "Trace image…", icon = "image")]
+    #[command(label = "Trace Canvas", icon = "scan_line")]
     Trace,
     #[command(label = "Trace for cutting")]
     TraceSelected,
@@ -164,6 +164,7 @@ impl Studio {
         for (action, enabled) in [
             (Action::Experiments, !self.cutting && !self.laser.busy()),
             (Action::Save, !self.cutting && !self.laser.busy()), (Action::SaveAs, !self.cutting && !self.laser.busy()), (Action::Setup, !self.cutting && !self.laser.busy()),
+            (Action::Trace, !self.preview && crate::trace_canvas::has_artwork(&self.doc)),
             (Action::Print, self.print_job.is_none()), (Action::SaveSheet, self.print_job.is_none()),
             (Action::SaveSvg, !self.preview && crate::svg_io::can_export(&self.doc)),
             (Action::PasteInFront, self.clipboard.can_paste()), (Action::DeselectAll, selected),
@@ -209,8 +210,7 @@ impl Studio {
                 return;
             }
             Action::Trace => {
-                self.trace_request = Some(TraceSource::File);
-                return;
+                return self.trace_canvas();
             }
             Action::Place => self.ask = Some(Ask::PlacePicture),
             Action::Setup => {
@@ -412,11 +412,10 @@ pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
                 IconButton::command(icon("flip_horizontal"), Action::FlipX).show(ui);
                 IconButton::command(icon("flip_vertical"), Action::FlipY).show(ui);
                 Divider::vertical().show(ui);
-                let trace = if s.selected_picture().is_some() { Action::TraceSelected } else { Action::Trace };
                 if room < 44.0 {
-                    IconButton::command(icon("scan_line"), trace).show(ui);
+                    IconButton::command(icon("scan_line"), Action::Trace).show(ui);
                 } else {
-                    Button::command(trace).variant(Variant::GHOST).show(ui);
+                    Button::command(Action::Trace).variant(Variant::GHOST).show(ui);
                 }
                 if room < 40.0 {
                     IconButton::command(icon("ruler"), Action::Setup).show(ui);
@@ -453,6 +452,7 @@ fn parse(input: &str) -> Option<Command> {
         "cut preview" | "preview" => Command::View(Action::Preview),
         "experimental" | "experiments" => Command::View(Action::Experiments),
         "agents" | "mcp" => Command::View(Action::Agents),
+        "trace" | "trace canvas" => Command::View(Action::Trace),
         "page setup" => Command::View(Action::Setup),
         "print" => Command::View(Action::Print),
         "fit" => Command::View(Action::Fit),
@@ -491,7 +491,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
             .mono()
             .prefix("> ")
             .placeholder("Type a command")
-            .tooltip("Tool name, fit, zoom in, zoom out, grid, snap, front, forward, backward, back, group, ungroup, undo or redo")
+            .tooltip("Tool name, trace, fit, zoom in, zoom out, grid, snap, front, forward, backward, back, group, ungroup, undo or redo")
             .width_chars(34)
             .submits()
             .show(ui);
@@ -520,7 +520,7 @@ pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
             Some(Command::Undo) => s.doc.undo(),
             Some(Command::Redo) => s.doc.redo(),
             None => {
-                s.note = "Enter a tool name, fit, zoom, grid, snap, front, forward, backward, back, group, ungroup, undo or redo.".into();
+                s.note = "Enter a tool name, trace, fit, zoom, grid, snap, front, forward, backward, back, group, ungroup, undo or redo.".into();
                 return;
             }
         }
