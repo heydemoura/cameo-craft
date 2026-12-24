@@ -11,6 +11,9 @@ use crate::doc::Contour;
 /// and quick enough to retrace while a setting changes.
 const MAX_SIDE: u32 = 900;
 
+/// The name of a trace made from the whole canvas rather than one picture.
+pub const CANVAS: &str = "canvas";
+
 /// A picture, shared between undo snapshots; equal when it is the same one.
 #[derive(Clone, Debug)]
 pub struct Picture(pub Arc<Raster>);
@@ -103,10 +106,44 @@ impl TraceSpec {
         }
     }
 
-    pub fn load(name: String, bytes: &[u8], mode: TraceMode) -> Result<Self> {
-        let raw = Raster::decode_to_fit(bytes).map_err(|e| anyhow!("{e}"))?;
-        Ok(Self::new(name, &raw, mode))
+    /// The whole canvas, drawn on white paper, and how far each of its
+    /// pixels stands out from the background.
+    pub fn canvas(colour: Raster, contrast: Vec<u8>) -> Self {
+        Self {
+            name: CANVAS.into(),
+            picture: Picture(Arc::new(colour)),
+            mode: TraceMode::Silhouettes,
+            padding: Padding::default(),
+            contrast: contrast.into(),
+            min_contrast: MIN_CONTRAST,
+            threshold: 128,
+            noise: 25,
+            smooth: 50.0,
+            invert: false,
+        }
     }
+
+    pub fn copy_settings(&mut self, from: &TraceSpec) {
+        self.mode = from.mode;
+        self.padding.mm = from.padding.mm;
+        self.min_contrast = from.min_contrast;
+        self.threshold = from.threshold;
+        self.noise = from.noise;
+        self.smooth = from.smooth;
+        self.invert = from.invert;
+    }
+}
+
+/// How different from the background counts as artwork, unless it is translucent.
+const MIN_CONTRAST: u8 = 24;
+
+/// A picture as black ink whose opacity is its distance from its own
+/// background, on one scale for every picture: `MIN_CONTRAST` is the edge.
+pub fn contrast_mask(raw: &Raster) -> Raster {
+    let (flat, alpha) = shrink(raw);
+    let (contrast, min) = separation(&flat, alpha);
+    let level = |c: u8| (c as u32 * MIN_CONTRAST as u32 / min as u32).min(255) as u8;
+    Raster::from_fn(flat.width, flat.height, |x, y| [0, 0, 0, level(contrast[(y * flat.width + x) as usize])])
 }
 
 /// Estimate the background from the picture's perimeter. Use opacity for a
@@ -136,7 +173,7 @@ fn separation(flat: &Raster, mut alpha: Vec<u8>) -> (Vec<u8>, u8) {
     }
     let bg = [0, 1, 2].map(median);
     let contrast = flat.rgba.chunks_exact(4).map(|p| p[0].abs_diff(bg[0]).max(p[1].abs_diff(bg[1])).max(p[2].abs_diff(bg[2]))).collect();
-    (contrast, 24)
+    (contrast, MIN_CONTRAST)
 }
 
 /// Only background connected to a paper edge is outside. Fill holes and
@@ -397,7 +434,7 @@ mod tests {
                 [0, 0, 0, 0]
             }
         });
-        let spec = TraceSpec::load("white".into(), &image.encode_png(), TraceMode::Silhouettes).unwrap();
+        let spec = TraceSpec::new("white".into(), &image, TraceMode::Silhouettes);
         assert_eq!(spec.picture.0.width, 900);
         let cs = outline(&spec).unwrap();
         assert_eq!(cs.len(), 2);

@@ -78,7 +78,7 @@ fn number(ui: &mut Ui, label: &str, value: f64, unit: &'static str, step: f64, e
 impl Studio {
     /// Runs `f` (which makes its own undo step) so that a field gesture's
     /// later passes fold into the step its first pass made.
-    fn edit_step(&mut self, new_step: bool, f: impl FnOnce(&mut crate::doc::Doc)) {
+    pub(super) fn edit_step(&mut self, new_step: bool, f: impl FnOnce(&mut crate::doc::Doc)) {
         let depth = self.doc.undo_depth();
         f(&mut self.doc);
         if !new_step && depth > 0 {
@@ -89,13 +89,13 @@ impl Studio {
 
 /// The same physical clearance control in Properties and Cut Preview.
 /// Padding is downstream of tracing, so changing it never reprocesses pixels.
-pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
+pub(super) fn offset_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
     let locked = s.doc.shapes.iter().find(|shape| shape.id == id).is_some_and(|shape| s.doc.locked(shape));
     let mut value = mm;
     let mut gesture = None;
-    FieldGroup::new("Trace clearance").labels(LabelScheme::Inspector).show(ui, |ui, _| {
-        Field::new("Cut padding").show(ui, |ui, _| {
-            let out = SliderField::new("Cut padding", Bind::bound(&mut value), 0.0..=10.0)
+    FieldGroup::new("Cut line").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new("Cut offset").show(ui, |ui, _| {
+            let out = SliderField::new("Cut offset", Bind::bound(&mut value), 0.0..=10.0)
                 .layout(SliderFieldLayout::Inline)
                 .field_sizing(Sizing::Content)
                 .unit("mm")
@@ -121,7 +121,7 @@ pub(super) fn padding_field(ui: &mut Ui, s: &mut Studio, id: u64, mm: f64) {
         s.confirm = None;
         if let Some(sh) = s.doc.shapes.iter().find(|sh| sh.id == id) {
             s.note = match sh.cut_paths() {
-                Ok(cs) => format!("{} cut {} · {value} mm padding", cs.len(), if cs.len() == 1 { "path" } else { "paths" }),
+                Ok(cs) => format!("{} cut {} · {value} mm offset", cs.len(), if cs.len() == 1 { "path" } else { "paths" }),
                 Err(why) => why,
             };
         }
@@ -494,28 +494,19 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
         match (selection.next(), selection.next(), selection.next()) {
             (Some(a), Some(b), None) if a.group.len() == s.doc.scope.len() + 1 && a.group == b.group => {
                 match (&a.kind, &b.kind) {
-                    (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some((a.id, b.clone())),
+                    (Kind::Picture(p), Kind::Trace(t)) if p.name == t.name => Some(b.id),
                     _ => None,
                 }
             }
             _ => None,
         }
     };
-    if let Some((picture, trace)) = linked
-        && let Kind::Trace(spec) = &trace.kind
-    {
+    if let Some(trace) = linked {
         let mut detached = false;
         Section::new("Edit cut line").initially_open(true).show(ui, |ui, _| {
-            let mut edited = trace.clone();
-            super::trace_fields(ui, s, spec, &mut edited, Some(picture));
-            if edited != trace {
-                s.doc.checkpoint();
-                if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == trace.id) {
-                    *shape = edited;
-                }
-            }
+            crate::trace_canvas::editor(ui, s, trace);
             if Button::new("Detach cut line").show(ui).clicked() && s.doc.ungroup_selected() {
-                s.doc.select_unit(trace.id, false);
+                s.doc.select_unit(trace, false);
                 s.note = "The artwork and cut line can now be edited separately.".into();
                 detached = true;
             }
@@ -526,11 +517,11 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     }
 
     // The trace choice should be reachable without scrolling past all transforms.
-    let mut edited = single.clone();
-    if let (Some(Shape { kind: Kind::Trace(spec), .. }), Some(shape)) = (&single, &mut edited) {
-        super::trace_fields(ui, s, spec, shape, None);
+    if let Some(Shape { kind: Kind::Trace(_), id, .. }) = &single {
+        crate::trace_canvas::editor(ui, s, *id);
     }
     if let Some(Shape { kind: Kind::Picture(_), id, .. }) = &single {
+        Button::command(Action::TraceSelected).show(ui);
         bleed_field(ui, s, *id);
     }
 
@@ -605,16 +596,6 @@ fn transform_page(ui: &mut Ui, s: &mut Studio) {
     });
 
     output_select(ui, s);
-
-    if let (Some(sh), Some(edited)) = (single, edited)
-        && !matches!(sh.kind, Kind::Text(_))
-        && edited != sh
-    {
-        s.doc.checkpoint();
-        if let Some(shape) = s.doc.shapes.iter_mut().find(|shape| shape.id == sh.id) {
-            *shape = edited;
-        }
-    }
 }
 
 /// What the machine does with the selection; a mixed selection shows "Mixed"
