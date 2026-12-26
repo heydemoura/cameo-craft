@@ -1,6 +1,6 @@
 # Cameo Craft experimental features
 
-23 checks still need manual testing. Open **Help → Experimental features** in Design or Cut Preview.
+24 checks still need manual testing. Open **Help → Experimental features** in Design or Cut Preview.
 
 Record the build, operating system, equipment, steps, expected and observed results, and measurements. Use copies of projects and scrap material. A local check does not change release status or unlock output.
 
@@ -36,5 +36,6 @@ Record the build, operating system, equipment, steps, expected and observed resu
 ## Desktop
 
 - [ ] **Editable SVG exchange** (`05`) — Round-trip a grouped two-colour design through another editor. Check solid fills and lines, a 60 mm span within 0.1 mm and one path per colour.
+- [ ] **DXF import** (`dxf`) — Import a drawing with layers and blocks from another CAD program. Measure a known span within 0.1 mm. Check that shapes drawn as separate lines arrive closed and that no fill repeats its outline.
 - [ ] **Draft recovery** (`08`) — Interrupt two edited test windows. Recover separate offline copies with sharing off. Verify the originals are unchanged and a discarded draft stays discarded.
 - [ ] **Keyboard and display checks** (`desktop`) — Check Nord and Breeze on Linux, macOS and Windows at 960 × 640 and 1360 × 860. Try long names, keyboard focus after Cancel, screen reader labels and Stop.

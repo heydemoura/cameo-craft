@@ -6,8 +6,8 @@
 <key>CFBundleDisplayName</key><string>Cameo Craft</string>
 <key>CFBundleExecutable</key><string>cameo-craft</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.4.1</string>
-<key>CFBundleShortVersionString</key><string>0.4.1</string>
+<key>CFBundleVersion</key><string>0.5.0</string>
+<key>CFBundleShortVersionString</key><string>0.5.0</string>
 <key>NSHumanReadableCopyright</key><string>© 2026 Heyde Moura. Licensed under the GNU GPL v3 or later.</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>NSBluetoothAlwaysUsageDescription</key>
@@ -24,6 +24,15 @@
     <key>public.filename-extension</key><array><string>cameo</string></array>
   </dict>
 </dict></array>
+<key>UTImportedTypeDeclarations</key>
+<array><dict>
+  <key>UTTypeIdentifier</key><string>com.autodesk.dxf</string>
+  <key>UTTypeDescription</key><string>DXF drawing</string>
+  <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+  <key>UTTypeTagSpecification</key><dict>
+    <key>public.filename-extension</key><array><string>dxf</string></array>
+  </dict>
+</dict></array>
 <key>CFBundleDocumentTypes</key>
 <array>
   <dict>
@@ -37,7 +46,7 @@
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>LSHandlerRank</key><string>Alternate</string>
     <key>LSItemContentTypes</key><array>
-      <string>public.svg-image</string><string>com.adobe.pdf</string>
+      <string>public.svg-image</string><string>com.autodesk.dxf</string><string>com.adobe.pdf</string>
       <string>public.png</string><string>public.jpeg</string>
     </array>
   </dict>

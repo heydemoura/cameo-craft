@@ -12,6 +12,7 @@ mod mat_batch_ui;
 mod mat_photo;
 mod mat_photo_ui;
 mod doc;
+mod dxf;
 mod files;
 mod recovery;
 mod edit_preview;
@@ -220,6 +221,7 @@ enum Conn {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Ask {
     Open,
+    Import,
     SaveProject,
     PlacePicture,
     SaveSheet,
@@ -860,7 +862,7 @@ impl Studio {
         }
         let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match ext.as_str() {
-            "svg" => self.open_svg(p),
+            ext if svg_io::DRAWINGS.contains(&ext) => self.open_drawing(p),
             _ => self.place_picture(p),
         }
     }
@@ -937,7 +939,7 @@ impl Studio {
         }
     }
 
-    fn open_svg(&mut self, path: PathBuf) {
+    fn open_drawing(&mut self, path: PathBuf) {
         match svg_io::PendingImport::open(&path) {
             Ok(import) => self.svg_import = Some(import),
             Err(reason) => self.note = reason,
@@ -974,7 +976,7 @@ impl Studio {
                         .alternate_role(DialogRole::Alternative),
                 );
             } else if let Some(import) = &self.svg_import {
-                host.open(import.prompt());
+                host.open(import.prompt(self.paper.area()));
             } else if let Some(reason) = &self.sheet_problem {
                 host.open(
                     StandardPrompt::custom(reason.clone())
@@ -1003,7 +1005,7 @@ impl Studio {
             }
             if self.trace_request.is_none() && let Some(import) = self.svg_import.take() {
                 if let DialogResult::Ok(answer) = result {
-                    import.place(self, answer.choice);
+                    self.svg_import = import.place(self, answer.choice);
                 }
                 return;
             }
@@ -1709,8 +1711,9 @@ impl ShellApp for Studio {
             let images: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
             let dialog = match ask {
                 Ask::Open => FileDialog::open()
-                    .title("Open a project, image or PDF")
-                    .filter("Cameo Craft projects and artwork", &[images, &[project::EXT, "svg", "pdf"]].concat()),
+                    .title("Open a project or artwork")
+                    .filter("Cameo Craft projects and artwork", &[images, &svg_io::DRAWINGS, &[project::EXT, "pdf"]].concat()),
+                Ask::Import => FileDialog::open().title("Import an SVG or DXF drawing").filter("SVG and DXF drawings", &svg_io::DRAWINGS),
                 Ask::SaveProject => FileDialog::save().title("Save Cameo Craft project").filter("Cameo Craft project", &[project::EXT]).file_name(self.save_name()),
                 Ask::MatPhoto => FileDialog::open().title("Open a mat photo").filter("Images", images),
                 Ask::SavePhotoGrid => FileDialog::save().title("Save the mat photo calibration grid").filter("PDF", &["pdf"]).file_name("mat-photo-grid.pdf"),
@@ -1794,7 +1797,7 @@ impl ShellApp for Studio {
                     (ask, Answer::Paths(paths)) => {
                         if let Some(p) = paths.into_iter().next() {
                             match ask {
-                                Ask::Open => self.open_any(p),
+                                Ask::Open | Ask::Import => self.open_any(p),
                                 Ask::MatPhoto => self.load_mat_photo(p),
                                 Ask::SavePhotoGrid => self.save_photo_grid(p),
                                 Ask::SaveProject | Ask::SaveLaser => unreachable!(),

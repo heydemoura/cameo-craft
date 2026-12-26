@@ -1,4 +1,4 @@
-//! The desktop SVG choices share one parsed import and keep the SVG viewport in mm.
+//! The desktop SVG and DXF choices share one parsed import and keep its size in mm.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -12,40 +12,73 @@ use crate::doc::{Contour, Doc, Kind, Pt, Rgb, Shape};
 use crate::layers::{Layer, MAX_NAME};
 use crate::Studio;
 
+/// Drawings that open as editable outlines.
+pub(super) const DRAWINGS: [&str; 3] = ["svg", "svgz", "dxf"];
+
 pub(super) struct PendingImport {
     name: String,
+    format: &'static str,
     drawing: Import,
+    /// A DXF that doesn't name its units, waiting for a choice.
+    unitless: Option<Vec<u8>>,
 }
 
 impl PendingImport {
     pub(super) fn open(path: &Path) -> Result<Self, String> {
-        let drawing = cameo5a::svg::inspect(path, 0.05).map_err(|err| format!("Couldn’t open the SVG. {err:#}"))?;
-        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "SVG".into());
-        Ok(Self { name, drawing })
+        let dxf = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dxf"));
+        let format = if dxf { "DXF" } else { "SVG" };
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| format.into());
+        if !dxf {
+            let drawing = cameo5a::svg::inspect(path, 0.05).map_err(|err| format!("Couldn’t open the SVG. {err:#}"))?;
+            return Ok(Self { name, format, drawing, unitless: None });
+        }
+        let read = || {
+            let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+            crate::dxf::inspect(&bytes, None).map(|drawing| (drawing, bytes))
+        };
+        let (drawing, bytes) = read().map_err(|err| format!("Couldn’t open the DXF. {err}"))?;
+        let ask = drawing.unitless && !drawing.import.outlines.is_empty();
+        Ok(Self { name, format, drawing: drawing.import, unitless: ask.then_some(bytes) })
     }
 
-    pub(super) fn prompt(&self) -> StandardPrompt {
+    pub(super) fn prompt(&self, page: Pt) -> StandardPrompt {
         let Import { size_mm: (w, h), objects, groups, warnings, outlines } = &self.drawing;
+        let title = format!("Import {}", self.format);
+        if self.unitless.is_some() {
+            return StandardPrompt::custom(self.name.clone()).title(title)
+                .paragraph("This drawing doesn’t say which units it uses. Which size is right?")
+                .paragraph(format!("Millimetres · {w:.2} × {h:.2} mm"))
+                .paragraph(format!("Inches · {w:.2} × {h:.2} in ({:.2} × {:.2} mm)", w * 25.4, h * 25.4))
+                .button(PromptChoice::Cancel, "Cancel").button(PromptChoice::Alternate, "Inches")
+                .alternate_role(DialogRole::Alternative).button(PromptChoice::Proceed, "Millimetres");
+        }
         if outlines.is_empty() {
-            let mut prompt = StandardPrompt::custom(self.name.clone()).title("Import SVG")
-                .paragraph("This SVG has no paths to import.");
+            let mut prompt = StandardPrompt::custom(self.name.clone()).title(title)
+                .paragraph(format!("This {} has no paths to import.", self.format));
             if !warnings.is_empty() {
                 prompt = prompt.paragraph(warnings.iter().copied().collect::<Vec<_>>().join(" "));
             }
             return prompt.button(PromptChoice::Cancel, "Close");
         }
-        let mut prompt = StandardPrompt::custom(self.name.clone()).title("Import SVG")
+        let mut prompt = StandardPrompt::custom(self.name.clone()).title(title)
             .paragraph(format!("{w:.2} × {h:.2} mm · {} editable objects · {} groups", objects.len(), groups.len()));
         let named: Vec<_> = groups.iter().filter(|name| !name.is_empty()).map(|name| clean_name(name, 24)).collect();
         if !named.is_empty() {
             prompt = prompt.paragraph(format!("Groups · {}", preview_list(named)));
+        }
+        if *w > page.0 || *h > page.1 {
+            prompt = prompt.paragraph("Larger than the page. Resize it after importing.");
         }
         prompt = prompt
             .paragraph(format!("Solid fills · {}   Solid strokes · {}",
                 palette(objects.iter().filter_map(|item| item.fill)),
                 palette(objects.iter().filter_map(|item| item.stroke)),
             ))
-            .paragraph(format!("{}. Supported groups and colours stay editable.", crate::experimental::SVG.title()))
+            .paragraph(if self.format == "DXF" {
+                format!("{}. Layers and blocks become groups. Lines and arcs that meet become one path.", crate::experimental::DXF.title())
+            } else {
+                format!("{}. Supported groups and colours stay editable.", crate::experimental::SVG.title())
+            })
             .paragraph("Outlines only places all paths in one object.");
         if !warnings.is_empty() {
             prompt = prompt.paragraph(warnings.iter().copied().collect::<Vec<_>>().join(" "));
@@ -58,7 +91,23 @@ impl PendingImport {
         prompt
     }
 
-    pub(super) fn place(self, studio: &mut Studio, choice: PromptChoice) {
+    /// Returns the import when it still has something to ask.
+    pub(super) fn place(mut self, studio: &mut Studio, choice: PromptChoice) -> Option<Self> {
+        if let Some(bytes) = self.unitless.take() {
+            let unit = match choice {
+                PromptChoice::Proceed => return Some(self),
+                PromptChoice::Alternate => 25.4,
+                _ => return None,
+            };
+            match crate::dxf::inspect(&bytes, Some(unit)) {
+                Ok(drawing) => self.drawing = drawing.import,
+                Err(err) => {
+                    studio.note = format!("Couldn’t open the DXF. {err}");
+                    return None;
+                }
+            }
+            return Some(self);
+        }
         match choice {
             PromptChoice::Proceed if !self.drawing.objects.is_empty() => {
                 let (x, y) = self.placement_offset(studio);
@@ -104,6 +153,7 @@ impl PendingImport {
             }
             _ => {}
         }
+        None
     }
 
     fn placement_offset(&self, studio: &Studio) -> Pt {
@@ -277,7 +327,7 @@ mod tests {
         let path = temp.path().join("Two colours.svg");
         std::fs::write(&path, TWO_COLOURS).unwrap();
         let mut studio = Studio::new();
-        studio.open_svg(path.clone());
+        studio.open_drawing(path.clone());
         assert!(studio.prompt_pending() && studio.doc.shapes.is_empty());
         studio.svg_import.take().unwrap().place(&mut studio, PromptChoice::Proceed);
         assert_eq!(studio.doc.shapes.len(), 2);
@@ -300,7 +350,7 @@ mod tests {
 
         studio.save_svg(temp.path().join("Copy.svg"));
         let mut reopened = Studio::new();
-        reopened.open_svg(temp.path().join("Copy.svg"));
+        reopened.open_drawing(temp.path().join("Copy.svg"));
         reopened.svg_import.take().unwrap().place(&mut reopened, PromptChoice::Proceed);
         assert_eq!(reopened.doc.shapes.len(), 2);
         for (shape, (original, paths)) in reopened.doc.shapes.iter().zip(studio.doc.shapes.iter().zip(path_sets)) {
@@ -314,7 +364,7 @@ mod tests {
         }
         studio.doc.undo();
         assert!(studio.doc.shapes.is_empty() && studio.doc.live_layers().is_empty());
-        studio.open_svg(path);
+        studio.open_drawing(path);
         studio.svg_import.take().unwrap().place(&mut studio, PromptChoice::Alternate);
         assert_eq!(studio.doc.shapes.len(), 1);
         assert_eq!(studio.doc.cut_contours().len(), 2);
@@ -336,5 +386,42 @@ mod tests {
         let mut studio = Studio::new();
         pending.place(&mut studio, PromptChoice::Cancel);
         assert!(studio.doc.shapes.is_empty() && !studio.doc.can_undo());
+    }
+
+    #[test]
+    fn a_dxf_without_units_asks_for_them_and_places_its_layers_as_groups() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Tag.DXF");
+        let text = "0 SECTION 2 ENTITIES 0 CIRCLE 8 Cut 62 1 10 0 20 0 40 1 0 CIRCLE 8 Fold 62 5 10 3 20 0 40 1 0 ENDSEC 0 EOF";
+        std::fs::write(&path, text.replace(' ', "\n")).unwrap();
+        let mut studio = Studio::new();
+        for (choice, width) in [(PromptChoice::Proceed, 5.0), (PromptChoice::Alternate, 127.0)] {
+            studio.open_any(path.clone());
+            let import = studio.svg_import.take().unwrap().place(&mut studio, choice).unwrap();
+            assert!(studio.doc.shapes.is_empty() && (import.drawing.size_mm.0 - width).abs() < 0.05);
+            assert!(import.place(&mut studio, PromptChoice::Proceed).is_none());
+            let [cut, fold] = studio.doc.shapes.as_slice() else { panic!() };
+            assert_eq!((cut.line, fold.line), (Some([255, 0, 0]), Some([0, 0, 255])));
+            assert_eq!(studio.doc.layer_name(cut.group[0]), Some("Cut"));
+            assert_eq!(studio.doc.layer_name(fold.group[0]), Some("Fold"));
+            studio.doc.undo();
+            assert!(studio.doc.shapes.is_empty());
+        }
+        studio.open_any(path);
+        assert!(studio.svg_import.take().unwrap().place(&mut studio, PromptChoice::Cancel).is_none());
+        assert!(studio.doc.shapes.is_empty());
+    }
+
+    #[test]
+    fn a_compressed_svg_opens_like_a_plain_one() {
+        use std::io::Write as _;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("Two colours.svgz");
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        packed.write_all(TWO_COLOURS.as_bytes()).unwrap();
+        std::fs::write(&path, packed.finish().unwrap()).unwrap();
+        let mut studio = Studio::new();
+        studio.open_any(path);
+        assert_eq!(studio.svg_import.unwrap().drawing.objects.len(), 2);
     }
 }

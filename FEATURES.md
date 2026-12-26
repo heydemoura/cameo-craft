@@ -7,7 +7,7 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 
 [Project guide](README.md) · [Roadmap](ROADMAP.md) · [Manual test checklist](EXPERIMENTAL.md)
 
-This guide covers Cameo Craft 0.4.1. Open **Help → Experimental features**
+This guide covers Cameo Craft 0.5.0. Open **Help → Experimental features**
 to see which workflows still need manual verification. The checklist includes
 the manual checks for roadmap items 01–12 and the new tools below.
 
@@ -17,6 +17,7 @@ the manual checks for roadmap items 01–12 and the new tools below.
 | --- | --- |
 | `.cameo` | Save and reopen editable text, shapes, groups, colours, pictures, traces, output assignments, paper settings and registration marks. The reader supports v1–v7. Saving laser operations requires v7. Saves use the earliest format that preserves all features, including layers, bleed, fitted text and mat photos. |
 | SVG | [Import editable](README.md#import-and-export-svg-paths) keeps supported solid colours, groups and separate objects. Outlines only creates one shape. Export writes paths, converting text and traces. |
+| DXF | [Import editable](README.md#import-dxf-drawings) keeps size, layers, blocks and colours, and joins lines and arcs that meet. Choose the units when the file doesn’t name them. Text, dimensions and hatch patterns are omitted. |
 | PNG, JPEG, GIF, WebP, BMP, TIFF | Place a picture for printing. Use **Trace for cutting** to add an editable outline that moves with the picture. |
 | PDF | Place up to 20 pages as separate pictures on the same sheet. They can overlap. Oversized pages shrink to fit. Rendering is limited to 300 dpi and 6,000 pixels on the longest side. |
 
