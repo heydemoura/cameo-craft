@@ -63,6 +63,8 @@ pub(super) enum Action {
     TraceSelected,
     #[command(label = "Add image or PDF…", icon = "image")]
     Place,
+    #[command(label = "Import SVG or DXF…")]
+    Import,
     #[command(label = "Page Setup")]
     Setup,
     #[command(label = "Design")]
@@ -213,6 +215,7 @@ impl Studio {
                 return self.trace_canvas();
             }
             Action::Place => self.ask = Some(Ask::PlacePicture),
+            Action::Import => self.ask = Some(Ask::Import),
             Action::Setup => {
                 self.set_preview(false);
                 if !self.preview {

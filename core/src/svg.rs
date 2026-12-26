@@ -84,7 +84,10 @@ fn inspect_xml(text: &str, tol: f64) -> Result<Import> {
     let mut titles = HashMap::new();
     for node in elements {
         let title = node.children().find(|child| child.has_tag_name("title"))
-            .and_then(|child| child.text()).filter(|title| !title.trim().is_empty());
+            .and_then(|child| child.text())
+            // Inkscape names its layers here and gives them ids such as layer1.
+            .or_else(|| node.attribute(("http://www.inkscape.org/namespaces/inkscape", "label")))
+            .filter(|title| !title.trim().is_empty());
         if let (Some(id), Some(title)) = (node.attribute("id"), title) {
             titles.insert(id, title);
         }
@@ -273,5 +276,12 @@ mod tests {
         let c = &cs[0];
         assert!((c[0].0 - 10.0).abs() < 0.01 && (c[0].1 - 10.0).abs() < 0.01, "{c:?}");
         assert!(c.iter().any(|p| (p.0 - 30.0).abs() < 0.01 && (p.1 - 30.0).abs() < 0.01));
+    }
+
+    #[test]
+    fn inkscape_layers_keep_their_names() {
+        let import = super::inspect_xml(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+            width="9mm" height="9mm" viewBox="0 0 9 9"><g id="layer1" inkscape:groupmode="layer" inkscape:label="Kiss cut"><path d="M1 1H5V5Z"/></g></svg>"#, 0.05).unwrap();
+        assert_eq!(import.groups, ["Kiss cut"]);
     }
 }

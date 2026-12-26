@@ -232,7 +232,7 @@ impl ItemSource<u64> for Rows {}
 
 pub(super) fn objects_panel(ui: &mut Ui, s: &mut Studio) {
     if s.doc.shapes.is_empty() {
-        Text::new("Draw a shape or drop an image, PDF or SVG onto the page.").shade(Shade::Muted).show(ui);
+        Text::new("Draw a shape or drop an image, PDF, SVG or DXF onto the page.").shade(Shade::Muted).show(ui);
         return;
     }
     let objects_id = ui.make_persistent_id("objects-tree");

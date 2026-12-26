@@ -84,7 +84,7 @@ swatch. Shift-click another swatch to add matching objects.
 
 Choose **Add image** next to **Open** in Design, or choose **File → Add image
 or PDF**. You can also open artwork with **⌘O** (Ctrl+O elsewhere) or drop an
-image, PDF or SVG onto the page. Images and PDF pages
+image, PDF, SVG or DXF onto the page. Images and PDF pages
 are placed for printing. Set vector fills and lines in
 **Properties → Style**: click the colour well to open the colour picker
 (drag in the colour area or hue strip, set H S B, or type a hex code), or
@@ -119,7 +119,8 @@ yellow and check that exactly two objects change. Undo once.
 
 ## Import and export SVG paths
 
-Open or drop an SVG to review its physical size, groups and solid colours.
+Choose **File → Import SVG or DXF**, or open or drop an SVG (`.svg` or
+`.svgz`), to review its physical size, groups and solid colours.
 **Import editable** keeps separate vector objects, nested groups, solid fills
 and solid strokes. Choose **Outlines only** to bring all paths in as one
 object. The import dialog lists unsupported content and conversions before
@@ -131,6 +132,22 @@ Text and traces become paths. Pictures, registration marks, cut settings,
 and project-only editing controls stay in the Cameo Craft project. Shapes
 with neither fill nor stroke export with a black line so their paths remain
 visible. Save a `.cameo` file to keep the editable project and artwork together.
+
+## Import DXF drawings
+
+Choose **File → Import SVG or DXF**, or open or drop a `.dxf` file. ASCII and
+binary DXF files work. The drawing keeps its physical size, layer colours and
+visible layers. If the file doesn’t name its units, choose millimetres or inches.
+
+**Import editable** turns layers and blocks into groups. Lines and arcs that
+meet end to end on the same layer, in the same colour, become one path. A solid
+hatch fills the outline it covers, so the outline is cut once. Lines, circles,
+arcs, ellipses, polylines, splines and solids are supported.
+
+Text, dimensions, leaders, hatch patterns, 3D solids, images, paper layouts and
+hidden layers are omitted. The import dialog lists what a file loses. Convert
+text to paths in the CAD program if you need its outlines. DWG files need to be
+saved as DXF first.
 
 ## Connect an AI agent with MCP
 

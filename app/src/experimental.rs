@@ -94,6 +94,8 @@ experiments! {
 
     SVG: Desktop, "05", "Editable SVG exchange",
         "Round-trip a grouped two-colour design through another editor. Check solid fills and lines, a 60 mm span within 0.1 mm and one path per colour.";
+    DXF: Desktop, "dxf", "DXF import",
+        "Import a drawing with layers and blocks from another CAD program. Measure a known span within 0.1 mm. Check that shapes drawn as separate lines arrive closed and that no fill repeats its outline.";
     DRAFTS: Desktop, "08", "Draft recovery",
         "Interrupt two edited test windows. Recover separate offline copies with sharing off. Verify the originals are unchanged and a discarded draft stays discarded.";
     ACCESS: Desktop, "desktop", "Keyboard and display checks",
