@@ -1,15 +1,16 @@
-//! File actions for the one open design. Only a successful save can resume
-//! an interrupted New, Open or Close. Cancelling a picker keeps the work.
-use super::{Ask, Doc, Shape, Studio, Tool, View, paper::Paper, project, regmarks::RegMarks};
+//! File actions for the shown design. New and Open add a tab, so only closing
+//! can cost unsaved work. A successful save resumes an interrupted close, and
+//! cancelling a picker keeps the work.
+use super::{Ask, Doc, Shape, Studio, paper::Paper, project, regmarks::RegMarks};
 use craft::dialogs::Answer;
 use craft::platform::watch::FileStamp;
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, PartialEq)]
 enum Next {
-    New,
-    Open(PathBuf),
-    Restore(String),
+    CloseTab,
+    /// Close the window, one design at a time.
     Close,
 }
 
@@ -41,6 +42,20 @@ pub(super) struct Files {
     laser_picker: bool,
 }
 
+impl Files {
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn ask_before_closing_tab(&mut self) {
+        self.pending = Some(Next::CloseTab);
+    }
+
+    pub fn report(&mut self, error: String) {
+        self.error = Some(error);
+    }
+}
+
 pub(super) fn is_project(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(project::EXT))
 }
@@ -49,7 +64,16 @@ impl Studio {
     pub(super) fn project_name(&self) -> String {
         self.files.path.as_deref().and_then(Path::file_name)
             .map(|s| s.to_string_lossy().into_owned()).or_else(|| self.files.recovered.clone())
-            .unwrap_or_else(|| self.windows.untitled())
+            .unwrap_or_else(|| crate::windows::untitled(self.untitled.as_ref()))
+    }
+
+    /// The name on a tab, where every design is a project.
+    pub(super) fn short_name(&self) -> String {
+        let name = self.project_name();
+        match name.rsplit_once('.') {
+            Some((stem, ext)) if ext.eq_ignore_ascii_case(project::EXT) => stem.to_owned(),
+            _ => name,
+        }
     }
 
     pub(super) fn modified(&self) -> bool {
@@ -65,6 +89,8 @@ impl Studio {
         self.files.saved_time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
         self.files.recovered = None;
         self.files.path = Some(path);
+        // Its number is free for the next blank design.
+        self.untitled = None;
         self.files.stamp = Some(stamp);
         self.files.saved = Saved {
             shapes: self.doc.shapes.clone(),
@@ -88,6 +114,7 @@ impl Studio {
         self.doc = doc;
         self.paper = paper;
         self.marks = marks;
+        self.marks_in_inches = paper.inches();
         self.print_cut_lines = print_cut_lines;
         self.files = Files { recovered: Some(format!("Recovered {}", origin.name)), saved_time: origin.saved, ..Files::default() };
         self.machines = Default::default();
@@ -113,12 +140,8 @@ impl Studio {
         if let Some(error) = &self.files.error {
             return Some(StandardPrompt::custom(error.clone()).title("Cameo Craft").button(PromptChoice::Proceed, "OK"));
         }
-        let action = match self.files.pending.as_ref()? {
-            Next::New => "starting a new design",
-            Next::Open(_) | Next::Restore(_) => "opening another design",
-            Next::Close => "closing",
-        };
-        Some(StandardPrompt::custom(format!("Save changes to “{}” before {action}?", self.project_name()))
+        self.files.pending?;
+        Some(StandardPrompt::custom(format!("Save changes to “{}” before closing?", self.project_name()))
             .title("Unsaved changes")
             .paragraph("If you don’t save, your changes will be lost.")
             .button(PromptChoice::Cancel, "Cancel")
@@ -134,8 +157,11 @@ impl Studio {
                 self.files.after_save = Some(next);
                 self.save_project(false);
             }
-            PromptChoice::Alternate => self.replace(next),
-            _ => {}
+            PromptChoice::Alternate => {
+                if next == Next::Close { self.discard_shown(); }
+                self.proceed(next);
+            }
+            _ => self.keep_everything(),
         }
     }
 
@@ -146,35 +172,59 @@ impl Studio {
             self.note = "Wait for the machine to finish or stop it before closing.".into();
             return false;
         }
-        if self.modified() {
-            self.files.pending = Some(Next::Close);
-            return false;
+        self.proceed(Next::Close);
+        self.files.close
+    }
+
+    /// Carry on closing after the shown design has its answer.
+    fn proceed(&mut self, next: Next) {
+        match next {
+            Next::CloseTab => {
+                if self.retire_draft() { self.drop_tab(); }
+            }
+            Next::Close => {
+                if self.ask_about_next_unsaved() {
+                    self.files.pending = Some(Next::Close);
+                } else {
+                    self.files.close = self.retire_all_drafts();
+                }
+            }
         }
-        self.retire_draft()
     }
 
     pub(super) fn new_project(&mut self) {
-        self.request_replace(Next::New);
+        self.blank_tab(false);
     }
 
     pub(super) fn open_project(&mut self, path: PathBuf) {
-        self.request_replace(Next::Open(path));
-    }
-
-    pub(super) fn request_recovery(&mut self, key: String) {
-        self.request_replace(Next::Restore(key));
-    }
-
-    fn request_replace(&mut self, next: Next) {
-        if self.preview || self.cutting || self.file_busy() || self.prompt_pending() || self.recovery.showing() { return; }
-        if self.modified() {
-            self.files.pending = Some(next);
-        } else {
-            self.replace(next);
+        if let Some(id) = self.tab_with_file(&path) {
+            self.show_tab(id);
+            return;
+        }
+        // Read first: a file that can't be opened must not leave a blank tab.
+        match project::read_stamped(&path) {
+            Ok((data, stamp)) => {
+                if !self.blank_tab(true) { return; }
+                (self.doc, self.paper, self.marks, self.print_cut_lines) = data;
+                self.marks_in_inches = self.paper.inches();
+                self.remember(path, stamp);
+                self.note = format!("Opened {}", self.project_name());
+                self.record_recent();
+            }
+            Err(e) => self.files.error = Some(format!("Couldn’t open {}. {e}", path.display())),
         }
     }
 
-    fn retire_draft(&mut self) -> bool {
+    pub(super) fn request_recovery(&mut self, key: String) {
+        // The draft is checked before a tab is made for it, and leased after.
+        if let Err(error) = self.recovery.check(&key).and_then(|()| {
+            if self.blank_tab(true) { self.restore_draft(&key) } else { Ok(()) }
+        }) {
+            self.files.error = Some(format!("Couldn’t restore the local draft. {error}"));
+        }
+    }
+
+    pub(super) fn retire_draft(&mut self) -> bool {
         match self.recovery.retire() {
             Ok(()) => true,
             Err(error) => {
@@ -190,79 +240,6 @@ impl Studio {
         {
             self.note.push_str(&format!(". Couldn’t update Open recent. {error}"));
         }
-    }
-
-    fn replace(&mut self, next: Next) {
-        match next {
-            Next::Close => {
-                self.files.close = self.retire_draft();
-                return;
-            }
-            Next::New => {
-                if !self.retire_draft() { return; }
-                self.doc = Doc::default();
-                self.paper = Paper::default();
-                self.marks = RegMarks::default();
-                self.print_cut_lines = false;
-                self.files = Files::default();
-                self.note.clear();
-            }
-            Next::Open(path) => match project::read_stamped(&path) {
-                Ok((data, stamp)) => {
-                    if !self.retire_draft() { return; }
-                    (self.doc, self.paper, self.marks, self.print_cut_lines) = data;
-                    self.remember(path, stamp);
-                    self.note = format!("Opened {}", self.project_name());
-                    self.record_recent();
-                }
-                Err(e) => {
-                    self.files.error = Some(format!("Couldn’t open {}. {e}", path.display()));
-                    return;
-                }
-            },
-            Next::Restore(key) => {
-                if let Err(error) = self.restore_draft(&key) {
-                    self.files.error = Some(format!("Couldn’t restore the local draft. {error}"));
-                    return;
-                }
-            }
-        }
-        // Sharing is limited to the design the user explicitly enabled.
-        self.agents = Default::default();
-        // Reset state tied to shape IDs, while keeping the clipboard, docks,
-        // theme, machine connection and material settings.
-        self.view = View::default();
-        self.text_paths = Default::default();
-        self.batch = Default::default();
-        self.mat_photo = Default::default();
-        self.laser = Default::default();
-        self.cancel_edit_preview();
-        self.other_view = View::for_cutting();
-        self.show_artwork = true;
-        self.cut_filter = Default::default();
-        self.marks_in_inches = self.paper.inches();
-        self.tool = Tool::Select;
-        self.command.clear();
-        self.page = Default::default();
-        self.reveal = Some(super::Panel::PageSetup);
-        self.expanded.clear();
-        self.rep = Default::default();
-        self.rep_key = None;
-        self.rep_ghosts.clear();
-        self.rep_added = 0;
-        self.padding_gesture = None;
-        self.bleed_gesture = None;
-        self.trace_request = None;
-        self.svg_import = None;
-        self.trace_refocus = None;
-        self.review = Default::default();
-        self.colour_merge = Default::default();
-        self.scale_readings = [None; 2];
-        self.mark_read = None;
-        self.confirm = None;
-        self.highlighted_pass = None;
-        self.machines.clear_mirror();
-        self.materials.reset_panel();
     }
 
     pub(super) fn save_project(&mut self, save_as: bool) {
@@ -290,14 +267,17 @@ impl Studio {
             _ => {}
         }
         self.files.after_save = None;
+        self.keep_everything();
     }
 
     fn write_project(&mut self, mut path: PathBuf, expected: Option<FileStamp>) {
         let next = self.files.after_save.take();
+        if next.is_none() { self.keep_everything(); }
         if !is_project(&path) {
             path.add_extension(project::EXT);
             // The picker only confirmed the exact path the user chose.
             if path.exists() {
+                self.keep_everything();
                 self.files.error = Some(format!("{} already exists. Choose that file explicitly to replace it.", path.display()));
                 return;
             }
@@ -308,9 +288,12 @@ impl Studio {
                 self.note = format!("Saved {}", self.project_name());
                 self.record_recent();
                 if !self.retire_draft() { return; }
-                if let Some(next) = next { self.replace(next); }
+                if let Some(next) = next { self.proceed(next); }
             }
-            Err(e) => self.files.error = Some(format!("Couldn’t save {}. {e}", path.display())),
+            Err(e) => {
+                self.keep_everything();
+                self.files.error = Some(format!("Couldn’t save {}. {e}", path.display()));
+            }
         }
     }
 
@@ -373,18 +356,18 @@ mod tests {
     }
 
     #[test]
-    fn replacing_a_design_resets_the_session_colour_filter() {
+    fn each_design_starts_with_the_whole_page_in_its_colour_filter() {
         use crate::doc::{Channel, CutFilter};
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Sheet.cameo");
         let mut s = design();
         project::write(&path, &s.doc, s.paper, s.marks, false).unwrap();
         s.cut_filter = CutFilter::One(Channel::Line, None);
-        s.replace(Next::Open(path));
+        s.open_project(path);
         assert_eq!(s.cut_filter, CutFilter::All);
         s.cut_filter = CutFilter::One(Channel::Fill, None);
         assert!(!s.modified());
-        s.replace(Next::New);
+        s.new_project();
         assert_eq!(s.cut_filter, CutFilter::All);
     }
 
@@ -402,7 +385,8 @@ mod tests {
         s.doc.redo();
         s.run(Action::Save);
         assert!(!s.modified());
-        s.replace(Next::Open(path));
+        let mut s = Studio::new();
+        s.open_project(path);
         assert_eq!(s.doc.layers.get(&1), Some(&layer));
         assert!(!s.modified());
     }
@@ -424,22 +408,23 @@ mod tests {
         s.doc.redo();
         s.run(Action::Save);
         assert!(!s.modified());
+        let mut s = Studio::new();
         s.laser.active = true;
-        s.replace(Next::Open(path));
+        s.open_project(path);
         assert_eq!(s.doc.laser.ops, [example(3, Mode::Score, vec![1])]);
         assert!(!s.laser.active && !s.modified());
-        s.replace(Next::New);
+        s.new_project();
         assert!(s.doc.laser.ops.is_empty());
     }
 
     #[test]
-    fn new_waits_for_a_successful_save_and_keeps_the_clipboard() {
+    fn closing_a_tab_waits_for_a_successful_save_and_keeps_the_clipboard() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Flowers");
         let mut s = design();
         s.clip(EditCommands::Copy);
         s.marks.enabled = true;
-        s.run(Action::New);
+        s.run(Action::CloseTab);
         assert!(s.file_prompt_pending());
         s.answer_file_prompt(PromptChoice::Proceed);
         assert_eq!(s.ask.take(), Some(Ask::SaveProject));
@@ -447,18 +432,19 @@ mod tests {
         assert_eq!(s.doc.shapes.len(), 1);
         assert!(s.modified() && !s.file_prompt_pending());
 
-        s.run(Action::New);
+        s.run(Action::CloseTab);
         s.answer_file_prompt(PromptChoice::Proceed);
         assert_eq!(s.ask.take(), Some(Ask::SaveProject));
         s.save_answer(Answer::Saved { path: path.clone(), filter: None });
         assert!(!s.modified() && s.doc.shapes.is_empty() && !s.marks.enabled);
-        assert!(!s.doc.can_undo());
+        assert!(!s.doc.can_undo() && s.tabs.start && s.tabs.len() == 0);
+        s.run(Action::New);
         s.clip(EditCommands::Paste);
         assert_eq!(s.doc.shapes.len(), 1);
         let file = path.with_extension(project::EXT);
         s.open_any(file.clone());
-        assert!(s.file_prompt_pending());
-        s.answer_file_prompt(PromptChoice::Alternate);
+        assert!(!s.file_prompt_pending());
+        assert_eq!(s.tabs.len(), 2, "the pasted copy keeps its own tab");
         assert_eq!(s.files.path, Some(file.clone()));
         assert!(!s.modified() && s.marks.enabled);
         s.doc.select_all();
@@ -485,7 +471,7 @@ mod tests {
         std::fs::write(&bad, b"keep this").unwrap();
         let mut s = design();
         for path in [bad.with_extension(""), dir.path().join("Existing.cameo").join("file.cameo")] {
-            s.run(Action::New);
+            s.run(Action::CloseTab);
             s.answer_file_prompt(PromptChoice::Proceed);
             assert_eq!(s.ask.take(), Some(Ask::SaveProject));
             s.save_answer(Answer::Paths(vec![path]));
@@ -496,7 +482,7 @@ mod tests {
         }
         assert_eq!(std::fs::read(&bad).unwrap(), b"keep this");
         s.open_any(bad);
-        s.answer_file_prompt(PromptChoice::Alternate);
+        assert_eq!(s.tabs.len(), 1);
         assert!(s.files.error.is_some() && s.files.path.is_none());
         assert_eq!(s.doc.shapes.len(), 1);
     }

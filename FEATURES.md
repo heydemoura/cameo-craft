@@ -7,9 +7,17 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 
 [Project guide](README.md) · [Roadmap](ROADMAP.md) · [Manual test checklist](EXPERIMENTAL.md)
 
-This guide covers Cameo Craft 0.5.0. Open **Help → Experimental features**
+This guide covers Cameo Craft 0.6.0. Open **Help → Experimental features**
 to see which workflows still need manual verification. The checklist includes
 the manual checks for roadmap items 01–12 and the new tools below.
+
+## Start page and tabs
+
+- The [Start page](README.md#start-page-and-tabs) shows recent projects with a
+  picture of each page. Search them, open one or take it off the list.
+- Each design opens in its own tab with its own undo history, zoom and
+  workspace. Copy and paste between tabs.
+- Closing a tab or the window asks about unsaved work first.
 
 ## Open and save artwork
 
@@ -41,8 +49,8 @@ Both examples use placeholder settings.
 
 ## Draw and edit
 
-- **File → Recover drafts** [restores unsaved copies](README.md#recent-projects-and-draft-recovery) in separate offline windows.
-- **File → New window** opens an independent, blank design. You can also
+- **File → Recover drafts** [restores unsaved copies](README.md#recent-projects-and-draft-recovery) in separate offline tabs.
+- **File → New window** opens an independent window. You can also
   use ⌘⇧N on Mac or Ctrl+Shift+N on Windows and Linux.
 - [AI agents (MCP)](README.md#connect-an-ai-agent-with-mcp) can inspect a
   shared design, add editable shapes and trace a placed picture or inline

@@ -3,34 +3,34 @@
 use craft::egui;
 use std::fs::{File, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 
+/// The number of a blank design, leased from every window of the app.
+pub(super) struct Slot(usize, #[expect(dead_code, reason = "holds the lease")] File);
+
 pub(super) struct Windows {
     pub requested: bool,
-    slot: Option<(usize, File)>,
+    numbers: Option<PathBuf>,
     errors: (mpsc::Sender<io::Error>, mpsc::Receiver<io::Error>),
 }
 
 impl Default for Windows {
     fn default() -> Self {
-        Self { requested: false, slot: None, errors: mpsc::channel() }
+        Self { requested: false, numbers: None, errors: mpsc::channel() }
     }
 }
 
 impl Windows {
-    // Keep a stable title and default Save As name, including after File > New.
-    // A crash releases the slot. Read-only app data needn't block the editor.
-    pub fn number_window(&mut self) {
-        self.slot = dirs::data_local_dir().and_then(|dir| claim(&dir.join("Cameo Craft/windows")).ok());
+    pub fn number_designs(&mut self) {
+        self.numbers = dirs::data_local_dir().map(|dir| dir.join("Cameo Craft/windows"));
     }
 
-    pub fn untitled(&self) -> String {
-        match self.slot.as_ref() {
-            Some((n, _)) if *n > 1 => format!("Untitled {n}"),
-            _ => "Untitled".into(),
-        }
+    // Keep a stable title and default Save As name for each blank design. A
+    // crash releases the number. Read-only app data needn't block the editor.
+    pub fn number(&self) -> Option<Slot> {
+        self.numbers.as_deref().and_then(|dir| claim(dir).ok())
     }
 
     pub fn poll(&mut self, ctx: &egui::Context, light: bool) -> io::Result<()> {
@@ -54,12 +54,19 @@ impl Windows {
     }
 }
 
-fn claim(dir: &Path) -> io::Result<(usize, File)> {
+pub(super) fn untitled(slot: Option<&Slot>) -> String {
+    match slot {
+        Some(Slot(n, _)) if *n > 1 => format!("Untitled {n}"),
+        _ => "Untitled".into(),
+    }
+}
+
+fn claim(dir: &Path) -> io::Result<Slot> {
     std::fs::create_dir_all(dir)?;
     for number in 1.. {
         let file = File::options().read(true).write(true).create(true).truncate(false).open(dir.join(format!("{number}.lock")))?;
         match file.try_lock() {
-            Ok(()) => return Ok((number, file)),
+            Ok(()) => return Ok(Slot(number, file)),
             Err(TryLockError::WouldBlock) => continue,
             Err(TryLockError::Error(e)) => return Err(e),
         }
@@ -114,18 +121,23 @@ mod tests {
     };
 
     #[test]
-    fn blank_titles_are_distinct_and_released_when_the_window_closes() {
+    fn blank_titles_are_distinct_across_windows_and_tabs() {
         let dir = tempfile::tempdir().unwrap();
         let mut a = Studio::new();
         let mut b = Studio::new();
-        a.windows.slot = Some(claim(dir.path()).unwrap());
-        b.windows.slot = Some(claim(dir.path()).unwrap());
+        a.untitled = Some(claim(dir.path()).unwrap());
+        b.untitled = Some(claim(dir.path()).unwrap());
         assert_eq!(a.project_name(), "Untitled");
         assert_eq!(b.project_name(), "Untitled 2");
         assert_eq!(b.save_name(), "Untitled 2.cameo");
         drop(a);
         assert_eq!(claim(dir.path()).unwrap().0, 1);
         assert_eq!(b.project_name(), "Untitled 2");
+        b.windows.numbers = Some(dir.path().to_owned());
+        b.run(Action::New);
+        assert_eq!(b.project_name(), "Untitled", "tabs take the free numbers of closed windows");
+        b.run(Action::New);
+        assert_eq!(b.project_name(), "Untitled 3");
     }
 
     #[test]
@@ -143,10 +155,8 @@ mod tests {
             assert!(s.modified() && s.doc.can_undo());
             assert!(!s.file_prompt_pending());
         }
-        s.set_preview(false);
         s.run(Action::New);
-        assert!(s.file_prompt_pending());
-        assert!(!s.windows.requested);
+        assert!(!s.windows.requested && s.tabs.len() == 2);
     }
 
     #[test]

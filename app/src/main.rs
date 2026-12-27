@@ -21,6 +21,7 @@ mod duplicate_paths;
 mod merge_colours;
 mod inspector;
 mod layers;
+mod look;
 mod laser;
 mod laser_setup;
 mod machine;
@@ -47,7 +48,9 @@ mod text_path;
 mod text_path_ui;
 mod trace;
 mod trace_canvas;
+mod start;
 mod svg_io;
+mod tabs;
 mod weed;
 mod windows;
 
@@ -67,9 +70,9 @@ use craft::ui::choice::{Checkbox, Switch};
 use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::contract::CommandSet as _;
 use craft::ui::contract::Entry;
-use craft::ui::contract::{Bind, BodyCx, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
+use craft::ui::contract::{Bind, BodyCx, Pad, Politeness, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, Tracked};
 use craft::ui::display::{Progress, Text};
-use craft::ui::docking::{DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, PanelSpec, PanelSpecs};
+use craft::ui::docking::{ColumnCards, DockConfig, DockGrid, DockHeights, DockPanels, DockSizes, GroupAt, PanelSpec, PanelSpecs};
 use craft::ui::form::{Field, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
@@ -82,7 +85,7 @@ use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::sections::{DialogRole, Section};
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
-use craft::ui::shell::{AppShell, Slot, SlotSize, WindowDialogs};
+use craft::ui::shell::{AppShell, PageKind, Slot, SlotSize, WindowDialogs};
 use craft::ui::text::TextField;
 use craft::window::{Prefix, policy};
 use doc::{CutFilter, Doc, Kind, Shape};
@@ -271,6 +274,9 @@ struct Studio {
     recovery: recovery::Recovery,
     menus: menus::Menus,
     windows: windows::Windows,
+    untitled: Option<windows::Slot>,
+    tabs: tabs::Tabs,
+    start: start::Start,
     command_states: Tracked<CommandStates>,
     view: View,
     tool: Tool,
@@ -362,7 +368,7 @@ enum MarkRead {
 impl Studio {
     fn new() -> Studio {
         Studio {
-            env: chrome::appearance(craft::theme::Mode::Dark),
+            env: look::appearance(craft::theme::Mode::Dark),
             dock: None,
             other_dock: None,
             reveal: None,
@@ -393,6 +399,9 @@ impl Studio {
             recovery: recovery::Recovery::default(),
             menus: menus::Menus::default(),
             windows: windows::Windows::default(),
+            untitled: None,
+            tabs: tabs::Tabs::default(),
+            start: start::Start::default(),
             command_states: Tracked::new(CommandStates::new()),
             view: View::default(),
             tool: Tool::Select,
@@ -628,6 +637,12 @@ impl Studio {
         }
     }
 
+    /// Put the question in the Send panel. Nothing moves before "Cut now".
+    fn review_job(&mut self, job: Job) {
+        self.checked_setup = false;
+        self.confirm = Some(cut_plan::Confirmation::capture(self, job));
+    }
+
     fn confirm_job(&mut self) {
         self.invalidate_confirmation();
         if let Some(pending) = self.confirm.take() {
@@ -860,6 +875,8 @@ impl Studio {
         if files::is_project(&p) {
             return self.open_project(p);
         }
+        // Artwork opened from the Start page gets a design of its own.
+        if self.tabs.start && !self.blank_tab(true) { return; }
         let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match ext.as_str() {
             ext if svg_io::DRAWINGS.contains(&ext) => self.open_drawing(p),
@@ -1217,6 +1234,13 @@ impl DockPanels<Panel> for Bodies<'_> {
             s.page = inspector::Page::Transform;
             s.note = "Edit the text in Properties.".into();
         }
+        // Over the canvas after it, so its buttons get the pointer first.
+        let foot = egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 64.0), rect.right_bottom());
+        let centred = egui::UiBuilder::new().id_salt("view bar").max_rect(foot).layout(egui::Layout::top_down(egui::Align::Center));
+        ui.scope_builder(centred, |ui| {
+            Stack::new().id_salt("view tools").label("View").surface(craft::ui::style::SurfaceKind::Raised).pad(Pad::Tight)
+                .show(ui, |ui, _| chrome::view_bar(ui, s));
+        });
         Some(rect.height())
     }
 }
@@ -1437,7 +1461,13 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         let enabled = ready && (!s.machine().usb() || s.checked_setup);
         Row::new().wrap(true).show(ui, |ui, _| {
             let action = if job == Job::ReadMarks { "Read now" } else { "Cut now" };
-            if Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked() {
+            // Reading marks moves the mat, not the blade.
+            let go = if job == Job::ReadMarks {
+                Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked()
+            } else {
+                blade_button(ui, s, action, enabled)
+            };
+            if go {
                 s.confirm_job();
             }
             if Button::new("Cancel").show(ui).clicked() {
@@ -1461,9 +1491,8 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
         }
         Row::new().wrap(true).show(ui, |ui, _| {
             let send = match job { Job::Mat(i) => format!("Review mat {}", i + 1), _ => "Send to machine".into() };
-            if Button::new(send).variant(Variant::PRIMARY).enabled(why.is_none()).show(ui).clicked() {
-                s.checked_setup = false;
-                s.confirm = Some(cut_plan::Confirmation::capture(s, job));
+            if blade_button(ui, s, &send, why.is_none()) {
+                s.review_job(job);
             }
             let (check, title) = if s.marks.enabled {
                 (Job::ReadMarks, "Read marks")
@@ -1473,11 +1502,20 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
                 (Job::Test, "Test cut")
             };
             if Button::new(title).enabled(s.blocked(check).is_none()).show(ui).clicked() {
-                s.checked_setup = false;
-                s.confirm = Some(cut_plan::Confirmation::capture(s, check));
+                s.review_job(check);
             }
         });
     }
+}
+
+/// The one orange button: it leads to a moving blade.
+fn blade_button(ui: &mut Ui, s: &Studio, label: &str, enabled: bool) -> bool {
+    let scope = look::blade(s.env.mode == craft::theme::ModeChoice::Dark);
+    let mut clicked = false;
+    Stack::new().id_salt("blade").theme(scope).show(ui, |ui, _| {
+        clicked = Button::new(label.to_owned()).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked();
+    });
+    clicked
 }
 
 fn stop_button(ui: &mut Ui, s: &mut Studio) {
@@ -1625,13 +1663,13 @@ impl ShellApp for Studio {
                 continue;
             }
             if let Some(t) = Tool::from_ref(&fired.command) {
-                if !self.preview {
+                if !self.preview && !self.tabs.start {
                     self.choose_tool(t);
                 }
             } else if let Some(action) = chrome::Action::from_ref(&fired.command) {
                 self.run(action);
             }
-            if self.preview { continue; }
+            if self.preview || self.tabs.start { continue; }
             match EditCommands::from_ref(&fired.command) {
                 Some(EditCommands::Undo) => {
                     self.doc.undo();
@@ -1681,7 +1719,8 @@ impl ShellApp for Studio {
         }
         // Defer external file-open requests so a pending or running colour pass
         // cannot gain paths from an incoming SVG.
-        while !self.preview && !self.open_args.is_empty() && !self.prompt_pending() && !self.file_busy() && !self.recovery.showing() {
+        // A project gets a tab of its own, so only artwork waits for Design.
+        while self.open_args.first().is_some_and(|p| !self.preview || self.tabs.start || files::is_project(p)) && !self.cutting && !self.laser.busy() && !self.prompt_pending() && !self.file_busy() && !self.recovery.showing() {
             let p = self.open_args.remove(0);
             self.open_any(p);
         }
@@ -1732,7 +1771,7 @@ impl ShellApp for Studio {
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         for p in dropped {
             if self.prompt_pending() || self.file_busy() || self.recovery.showing() { break; }
-            if self.preview {
+            if self.preview && !self.tabs.start && !files::is_project(&p) {
                 self.note = "Switch to Design to place artwork.".into();
                 break;
             }
@@ -1740,15 +1779,19 @@ impl ShellApp for Studio {
         }
 
         self.agent_events(&ctx);
+        self.tend_parked(&ctx);
+        // The list may change while a design is in view, here or in another window.
+        if !self.tabs.start { self.start.refresh(); }
         self.mat_photo.check_source(self.doc.mat_photo.as_ref());
         self.rep_seen = false;
         self.edit_seen = false;
         AppShell::new(WindowKey::main())
             .window_title(format!("{} — Cameo Craft", self.project_name()))
             .title_bar(|_| None, |ui, _, s: &mut Studio| chrome::title_bar(ui, s))
-            .options_bar(true, |_| None, |ui, _, s| chrome::options_bar(ui, s))
-            .status(true, |_| None, |ui, _, s| chrome::status_bar(ui, s))
-            .bottom(Slot::new("command").label("Command line").size(SlotSize::OptionsBar), |_| None, |ui, _, s| chrome::command_bar(ui, s))
+            .top(Slot::new("ribbon").label("Tools").size(SlotSize::Content), |_| None, |ui, _, s| chrome::ribbon(ui, s))
+            .bottom(Slot::new("status").label("Status").size(SlotSize::OptionsBar), |_| None, |ui, _, s| chrome::bottom_bar(ui, s))
+            .page(self.tabs.start, craft::ui::runtime::commands::CommandScope::new("cameo.start"), |_| None, |ui, _, s| start::page(ui, s))
+            .page_kind(PageKind::BelowTitle)
             .body_label(if self.laser.active { "Laser" } else if self.preview { "Cut Preview" } else { "Design" })
             .body(|ui, _, s| {
                 if s.laser.active { s.laser.refresh(&s.doc); }
@@ -1764,10 +1807,12 @@ impl ShellApp for Studio {
                     let _ = model.set_visible(panel, true, Some(Panel::Design), false, |p| specs.permissions(p));
                     let _ = model.apply(craft::behavior::dock::Action::reveal(panel), false, |p| specs.permissions(p));
                 }
-                DockArea::new(if s.preview { "Preview dock" } else { "Design dock" }, Bind::bound(&mut dock), &specs, &mut Bodies(s), DockConfig::default().native_windows(false)).show(ui);
+                DockArea::new(if s.preview { "Preview dock" } else { "Design dock" }, Bind::bound(&mut dock), &specs, &mut Bodies(s), DockConfig::default().native_windows(false).column_cards(ColumnCards::All).tab_look(craft::ui::tabs::PanelTabLook::Pill)).show(ui);
                 s.dock = Some(dock);
             })
             .show(ui, self);
+        // The title bar was drawn before the page could change what it shows.
+        if self.tabs.changed() { ctx.request_repaint(); }
         review::locate_object(self, &ctx);
         self.update_text_guides(&ctx);
         self.cancel_photo_on_escape(&ctx);
@@ -1883,10 +1928,15 @@ fn main() {
         let _ = ui_ctx.set(ctx.clone());
         let mut studio = Studio::new();
         studio.intake = Some(intake);
-        studio.windows.number_window();
+        look::install_fonts(ctx);
+        studio.windows.number_designs();
+        studio.untitled = studio.windows.number();
+        // Nothing to show yet, so offer the last projects instead of a blank page.
+        studio.tabs.empty = studio.open_args.is_empty();
+        studio.tabs.start = studio.tabs.empty;
         studio.init_recovery();
         if std::env::args_os().any(|arg| arg == "--light") {
-            studio.env = chrome::appearance(craft::theme::Mode::Light);
+            studio.env = look::appearance(craft::theme::Mode::Light);
         }
         studio.menus.install(ctx);
         studio

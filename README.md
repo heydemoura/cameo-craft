@@ -35,7 +35,7 @@ uses `usb::build` with a separate, fixed set of single-tool commands.
 
 ## Experimental features
 
-Cameo Craft 0.5.0 includes workflows awaiting manual testing. Choose
+Cameo Craft 0.6.0 includes workflows awaiting manual testing. Choose
 **Help → Experimental features** from Design or Cut Preview, or enter
 `experimental` in the Design command field. Select a category to see the
 checks. **Copy checklist** copies the complete Markdown list for recording
@@ -48,7 +48,35 @@ requires a manual size check. [Compare Alpha reports offline](core/README.md#col
 to review the long mat and holder 2 without starting a cut.
 Hardware comparisons never change the device checks.
 
+## Start page and tabs
+
+Cameo Craft opens on the **Start** page. Begin a **New design**, **Open** a
+project or artwork, or import an SVG or DXF drawing. **Recent** shows the last
+projects you opened or saved, each with a picture of its page. Search them by
+name or folder. The **×** on a card takes it off the list and leaves the file
+alone. A card marked **File not found** was moved, renamed or deleted.
+
+Every design gets its own tab in the title bar, with its own page, undo
+history, zoom and workspace. **New** and **Open** add a tab, so they never
+replace what you are working on. Opening a project that is already open shows
+its tab. A dot marks unsaved changes.
+
+| Action | Mac | Windows and Linux |
+| --- | --- | --- |
+| New design | ⌘N | Ctrl+N |
+| Next or previous tab | ⌃Tab, ⌃⇧Tab | Ctrl+Tab, Ctrl+Shift+Tab |
+| Close the tab | ⌘W | Ctrl+W |
+
+You can also drag a tab to reorder it or middle-click it to close it. The home
+button returns to **Start** without closing anything. Tabs share the
+clipboard, the connected cutters and the material presets. You can’t change
+tabs while the cutter or the laser is running.
+
 ## Design and print
+
+The strip under the title bar starts with the three workspaces: **Design**,
+**Cut Preview** and **Laser**. Next to them are the tools for the one you are
+in. Zoom, grid and snap sit at the foot of the canvas.
 
 Design opens on a blank A4 page. In **Page Setup**, choose a paper size,
 orientation and units or enter a custom width and height. Resizing the paper
@@ -65,13 +93,13 @@ to Select.
 Use **Save** (⌘S on Mac, Ctrl+S elsewhere) to keep an editable `.cameo`
 project. It includes pictures, text, traces, groups, colours, paper size and
 registration marks. Use **Open** or drop the project onto the window to
-continue editing. **File → Save As** creates a separate copy. **New** starts
-a blank page. If you have unsaved changes, you can save, discard or cancel
-before replacing the design or closing the window.
+continue editing. **File → Save As** creates a separate copy. If you have
+unsaved changes, you can save, discard or cancel before closing a tab. Closing
+the window asks about each unsaved design in turn.
 
 Use **File → New window** (⌘⇧N on Mac, Ctrl+Shift+N on Windows and Linux)
-to work on another design alongside this one. Each window starts with a blank
-page and has its own undo history, clipboard and machine connections. Close
+to work on another design alongside this one. Each window starts on
+the Start page and has its own tabs, clipboard and machine connections. Close
 either window first. If another window has saved the same project since you
 opened it, use **Save As** to keep your edits in a separate file.
 
@@ -82,7 +110,7 @@ or **Deselect all** to change the whole selection. The palette button opens **Se
 in **Properties → Style**. Choose **Fill** or **Line**, then click a document
 swatch. Shift-click another swatch to add matching objects.
 
-Choose **Add image** next to **Open** in Design, or choose **File → Add image
+Choose **Image** in the Design toolbar, or choose **File → Add image
 or PDF**. You can also open artwork with **⌘O** (Ctrl+O elsewhere) or drop an
 image, PDF, SVG or DXF onto the page. Images and PDF pages
 are placed for printing. Set vector fills and lines in
@@ -174,8 +202,8 @@ The stdio process connects under the same user account. Only enable access for a
 to share. Local processes running as you can use the connection while it is
 enabled. The agent can see object names, geometry and colours. The panel
 shows the client name it reports and recent activity. **Pause access** blocks
-tool calls. Switching access off, starting a new design or opening another
-project ends the session. Access starts off on each launch. If the client
+tool calls. Access belongs to one tab: switching it off or closing the tab
+ends the session, and other tabs stay private. Access starts off on each launch. If the client
 can't connect, check that only one client is using the window.
 
 | Tool | What to ask the agent |
@@ -201,15 +229,16 @@ uv run examples/mcp_check.py /path/to/cameo-craft
 
 ## Recent projects and draft recovery
 
-Use **File → Open recent** to reopen a project you opened or saved.
-While you edit, each window keeps its own local draft. After an interruption,
-choose **Recover** to open an unsaved copy. The original project stays in
+The [Start page](#start-page-and-tabs) lists the projects you opened or saved.
+While you edit, each design keeps its own local draft. After an interruption,
+the Start page says so: choose **Review drafts**, then **Recover** to open an
+unsaved copy in a tab. The original project stays in
 place. The recovery dialog shows when the draft was written and when its
-original was last saved. Use **File → Recover drafts** to return later, or open
-a new window to recover another draft beside the first.
+original was last saved. Use **File → Recover drafts** to return later or to
+recover another draft beside the first.
 
 **Discard** removes the selected draft from recovery. Saving a project or
-choosing **Don’t Save** when closing clears that window’s draft. Restored
+choosing **Don’t Save** when closing clears that design’s draft. Restored
 copies open offline with agent sharing off.
 
 ## Edit inside a group
@@ -249,7 +278,7 @@ Select a single line of text. Under **Properties → Transform**, scroll to
 resets the curve. Increase letter spacing if characters touch.
 
 Curves keep the text, font and spacing editable. Printing and cutting use
-the same outlines. Curved text needs at least project format v2. Cameo Craft 0.5.0 opens v1–v7
+the same outlines. Curved text needs at least project format v2. Cameo Craft 0.6.0 opens v1–v7
 and uses the earliest format that can preserve each design. Layer metadata
 needs v3, print bleed v4, text on a guide v5, mat photos v6 and laser operations v7.
 Save a separate copy before adding laser operations if you use earlier versions.
@@ -432,7 +461,7 @@ by its USB bus and address or Bluetooth ID, then choose **Connect**. Use
 **Refresh** after plugging in another cutter. You can keep several cutters
 connected and switch between them. Each has its own status, mat, material
 and cut settings for this window. The destination also appears in the
-toolbar and confirmation. A cutter can connect to one window at a time.
+status bar and confirmation. A cutter can connect to one window at a time.
 Disconnect it there before connecting in another window. Each window runs
 one job at a time and locks its destination during cutting and registration.
 
@@ -618,4 +647,7 @@ the full text. **About Cameo Craft** (under **Help** on Windows and Linux) shows
 licences; `cameo-craft --version` prints them too.
 
 The Craft UI kit it builds on is under the MIT License
-(`app/licenses/craft-MIT.txt`).
+(`app/licenses/craft-MIT.txt`). The interface is set in IBM Plex Sans under the
+SIL Open Font License (`app/licenses/IBM-Plex-OFL.txt`), and its colours follow
+SolidCraft’s theme, under the MIT License (`app/licenses/SolidCraft-MIT.txt`).
+Cameo Craft is a separate project and isn’t affiliated with SolidCraft.

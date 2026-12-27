@@ -14,13 +14,11 @@ fn item(command: impl Into<CommandRef>) -> Node {
 
 fn model(preview: bool) -> MenuBar {
     use Node::Separator;
-    let mut file = vec![];
-    if !preview { file.push(item(Action::New)); }
-    file.push(item(Action::NewWindow));
-    if !preview { file.extend([item(Action::Open), item(Action::OpenRecent), item(Action::RecoverDrafts), Separator, item(Action::Import), item(Action::Place)]); }
-    file.push(Separator);
+    let mut file = vec![item(Action::New), item(Action::NewWindow), item(Action::Open), item(Action::Start), item(Action::RecoverDrafts), Separator];
+    if !preview { file.extend([item(Action::Import), item(Action::Place), Separator]); }
     file.extend([item(Action::Save), item(Action::SaveAs), Separator, item(Action::Setup), item(Action::Print), item(Action::SaveSheet)]);
     if !preview { file.push(item(Action::SaveSvg)); }
+    file.extend([Separator, item(Action::CloseTab)]);
     let mut menus = vec![Menu::new("File", file).role(MenuRole::File)];
     if !preview {
         menus.push(
@@ -78,7 +76,7 @@ fn model(preview: bool) -> MenuBar {
     if !preview {
         view.push(item(Action::Snap));
     }
-    view.extend([Separator, item(Action::Reset)]);
+    view.extend([Separator, item(Action::NextTab), item(Action::PreviousTab), Separator, item(Action::Reset)]);
     if !preview { view.extend([Separator, item(Action::Agents)]); }
     menus.push(Menu::new("View", view).role(MenuRole::View));
     menus.push(Menu::new("Help", vec![item(Action::Experiments), Separator, item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
@@ -181,11 +179,8 @@ mod tests {
             let bar = model(preview);
             for bar in [&bar, &mac_layout(&bar).bar] {
                 let file = &bar.menu(MenuRole::File).unwrap().children;
-                let index = if preview { 0 } else { 1 };
-                if !preview {
-                    assert!(matches!(&file[0], Node::Item(it) if it.command == Action::New.into()));
-                }
-                assert!(matches!(&file[index], Node::Item(it) if it.command == Action::NewWindow.into()));
+                assert!(matches!(&file[0], Node::Item(it) if it.command == Action::New.into()));
+                assert!(matches!(&file[1], Node::Item(it) if it.command == Action::NewWindow.into()));
             }
         }
     }
@@ -214,10 +209,10 @@ mod tests {
     fn preview_hides_import_and_editing_without_losing_the_way_back() {
         let bar = mac_layout(&model(true)).bar;
         assert!(bar.menu(MenuRole::Edit).is_none());
-        for action in [Action::Place, Action::Trace, Action::Open, Action::New, Action::Group, Action::Snap] {
+        for action in [Action::Place, Action::Trace, Action::Import, Action::Group, Action::Snap] {
             assert!(bar.find(&action.into()).is_none());
         }
-        for action in [Action::Design, Action::Print, Action::Grid, Action::About] {
+        for action in [Action::Design, Action::Print, Action::Grid, Action::About, Action::New, Action::Open, Action::Start, Action::CloseTab, Action::NextTab] {
             assert!(bar.find(&action.into()).is_some());
         }
         let mut studio = Studio::new();

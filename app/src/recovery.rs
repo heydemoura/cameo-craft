@@ -9,16 +9,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use craft::egui::{self, Ui};
 use craft::i18n::AgeStyle;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::dialog::{Dialog, DialogResult, RecoveredDocument, RecoveryAnswer, RecoveryDialog};
-use craft::ui::display::{Shade, Text};
-use craft::ui::pickers::Select;
+use craft::ui::dialog::{DialogResult, RecoveredDocument, RecoveryAnswer, RecoveryDialog};
 use craft::ui::runtime::env::Env;
-use craft::ui::sections::{DialogRole, FooterButton};
 use serde::{Deserialize, Serialize};
 
 use crate::{Doc, Studio, paper::Paper, project, regmarks::RegMarks};
 
+/// Projects the Start page remembers.
+const RECENT: usize = 24;
 const INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -160,7 +158,7 @@ impl Snapshot {
     }
 }
 
-struct Active {
+pub(super) struct Active {
     draft: Arc<Draft>,
     written: Option<Snapshot>,
     worker: Option<JoinHandle<Result<Snapshot, String>>>,
@@ -170,6 +168,10 @@ struct Active {
 impl Active {
     fn new(draft: Draft, written: Option<Snapshot>) -> Self {
         Self { draft: Arc::new(draft), written, worker: None, next_write: Instant::now() }
+    }
+
+    pub(super) fn retire(&self) -> Result<(), String> {
+        self.draft.retire()
     }
 }
 
@@ -190,10 +192,12 @@ fn read_recent(path: &Path) -> Result<Vec<Recent>, String> {
 #[derive(Default)]
 pub(super) struct Recovery {
     root: Option<PathBuf>,
-    active: Option<Active>,
+    /// The shown design's draft. It changes places with its tab.
+    pub(super) active: Option<Active>,
     offered: Vec<Candidate>,
-    recent: Option<Vec<Recent>>,
-    recent_selected: usize,
+    /// Interrupted drafts the Start page tells about: how many, and the
+    /// newest one's name.
+    found: Option<(usize, String)>,
     request: Option<bool>,
 }
 
@@ -203,7 +207,7 @@ impl Recovery {
     }
 
     pub fn showing(&self) -> bool {
-        !self.offered.is_empty() || self.recent.is_some() || self.request.is_some()
+        !self.offered.is_empty() || self.request.is_some()
     }
 
     pub fn retire(&mut self) -> Result<(), String> {
@@ -215,6 +219,35 @@ impl Recovery {
     }
 
     pub fn record(&self, path: &Path, saved: Option<SystemTime>) -> Result<(), String> {
+        let path = std::path::absolute(path).map_err(reason)?.into_os_string();
+        self.edit_recent(|recent| {
+            recent.retain(|entry| entry.path != path);
+            recent.insert(0, Recent { path, saved });
+            recent.truncate(RECENT);
+        })
+    }
+
+    /// Take a project off the list. The file itself stays.
+    pub fn forget(&self, path: &Path) -> Result<(), String> {
+        self.edit_recent(|recent| recent.retain(|entry| Path::new(&entry.path) != path))
+    }
+
+    pub fn recent_files(&self) -> Result<Vec<(PathBuf, Option<SystemTime>)>, String> {
+        let Some(root) = &self.root else { return Ok(vec![]) };
+        Ok(read_recent(&root.join("recent.json"))?.into_iter().map(|entry| (entry.path.into(), entry.saved)).collect())
+    }
+
+    pub fn found(&self) -> Option<(usize, String)> {
+        self.found.clone()
+    }
+
+    fn look_for_drafts(&mut self) {
+        self.found = self.root.as_ref().and_then(|root| candidates(&root.join("drafts")).ok())
+            .and_then(|list| Some((list.len(), list.first()?.origin.name.clone())));
+    }
+
+    /// Every window edits the one list, so each change reads it again.
+    fn edit_recent(&self, edit: impl FnOnce(&mut Vec<Recent>)) -> Result<(), String> {
         let Some(root) = &self.root else { return Ok(()) };
         fs::create_dir_all(root).map_err(reason)?;
         let lock = File::options().read(true).write(true).create(true).truncate(false)
@@ -222,12 +255,15 @@ impl Recovery {
         lock.lock().map_err(reason)?;
         let index = root.join("recent.json");
         let mut recent = read_recent(&index)?;
-        let path = std::path::absolute(path).map_err(reason)?.into_os_string();
-        recent.retain(|entry| entry.path != path);
-        recent.insert(0, Recent { path, saved });
-        recent.truncate(12);
+        edit(&mut recent);
         let bytes = serde_json::to_vec(&recent).map_err(reason)?;
         craft::atomic::atomic_write(&index, &bytes).map_err(reason)
+    }
+
+    pub(super) fn check(&self, key: &str) -> Result<(), String> {
+        let draft = self.load(key)?;
+        draft.origin()?;
+        project::read(&draft.contents()).map(|_| ())
     }
 
     fn load(&self, key: &str) -> Result<Draft, String> {
@@ -314,6 +350,14 @@ impl Studio {
         self.recovery.active = Some(active);
     }
 
+    /// Everything in the shown design is saved or in its draft on disk.
+    pub(super) fn draft_settled(&self) -> bool {
+        match &self.recovery.active {
+            Some(active) => active.worker.is_none() && active.written.as_ref().is_some_and(|snapshot| snapshot.same(self)),
+            None => !self.modified(),
+        }
+    }
+
     fn offer_drafts(&mut self, ui: &Ui, startup: bool) {
         let Some(root) = &self.recovery.root else { return };
         let list = match candidates(&root.join("drafts")) {
@@ -341,20 +385,10 @@ impl Studio {
         }
     }
 
-    pub(super) fn open_recent(&mut self) {
-        let Some(root) = &self.recovery.root else { return };
-        match read_recent(&root.join("recent.json")) {
-            Ok(list) => {
-                self.recovery.recent_selected = 0;
-                self.recovery.recent = Some(list);
-            }
-            Err(error) => self.note = format!("Couldn’t read recent projects. {error}"),
-        }
-    }
-
     pub(super) fn recovery_ui(&mut self, ui: &mut Ui) {
         if let Some(startup) = self.recovery.request.take() {
-            self.offer_drafts(ui, startup);
+            // The Start page has room to say it without stopping anyone.
+            if startup && self.tabs.start { self.recovery.look_for_drafts(); } else { self.offer_drafts(ui, startup); }
         }
         if let Some(result) = self.dialogs_host.take::<RecoveryDialog>() {
             let list = std::mem::take(&mut self.recovery.offered);
@@ -370,40 +404,7 @@ impl Studio {
                     _ => {}
                 }
             }
-        }
-        let Some(list) = self.recovery.recent.as_ref() else { return };
-        let mut open = true;
-        let mut selected = self.recovery.recent_selected;
-        let picked = Dialog::new("Open recent").opened(Bind::bound(&mut open))
-            .buttons([
-                FooterButton::new("Cancel", DialogRole::Cancel),
-                FooterButton::new("Open", DialogRole::Accept).enabled(!list.is_empty()),
-            ]).show(ui, |ui, _| {
-                if list.is_empty() {
-                    Text::new("Projects you open or save appear here.").show(ui);
-                    return;
-                }
-                let entries: Vec<_> = list.iter().enumerate().map(|(i, entry)| {
-                    let path = Path::new(&entry.path);
-                    Entry::new(i, path.file_name().unwrap_or(&entry.path).to_string_lossy().into_owned())
-                }).collect();
-                Select::new("Recent project", Bind::bound(&mut selected), &entries).sizing(Sizing::FillWidth).show(ui);
-                if let Some(entry) = list.get(selected) {
-                    Text::new(Path::new(&entry.path).display().to_string()).shade(Shade::Muted).show(ui);
-                    if let Some(saved) = entry.saved {
-                        let age = SystemTime::now().duration_since(saved).unwrap_or_default();
-                        Text::new(format!("Last saved {}.", Env::of(ui).relative_age(age.as_secs(), AgeStyle::Long))).show(ui);
-                    }
-                }
-            }).picked;
-        let path = if picked == Some(1) { list.get(selected).map(|entry| PathBuf::from(&entry.path)) } else { None };
-        self.recovery.recent_selected = selected;
-        if !open {
-            self.recovery.recent = None;
-        }
-        if let Some(path) = path {
-            self.recovery.recent = None;
-            self.open_project(path);
+            self.recovery.look_for_drafts();
         }
     }
 
@@ -557,7 +558,7 @@ mod tests {
         studio.doc = design(Kind::Ellipse);
         flush(&mut studio);
         let still_writing = studio.recovery.active.as_ref().unwrap().draft.clone();
-        studio.run(Action::New);
+        studio.run(Action::CloseTab);
         studio.answer_file_prompt(craft::ui::dialog::PromptChoice::Alternate);
         assert!(studio.doc.shapes.is_empty());
         let restarts = || candidates(&temp.path().join("drafts")).unwrap();
@@ -587,5 +588,8 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert!(Path::new(&list[0].path).ends_with("One.cameo"));
         assert!(Path::new(&list[1].path).ends_with("Two.cameo"));
+        let recovery = Recovery::at(root.clone());
+        recovery.forget(&root.join("One.cameo")).unwrap();
+        assert_eq!(recovery.recent_files().unwrap().into_iter().map(|(path, _)| path).collect::<Vec<_>>(), [root.join("Two.cameo")]);
     }
 }

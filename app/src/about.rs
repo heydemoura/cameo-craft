@@ -8,6 +8,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const LICENSE_NAME: &str = "GNU General Public License v3.0 or later";
 pub const SOURCE: &str = env!("CARGO_PKG_REPOSITORY");
 const GPL_TEXT: &str = include_str!("../../LICENSE");
+const PLEX_OFL: &str = include_str!("../licenses/IBM-Plex-OFL.txt");
+const SOLID_MIT: &str = include_str!("../licenses/SolidCraft-MIT.txt");
 const CRAFT_MIT: &str = include_str!("../licenses/craft-MIT.txt");
 
 /// The copyright and licence lines, as the About tab and `--version` show them.
@@ -33,8 +35,13 @@ pub fn info() -> AboutInfo {
     .mark(AboutImage::svg(APP_NAME, include_bytes!("../assets/icon/icon.svg")))
 }
 
-pub fn licenses() -> [AboutLicense; 2] {
-    [AboutLicense::new(format!("{APP_NAME}: {LICENSE_NAME}"), GPL_TEXT), AboutLicense::new("Craft UI kit: MIT License", CRAFT_MIT)]
+pub fn licenses() -> [AboutLicense; 4] {
+    [
+        AboutLicense::new(format!("{APP_NAME}: {LICENSE_NAME}"), GPL_TEXT),
+        AboutLicense::new("Craft UI kit: MIT License", CRAFT_MIT),
+        AboutLicense::new("IBM Plex Sans: SIL Open Font License 1.1", PLEX_OFL),
+        AboutLicense::new("Theme colours from SolidCraft: MIT License", SOLID_MIT),
+    ]
 }
 
 /// The version with the commit it was built from, when the build saw one.
@@ -74,6 +81,7 @@ mod tests {
         let licenses = licenses();
         assert!(licenses[0].text.contains("GNU GENERAL PUBLIC LICENSE") && licenses[0].text.contains("Version 3, 29 June 2007"));
         assert!(licenses[1].text.starts_with("MIT License"));
+        assert!(licenses[2].text.contains("SIL OPEN FONT LICENSE") && licenses[3].text.contains("SolidCraft"));
         assert_eq!(env!("CARGO_PKG_LICENSE"), "GPL-3.0-or-later");
         assert_eq!(env!("CARGO_PKG_AUTHORS"), "Heyde Moura");
     }
