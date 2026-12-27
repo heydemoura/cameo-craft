@@ -1,19 +1,21 @@
 //! Window chrome and commands shared by the menus, tool buttons and command line.
 
-use super::{Ask, Conn, JobMat, Studio, Tool, TraceSource, icon, status_words};
+use super::{Ask, Conn, Job, Studio, Tool, TraceSource, icon, look, status_words};
 use craft::egui::{self, Ui};
-use craft::theme::{Mode, ModeChoice, Size, ThemeId, Variant};
+use craft::menu::CommandRef;
+use craft::menu::ribbon::{Ribbon, RibbonBody, RibbonFit, RibbonGroup, RibbonLook, RibbonRow, RibbonTab};
+use craft::theme::{Mode, ModeChoice, Variant};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
-use craft::ui::choice::Segmented;
-use craft::ui::contract::Entry;
-use craft::ui::contract::{Bind, CommandSet, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Divider, Elide, Shade, Text};
+use craft::ui::buttons::{Arrangement, Button, IconButton, ToggleButton};
+use craft::ui::contract::{Bind, CommandSet, Gap, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::choice::Switch;
+use craft::ui::display::{Divider, Elide, Picture, Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::{AppIcons, register_app_icons};
 use craft::ui::runtime::commands::{CommandInput, CommandState, EditCommands};
-use craft::ui::runtime::env::{Env, RootEnv};
 use craft::ui::shell::{Title, TitleBar};
 use craft::ui::style::TypeRole;
+use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use craft::ui::text::TextField;
 
 // The pinned Craft catalog lacks these glyphs. Register paths in the
@@ -49,8 +51,14 @@ pub(super) enum Action {
     NewWindow,
     #[command(label = "Open…", icon = "folder_open", default = "Cmd+O")]
     Open,
-    #[command(label = "Open recent…")]
-    OpenRecent,
+    #[command(label = "Start page", icon = "home")]
+    Start,
+    #[command(label = "Close tab", default = "Cmd+W")]
+    CloseTab,
+    #[command(label = "Next tab", default = "Ctrl+Tab")]
+    NextTab,
+    #[command(label = "Previous tab", default = "Ctrl+Shift+Tab")]
+    PreviousTab,
     #[command(label = "Recover drafts…")]
     RecoverDrafts,
     #[command(label = "Save", icon = "save", default = "Cmd+S")]
@@ -129,13 +137,17 @@ pub(super) enum Action {
     LeaveGroup,
 }
 
-pub(super) fn appearance(mode: Mode) -> RootEnv {
-    // Nord only ships a dark variant. Breeze supplies a light, cool-neutral counterpart.
-    let id = if mode == Mode::Dark { "craft.nord" } else { "craft.breeze" };
-    let mut env = RootEnv::new().theme(ThemeId::parse(id).unwrap()).mode(mode).density(Size::Compact);
-    env.escape_leaves_fields = true;
-    env
-}
+/// Commands on a design that are otherwise always there.
+const ALWAYS: [Action; 8] = [Action::ZoomIn, Action::ZoomOut, Action::Fit, Action::Reset, Action::Agents, Action::Place, Action::TraceSelected,
+    Action::Redo];
+
+/// Commands whose state follows the design, set one by one below.
+const STATED: [Action; 30] = [
+    Action::Experiments, Action::Save, Action::SaveAs, Action::Setup, Action::Trace, Action::Print, Action::SaveSheet, Action::SaveSvg,
+    Action::PasteInFront, Action::DeselectAll, Action::SelectByColor, Action::Duplicate, Action::FlipX, Action::FlipY, Action::Front,
+    Action::Forward, Action::Backward, Action::Back, Action::Group, Action::Ungroup, Action::EditGroup, Action::LeaveGroup,
+    Action::Design, Action::Preview, Action::Laser, Action::Grid, Action::Snap, Action::CloseTab, Action::NextTab, Action::PreviousTab,
+];
 
 impl Studio {
     /// Share document availability across buttons, menus and shortcuts.
@@ -147,6 +159,23 @@ impl Studio {
                 self.command_states.set(command, state);
             }
         };
+        for action in ALWAYS {
+            set(action.into(), CommandState::new().enabled(!self.tabs.start));
+        }
+        if self.tabs.start {
+            // Nothing in view to edit. Undo and the rest wait for the design.
+            for command in [EditCommands::Cut, EditCommands::Copy, EditCommands::Paste, EditCommands::SelectAll, EditCommands::Delete, EditCommands::Undo, EditCommands::Redo] {
+                set(command.into(), CommandState::new().enabled(false));
+            }
+            for action in STATED {
+                set(action.into(), CommandState::new().enabled(self.tabs.allows_on_start(action)));
+            }
+            for tool in Tool::ALL {
+                set(tool.into(), CommandState::new().enabled(false));
+            }
+            set(Action::Start.into(), CommandState::new().checked(true));
+            return CommandInput::new().states(&self.command_states);
+        }
         for (command, enabled) in [
             (EditCommands::Cut, selected),
             (EditCommands::Copy, selected),
@@ -164,6 +193,7 @@ impl Studio {
             first.group.len() == depth || selection.any(|shape| shape.group.get(depth) != first.group.get(depth))
         });
         for (action, enabled) in [
+            (Action::CloseTab, !self.tabs.empty), (Action::NextTab, self.tabs.len() > 1), (Action::PreviousTab, self.tabs.len() > 1),
             (Action::Experiments, !self.cutting && !self.laser.busy()),
             (Action::Save, !self.cutting && !self.laser.busy()), (Action::SaveAs, !self.cutting && !self.laser.busy()), (Action::Setup, !self.cutting && !self.laser.busy()),
             (Action::Trace, !self.preview && crate::trace_canvas::has_artwork(&self.doc)),
@@ -180,6 +210,7 @@ impl Studio {
         ] {
             set(action.into(), CommandState::new().enabled(enabled));
         }
+        set(Action::Start.into(), CommandState::new().checked(false));
         set(Action::Design.into(), CommandState::new().enabled(!self.cutting && !self.laser.busy()).checked(!self.preview));
         set(Action::Preview.into(), CommandState::new().enabled(!self.cutting && !self.laser.busy()).checked(self.preview && !self.laser.active));
         set(Action::Laser.into(), CommandState::new().enabled(!self.cutting && !self.laser.busy()).checked(self.laser.active));
@@ -192,8 +223,10 @@ impl Studio {
     }
 
     pub(super) fn run(&mut self, action: Action) {
+        if self.tabs.start && !self.tabs.allows_on_start(action) { return; }
         if self.laser.busy() && !matches!(action, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid) { return; }
-        if self.preview && !matches!(action, Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Laser | Action::Setup
+        if self.preview && !matches!(action, Action::New | Action::Open | Action::RecoverDrafts | Action::Start | Action::CloseTab | Action::NextTab | Action::PreviousTab
+            | Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Laser | Action::Setup
             | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
@@ -204,7 +237,13 @@ impl Studio {
             }
             Action::New => return self.new_project(),
             Action::Open => self.ask = Some(Ask::Open),
-            Action::OpenRecent => self.open_recent(),
+            Action::Start => {
+                self.tabs.start = !self.tabs.start || self.tabs.empty;
+                self.start.refresh();
+                return;
+            }
+            Action::CloseTab => return self.close_tab(self.tabs.shown_id()),
+            Action::NextTab | Action::PreviousTab => return self.step_tab(action == Action::NextTab),
             Action::RecoverDrafts => self.offer_drafts_for_ui(),
             Action::Save | Action::SaveAs => return self.save_project(action == Action::SaveAs),
             Action::TraceSelected => {
@@ -321,13 +360,6 @@ impl Studio {
         self.doc.touched();
     }
 
-    fn mat_name(&self) -> &'static str {
-        match self.machine().setup.mat {
-            JobMat::M12x12 => "12 × 12 in",
-            JobMat::M12x24 => "12 × 24 in",
-        }
-    }
-
     fn machine_state(&self) -> String {
         match &self.machine().conn {
             Conn::On { .. } => status_words(self).0,
@@ -337,26 +369,76 @@ impl Studio {
     }
 }
 
+/// The whole window in one line: the Start page, menus, the open designs.
+/// It stays dark in the light theme, so the tabs read as the window's frame.
 pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     let dark = s.env.mode == ModeChoice::Dark;
     let mut toggle = false;
-    let context = if s.laser.active { "Falcon A1".into() } else if s.preview { format!("{} mat", s.mat_name()) } else { s.paper.label() };
-    let name = format!("Cameo Craft    ·    {}    ·    {context}", s.project_name());
-    let title = if s.modified() { Title::unsaved(name) } else { Title::new(name) };
-    let bar = TitleBar::new().title_when_native().show_titled(
-        ui,
-        title,
-        |ui, _| s.menus.show_in_window(ui),
-        |ui, _| {
-            let (glyph, label) = if dark { ("sun", "Use light theme") } else { ("moon", "Use dark theme") };
-            toggle |= IconButton::new(icon(glyph)).label(label).tooltip(label).show(ui).clicked();
-        },
-    );
-    if toggle {
-        s.env = appearance(if dark { Mode::Light } else { Mode::Dark });
+    let mut run = None;
+    let mut events = vec![];
+    let faces = s.tab_faces();
+    let tabs: Vec<_> = faces.iter().map(|(id, face)| {
+        let place = face.path.as_ref().map_or_else(|| "Not saved yet".to_owned(), |path| path.display().to_string());
+        DocumentTab::new(*id, face.name.clone()).modified(face.modified).closable(true).tooltip(place)
+    }).collect();
+    let width = ui.available_width();
+    let mut close = false;
+    Stack::new().id_salt("title bar").theme(look::title(dark)).pad(Pad::None).fill_width().show(ui, |ui, _| {
+        let bar = TitleBar::new().title_when_native().show_titled(
+            ui,
+            // The tabs name the designs. The window's own title still does too.
+            Title::new(""),
+            |ui, _| {
+                Picture::svg("", include_bytes!("../assets/icon/icon.svg")).show(ui);
+                if width >= 1200.0 { Text::new("Cameo Craft").role(TypeRole::BodyStrong).show(ui); }
+                IconButton::command(icon("home"), Action::Start).selected(s.tabs.start).show(ui);
+                s.menus.show_in_window(ui);
+                if !s.tabs.start && width >= 1100.0 {
+                    IconButton::command(icon("save"), Action::Save).show(ui);
+                    IconButton::command(icon("undo"), EditCommands::Undo).show(ui);
+                    IconButton::command(icon("redo"), EditCommands::Redo).show(ui);
+                }
+                if !tabs.is_empty() {
+                    let mut strip = DocumentTabs::new("Open designs", &tabs).reorderable(true).keeps_focus(true);
+                    if !s.tabs.start { strip = strip.selected(s.tabs.shown_id()); }
+                    events = strip.sizing(Sizing::Content).trailing(|ui| {
+                        if IconButton::new(icon("plus")).label("New design").tooltip("New design in a tab").show(ui).clicked() {
+                            run = Some(Action::New);
+                        }
+                    }).show(ui).events;
+                }
+            },
+            |ui, _| {
+                let (glyph, label) = if dark { ("sun", "Use light theme") } else { ("moon", "Use dark theme") };
+                toggle |= IconButton::new(icon(glyph)).label(label).tooltip(label).show(ui).clicked();
+            },
+        );
+        close = bar.close_requested;
+    });
+    // A question or a dialog belongs to the design it was asked about.
+    let busy = s.prompt_pending() || s.file_busy() || s.recovery.showing();
+    for event in events {
+        match event {
+            DocumentTabsEvent::Reordered { documents, before, .. } => {
+                for id in documents { s.tabs.reorder(id, before); }
+            }
+            _ if busy => {}
+            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Activated(id) | DocumentTabsEvent::Picked(id) => s.show_tab(id),
+            DocumentTabsEvent::CloseRequested(id) => s.close_tab(id),
+            DocumentTabsEvent::EmptyDoubleClick => run = Some(Action::New),
+            _ => {}
+        }
         ui.ctx().request_repaint();
     }
-    if bar.close_requested {
+    if let Some(action) = run && !busy {
+        s.run(action);
+        ui.ctx().request_repaint();
+    }
+    if toggle {
+        s.env = look::appearance(if dark { Mode::Light } else { Mode::Dark });
+        ui.ctx().request_repaint();
+    }
+    if close {
         if s.allow_close() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
@@ -365,72 +447,114 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     }
 }
 
-pub(super) fn options_bar(ui: &mut Ui, s: &mut Studio) {
-    let current = if s.laser.active { 2 } else { u8::from(s.preview) };
-    let mut preview = current;
+fn tool(ui: &mut Ui, command: impl Into<CommandRef>, glyph: &'static str, label: &'static str) {
+    Button::command(command).icon(icon(glyph)).arrangement(Arrangement::Stacked).variant(Variant::GHOST).painted(label).show(ui);
+}
+
+fn press(ui: &mut Ui, glyph: &'static str, label: &'static str, enabled: bool) -> bool {
+    Button::new(label).icon(icon(glyph)).arrangement(Arrangement::Stacked).variant(Variant::GHOST).enabled(enabled).show(ui).clicked()
+}
+
+fn group(row: &mut RibbonRow<'_>, title: &'static str, glyph: &'static str, add: impl FnMut(&mut Ui)) {
+    row.group(RibbonGroup::new(title, title, icon(glyph).into()), add);
+}
+
+pub(super) fn ribbon(ui: &mut Ui, s: &mut Studio) {
+    let current = if s.laser.active { 2_u8 } else { u8::from(s.preview) };
+    let dark = s.env.mode == ModeChoice::Dark;
+    let mut switch = None;
+    let mut find = false;
+    let mut job = None;
     let can_switch = !s.cutting && !s.laser.busy() && !s.file_busy();
-    // Keep the image label and workspace switch readable at the minimum width.
-    let room = ui.available_width() / Env::of(ui).tokens.size.button;
-    Bar::new(if s.preview { "Preview tools" } else { "Design tools" }, BarKind::Tool)
-        .trailing(|ui, _| {
-            let modes = [Entry::new(0, "Design"), Entry::new(1, "Cut Preview"), Entry::new(2, "Laser")];
-            Segmented::new("Workspace", Bind::bound(&mut preview), &modes).enabled(can_switch).show(ui);
-        })
-        .show(ui, |ui, _| {
-            if s.laser.active {
-                super::laser::toolbar(ui, s);
-            } else if s.preview {
-                Text::new(s.machine().name()).role(TypeRole::BodyStrong).show(ui);
-                Divider::vertical().show(ui);
-                Text::new(s.machine_state()).shade(Shade::Muted).show(ui);
+    let tabs: [RibbonTab<u8>; 0] = [];
+    let look = RibbonLook::new(20, 16).body(RibbonBody::Card).one_line(14).row(17).fit(RibbonFit::Reduce);
+    let _ = Ribbon::new("Tools", &tabs, Bind::given(current)).look(look).show(ui, |row, _| {
+        group(row, "Workspace", "pencil", |ui| {
+            for (key, glyph, label) in [(0, "pencil", "Design"), (1, "scissors", "Cut Preview"), (2, "flame", "Laser")] {
+                // The shown workspace stays pressed, whatever is clicked.
+                let button = |ui: &mut Ui| {
+                    let mut on = current == key;
+                    ToggleButton::new(label, Bind::bound(&mut on)).icon(icon(glyph)).arrangement(Arrangement::Stacked)
+                        .variant(Variant::GHOST).enabled(can_switch).show(ui);
+                    on != (current == key)
+                };
+                // Orange belongs to the blade.
+                let pressed = if key == 1 && current == 1 {
+                    let mut pressed = false;
+                    Stack::new().id_salt("blade").theme(look::blade(dark)).pad(Pad::None).show(ui, |ui, _| pressed = button(ui));
+                    pressed
+                } else {
+                    button(ui)
+                };
+                if pressed && current != key { switch = Some(key); }
+            }
+        });
+        if s.laser.active {
+            group(row, "Laser", "flame", |ui| super::laser::toolbar(ui, s));
+        } else if s.preview {
+            group(row, "Cutter", "scissors", |ui| {
+                find |= press(ui, "refresh", "Find cutter", !s.cutting && !s.machines.working());
                 if matches!(s.machine().conn, Conn::On { .. }) && (!s.machine().usb() || s.cutting) {
                     super::stop_button(ui, s);
                 }
-            } else {
-                IconButton::command(icon("new_file"), Action::New).show(ui);
-                IconButton::command(icon("folder_open"), Action::Open).show(ui);
-                Button::command(Action::Place).icon(icon("image")).painted("Add image").variant(Variant::GHOST).show(ui);
-                IconButton::command(icon("save"), Action::Save).show(ui);
-                IconButton::command(icon("cameo_print"), Action::Print).show(ui);
-                Divider::vertical().show(ui);
-                IconButton::command(icon("scissors"), EditCommands::Cut).show(ui);
-                IconButton::command(icon("copy"), EditCommands::Copy).show(ui);
-                IconButton::command(icon("cameo_paste"), EditCommands::Paste).show(ui);
-                Divider::vertical().show(ui);
-                IconButton::command(icon("undo"), EditCommands::Undo).show(ui);
-                IconButton::command(icon("redo"), EditCommands::Redo).show(ui);
-                Divider::vertical().show(ui);
-                IconButton::command(icon("rect_dashed"), EditCommands::SelectAll).show(ui);
-                IconButton::command(icon("cameo_deselect"), Action::DeselectAll).show(ui);
-                IconButton::command(icon("palette"), Action::SelectByColor).show(ui);
-            }
-            Divider::vertical().show(ui);
-            IconButton::command(icon("zoom_out"), Action::ZoomOut).show(ui);
-            IconButton::command(icon("zoom_in"), Action::ZoomIn).show(ui);
-            IconButton::command(icon("maximize_2"), Action::Fit).show(ui);
-            if !s.preview {
-                Divider::vertical().show(ui);
-                IconButton::command(icon("square_plus"), Action::Duplicate).show(ui);
-                IconButton::command(icon("trash"), EditCommands::Delete).show(ui);
-                IconButton::command(icon("flip_horizontal"), Action::FlipX).show(ui);
-                IconButton::command(icon("flip_vertical"), Action::FlipY).show(ui);
-                Divider::vertical().show(ui);
-                if room < 44.0 {
-                    IconButton::command(icon("scan_line"), Action::Trace).show(ui);
-                } else {
-                    Button::command(Action::Trace).variant(Variant::GHOST).show(ui);
-                }
-                if room < 40.0 {
-                    IconButton::command(icon("ruler"), Action::Setup).show(ui);
-                } else {
-                    Button::command(Action::Setup).variant(Variant::GHOST).show(ui);
-                }
-            }
-        });
-    if preview != current {
-        s.set_workspace(preview != 0, preview == 2);
-        ui.ctx().request_repaint();
+            });
+            group(row, "Check", "sampler", |ui| {
+                let idle = !s.cutting && s.confirm.is_none();
+                if press(ui, "sampler", "Read marks", idle && s.marks.enabled && s.blocked(Job::ReadMarks).is_none()) { job = Some(Job::ReadMarks); }
+                if press(ui, "square", "Test cut", idle && s.blocked(Job::Test).is_none()) { job = Some(Job::Test); }
+            });
+            group(row, "Page", "file", |ui| {
+                tool(ui, Action::Setup, "ruler", "Page Setup");
+                tool(ui, Action::Print, "cameo_print", "Print");
+            });
+        } else {
+            group(row, "Insert", "image", |ui| {
+                tool(ui, Action::Place, "image", "Image");
+                tool(ui, Action::Import, "import", "SVG or DXF");
+            });
+            group(row, "Trace", "scan_line", |ui| tool(ui, Action::Trace, "scan_line", "Trace Canvas"));
+            group(row, "Clipboard", "copy", |ui| {
+                tool(ui, EditCommands::Cut, "scissors", "Cut");
+                tool(ui, EditCommands::Copy, "copy", "Copy");
+                tool(ui, EditCommands::Paste, "cameo_paste", "Paste");
+            });
+            group(row, "Arrange", "layers", |ui| {
+                tool(ui, Action::Group, "layers", "Group");
+                tool(ui, Action::Duplicate, "square_plus", "Duplicate");
+                tool(ui, Action::FlipX, "flip_horizontal", "Mirror H");
+                tool(ui, Action::FlipY, "flip_vertical", "Mirror V");
+                tool(ui, EditCommands::Delete, "trash", "Delete");
+            });
+            group(row, "Page", "file", |ui| {
+                tool(ui, Action::Setup, "ruler", "Page Setup");
+                tool(ui, Action::Print, "cameo_print", "Print");
+            });
+            group(row, "Select", "rect_dashed", |ui| {
+                tool(ui, EditCommands::SelectAll, "rect_dashed", "All");
+                tool(ui, Action::DeselectAll, "cameo_deselect", "None");
+                tool(ui, Action::SelectByColor, "palette", "By colour");
+            });
+        }
+    });
+    if find { s.find_machines(ui.ctx(), false); }
+    if let Some(job) = job { s.review_job(job); }
+    if let Some(to) = switch {
+        s.set_workspace(to != 0, to == 2);
     }
+    if find || job.is_some() || switch.is_some() { ui.ctx().request_repaint(); }
+}
+
+/// Zoom and the two drawing aids, over the foot of the canvas.
+pub(super) fn view_bar(ui: &mut Ui, s: &mut Studio) {
+    let zoom = s.view.zoom() as f64 / crate::canvas::POINTS_PER_MM * 100.0;
+    Row::new().gap(Gap::Inline).show(ui, |ui, _| {
+        IconButton::command(icon("zoom_out"), Action::ZoomOut).show(ui);
+        Text::new(format!("{zoom:.0}%")).role(TypeRole::Mono).show(ui);
+        IconButton::command(icon("zoom_in"), Action::ZoomIn).show(ui);
+        IconButton::command(icon("maximize_2"), Action::Fit).show(ui);
+        IconButton::command(icon("grid"), Action::Grid).selected(s.view.show_grid).show(ui);
+        if !s.preview { IconButton::command(icon("snap"), Action::Snap).selected(s.view.snap > 0.0).show(ui); }
+    });
 }
 
 // This prompt is limited to the editor. Sending a cut stays in the Send panel.
@@ -449,6 +573,10 @@ fn parse(input: &str) -> Option<Command> {
     }
     Some(match name.to_ascii_lowercase().as_str() {
         "rect" => Command::Tool(Tool::Rect),
+        "new" => Command::View(Action::New),
+        "open" => Command::View(Action::Open),
+        "start" | "home" => Command::View(Action::Start),
+        "close" | "close tab" => Command::View(Action::CloseTab),
         "new window" => Command::View(Action::NewWindow),
         "design" => Command::View(Action::Design),
         "laser" => Command::View(Action::Laser),
@@ -475,102 +603,82 @@ fn parse(input: &str) -> Option<Command> {
     })
 }
 
-pub(super) fn command_bar(ui: &mut Ui, s: &mut Studio) {
-    if s.laser.active {
-        Bar::new("Laser legend", BarKind::Options).show(ui, |ui, _| super::laser::legend(ui, s));
-        return;
-    }
-    if s.preview {
-        Bar::new("Cut preview legend", BarKind::Options).show(ui, |ui, _| {
-            Text::new("Cut Preview").role(TypeRole::BodyStrong).show(ui);
-            Divider::vertical().show(ui);
-            Text::new("Red lines show cut paths. Drag to pan or scroll to zoom.").elide(Elide::End).show(ui);
-        });
-        return;
-    }
+/// Words typed here run the editor's own commands. Notes and hints sit beside
+/// them, so the window needs only one line at its foot.
+pub(super) fn bottom_bar(ui: &mut Ui, s: &mut Studio) {
     let mut submit = false;
-    Bar::new("Command line", BarKind::Options).show(ui, |ui, _| {
-        let entry = TextField::new("Command", Bind::bound(&mut s.command))
-            .mono()
-            .prefix("> ")
-            .placeholder("Type a command")
-            .tooltip("Tool name, trace, fit, zoom in, zoom out, grid, snap, front, forward, backward, back, group, ungroup, undo or redo")
-            .width_chars(34)
-            .submits()
-            .show(ui);
-        submit |= entry.submitted;
-        if entry.escaped {
-            s.command.clear();
-        }
-        Divider::vertical().show(ui);
-        Text::new(s.tool.label()).role(TypeRole::BodyStrong).show(ui);
-        let hint = match s.tool {
+    let (w, h) = s.mat_area();
+    let count = if s.preview && !s.laser.active { s.cut_filter.shapes(&s.doc).count() } else { s.doc.shapes.len() };
+    let (subject, hint) = if s.laser.active {
+        ("Laser".to_owned(), "381 × 305 mm bed. Select shapes, Shift adds more.".to_owned())
+    } else if s.preview {
+        ("Cut Preview".to_owned(), format!("{w:.1} × {h:.1} mm cut area. Red lines show cut paths."))
+    } else {
+        (s.tool.label().to_owned(), match s.tool {
             Tool::Select => "Click a shape or drag to select. Shift adds to the selection.",
             Tool::Pan => "Drag to pan. Scroll to zoom.",
             Tool::Points => "Drag a point to move it. Click an edge to add a point. Press V to select.",
             Tool::Text => "Click on the page to place text.",
             Tool::Freehand => "Drag to draw. Hold Shift to close the path. Press V to select.",
             _ => "Drag on the page to draw. Hold Shift for equal sides.",
-        };
-        Text::new(hint).elide(Elide::End).shade(Shade::Muted).show(ui);
-    });
-    if submit && !s.command.trim().is_empty() {
-        let entered = std::mem::take(&mut s.command);
-        s.note.clear();
-        match parse(&entered) {
-            Some(Command::Tool(tool)) => s.choose_tool(tool),
-            Some(Command::View(action)) => s.run(action),
-            Some(Command::Undo) => s.doc.undo(),
-            Some(Command::Redo) => s.doc.redo(),
-            None => {
-                s.note = "Enter a tool name, trace, fit, zoom, grid, snap, front, forward, backward, back, group, ungroup, undo or redo.".into();
-                return;
-            }
-        }
-
-    }
-}
-
-pub(super) fn status_bar(ui: &mut Ui, s: &mut Studio) {
-    let count = if s.laser.active { s.doc.shapes.len() } else if s.preview { s.cut_filter.shapes(&s.doc).count() } else { s.doc.shapes.len() };
-    let zoom = s.view.zoom() as f64 / crate::canvas::POINTS_PER_MM * 100.0;
-    let (w, h) = s.mat_area();
-    let mut snap = s.view.snap > 0.0;
-    let info = if !s.note.is_empty() && s.note != s.machine_state() {
-        s.note.clone()
-    } else if s.laser.active {
-        "381 × 305 mm  ·  Select on the bed. Shift adds shapes.".into()
-    } else if s.preview {
-        format!("{w:.1} × {h:.1} mm cut area")
-    } else {
-        format!("{}    {}", s.paper.label(), s.paper.summary())
+        }.to_owned())
     };
-    Bar::new("Status", BarKind::Status)
+    let info = if !s.note.is_empty() && s.note != s.machine_state() { s.note.clone() } else { hint };
+    let mut entry_text = std::mem::take(&mut s.command);
+    let mut clear = false;
+    let state = &*s;
+    let mut travel = s.laser.travel;
+    Bar::new("Status", BarKind::Options)
         .trailing(|ui, _| {
-            if s.agents.enabled() && !s.preview {
-                Button::command(Action::Agents).painted(s.agents.status()).variant(Variant::GHOST).show(ui);
+            if state.agents.enabled() && !state.preview {
+                Button::command(Action::Agents).painted(state.agents.status()).variant(Variant::GHOST).show(ui);
                 Divider::vertical().show(ui);
             }
-            if let Some((x, y)) = s.view.pointer {
-                let cursor = if !s.preview && s.paper.inches() {
+            if state.preview && !state.laser.active {
+                Text::new(format!("{}  ·  {}", state.machine().name(), state.machine_state())).shade(Shade::Muted).show(ui);
+                Divider::vertical().show(ui);
+            }
+            Text::new(if count == 1 { "1 shape".into() } else { format!("{count} shapes") }).shade(Shade::Muted).show(ui);
+            if let Some((x, y)) = state.view.pointer {
+                let cursor = if !state.preview && state.paper.inches() {
                     format!("X {:.3}   Y {:.3} in", x / 25.4, y / 25.4)
                 } else {
                     format!("X {x:.1}   Y {y:.1} mm")
                 };
-                Text::new(cursor).role(TypeRole::Mono).show(ui);
                 Divider::vertical().show(ui);
+                Text::new(cursor).role(TypeRole::Mono).show(ui);
             }
-            ToggleButton::new("Grid", Bind::bound(&mut s.view.show_grid)).variant(Variant::GHOST).show(ui);
-            if !s.preview { ToggleButton::new("Snap 1 mm", Bind::bound(&mut snap)).variant(Variant::GHOST).show(ui); }
-            Divider::vertical().show(ui);
-            Text::new(format!("{zoom:.0}%")).role(TypeRole::Mono).show(ui);
         })
         .show(ui, |ui, _| {
-            Text::new(if count == 1 { "1 shape".into() } else { format!("{count} shapes") }).show(ui);
-            Divider::vertical().show(ui);
-            Text::new(info.clone()).shade(Shade::Muted).elide(Elide::End).show(ui);
+            let entry = TextField::new("Command", Bind::bound(&mut entry_text))
+                .placeholder("Type a command")
+                .tooltip("Tool name, design, cut preview, laser, trace, fit, zoom in, zoom out, grid, snap, front, forward, backward, back, group, ungroup, undo or redo")
+                .width_chars(22)
+                .submits()
+                .show(ui);
+            submit |= entry.submitted;
+            clear |= entry.escaped;
+            if state.laser.active {
+                Switch::new(Bind::bound(&mut travel)).label("Travel").show(ui);
+            }
+            Text::new(subject.clone()).role(TypeRole::BodyStrong).show(ui);
+            Text::new(info.clone()).elide(Elide::End).shade(Shade::Muted).show(ui);
         });
-    s.view.snap = if snap { 1.0 } else { 0.0 };
+    s.laser.travel = travel;
+    s.command = if clear { String::new() } else { entry_text };
+    if submit && !s.command.trim().is_empty() {
+        let entered = std::mem::take(&mut s.command);
+        s.note.clear();
+        match parse(&entered) {
+            // Drawing and undo belong to Design, as their menus do.
+            Some(Command::Tool(_) | Command::Undo | Command::Redo) if s.preview => s.note = "Switch to Design to use that command.".into(),
+            Some(Command::Tool(tool)) => s.choose_tool(tool),
+            Some(Command::View(action)) => s.run(action),
+            Some(Command::Undo) => s.doc.undo(),
+            Some(Command::Redo) => s.doc.redo(),
+            None => s.note = "Enter a tool name, trace, fit, zoom, grid, snap, front, forward, backward, back, group, ungroup, undo or redo.".into(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -583,7 +691,8 @@ mod tests {
         for name in [
             "new_file", "app_window", "folder_open", "save", "cameo_print", "scissors", "copy", "cameo_paste", "undo", "redo",
             "rect_dashed", "cameo_deselect", "palette", "zoom_out", "zoom_in", "maximize_2", "square_plus", "trash",
-            "flip_horizontal", "flip_vertical", "image", "scan_line", "ruler",
+            "flip_horizontal", "flip_vertical", "image", "scan_line", "ruler", "home", "plus", "pencil", "flame", "import", "layers",
+            "refresh", "sampler", "square", "file", "grid", "snap", "sun", "moon", "chevron_left", "close",
         ] {
             assert!(craft::ui::primitives::has_icon(&icon(name)), "{name}");
         }
@@ -621,7 +730,7 @@ mod tests {
         assert!(!enabled(&mut s, EditCommands::Cut));
         assert!(!enabled(&mut s, EditCommands::Paste));
         s.run(Action::New);
-        assert!(!s.file_prompt_pending());
+        assert!(!s.file_prompt_pending() && s.tabs.len() == 2 && s.doc.shapes.is_empty());
     }
 
     #[test]

@@ -9,12 +9,13 @@ use super::{Doc, Kind, Mat, Studio};
 use crate::laser_setup::Op;
 use cameo_laser::{Geometry, ImageMode, Mode, Operation, Plan, Profile};
 use craft::egui::Ui;
+use craft::theme::Variant;
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Arrangement, Button};
 use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::Entry;
 use craft::ui::contract::{Bind, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
-use craft::ui::display::{Elide, Text};
+use craft::ui::display::Text;
 use craft::ui::form::FieldGroup;
 use craft::ui::layout_components::Row;
 use craft::ui::notices::Notice;
@@ -33,7 +34,7 @@ pub(super) struct State {
     pending: Option<(u64, bool)>,
     message: Option<Result<String, String>>,
     current: Option<u64>,
-    travel: bool,
+    pub(super) travel: bool,
     revision: Option<u64>,
     result: Option<Result<Plan, String>>,
     cuts: HashSet<u64>,
@@ -227,20 +228,15 @@ pub(super) fn toolbar(ui: &mut Ui, s: &mut Studio) {
     if s.laser.busy() {
         return usb::toolbar(ui, s);
     }
-    Text::new("Falcon A1  ·  10 W  ·  Experimental").role(TypeRole::BodyStrong).show(ui);
-    craft::ui::display::Divider::vertical().show(ui);
-    Button::command(super::chrome::Action::Save).show(ui);
-    if Button::new("Undo").enabled(s.doc.can_undo()).show(ui).clicked() {
+    // The laser shares the page's history, while Design's own shortcuts rest.
+    let press = |ui: &mut Ui, glyph, label: &'static str, enabled| Button::new(label).icon(super::icon(glyph)).arrangement(Arrangement::Stacked)
+        .variant(Variant::GHOST).enabled(enabled).show(ui).clicked();
+    if press(ui, "undo", "Undo", s.doc.can_undo()) {
         s.doc.undo();
     }
-    if Button::new("Redo").enabled(s.doc.can_redo()).show(ui).clicked() {
+    if press(ui, "redo", "Redo", s.doc.can_redo()) {
         s.doc.redo();
     }
-}
-
-pub(super) fn legend(ui: &mut Ui, s: &mut Studio) {
-    Switch::new(Bind::bound(&mut s.laser.travel)).label("Travel").show(ui);
-    Text::new("Red cuts   ·   Blue marks   ·   Dashed travel   ·   Teal selection").elide(Elide::End).show(ui);
 }
 
 fn choose(ui: &mut Ui, s: &mut Studio) {
