@@ -109,6 +109,8 @@ pub(super) enum Action {
     Agents,
     #[command(label = "Experimental features…")]
     Experiments,
+    #[command(label = "Check for updates…")]
+    Updates,
     #[command(label = "About Cameo Craft")]
     About,
     #[command(label = "Redo", edit = "redo", default = "Cmd+Y")]
@@ -226,7 +228,7 @@ impl Studio {
         if self.tabs.start && !self.tabs.allows_on_start(action) { return; }
         if self.laser.busy() && !matches!(action, Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid) { return; }
         if self.preview && !matches!(action, Action::New | Action::Open | Action::RecoverDrafts | Action::Start | Action::CloseTab | Action::NextTab | Action::PreviousTab
-            | Action::NewWindow | Action::About | Action::Experiments | Action::Design | Action::Preview | Action::Laser | Action::Setup
+            | Action::NewWindow | Action::About | Action::Experiments | Action::Updates | Action::Design | Action::Preview | Action::Laser | Action::Setup
             | Action::ZoomIn | Action::ZoomOut | Action::Fit | Action::Grid | Action::Reset | Action::Print | Action::SaveSheet | Action::Save | Action::SaveAs) {
             return;
         }
@@ -281,6 +283,7 @@ impl Studio {
             Action::Snap => self.view.snap = if self.view.snap > 0.0 { 0.0 } else { 1.0 },
             Action::Agents => self.reveal = Some(super::Panel::Agents),
             Action::Experiments => self.experiments.open = !self.cutting && !self.laser.busy(),
+            Action::Updates => self.check_for_updates(),
             Action::About => {
                 self.dialogs_host.open(crate::about::dialog());
             }
@@ -374,6 +377,7 @@ impl Studio {
 pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     let dark = s.env.mode == ModeChoice::Dark;
     let mut toggle = false;
+    let mut update = false;
     let mut run = None;
     let mut events = vec![];
     let faces = s.tab_faces();
@@ -409,6 +413,13 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
                 }
             },
             |ui, _| {
+                if let Some(alert) = s.updates.alert() {
+                    update = if width >= 900.0 {
+                        Button::new(alert).icon(icon("import")).variant(Variant::PRIMARY).size(craft::theme::ControlSize::Sm).show(ui).clicked()
+                    } else {
+                        IconButton::new(icon("import")).label(alert).tooltip(alert).show(ui).clicked()
+                    };
+                }
                 let (glyph, label) = if dark { ("sun", "Use light theme") } else { ("moon", "Use dark theme") };
                 toggle |= IconButton::new(icon(glyph)).label(label).tooltip(label).show(ui).clicked();
             },
@@ -432,6 +443,10 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     }
     if let Some(action) = run && !busy {
         s.run(action);
+        ui.ctx().request_repaint();
+    }
+    if update && !busy && s.dialogs_host.is_empty() {
+        s.show_update();
         ui.ctx().request_repaint();
     }
     if toggle {

@@ -72,6 +72,31 @@ button returns to **Start** without closing anything. Tabs share the
 clipboard, the connected cutters and the material presets. You can’t change
 tabs while the cutter or the laser is running.
 
+## Updates
+
+When Cameo Craft opens, it asks GitHub for the latest release. If there is a
+newer one, a notice offers **Update now** or **Skip for now**. Tick **Don’t
+show this notice when Cameo Craft opens** to keep the notice away from then on.
+The app checks again every six hours while it is open. A later find only lights
+**Update available** in the title bar, which stays there with the notice off.
+**Help → Check for updates** asks right away. Clear the checkbox there, when an
+update is available, to bring the notice back.
+
+**Update now** downloads the package for your computer, checks it against the
+SHA-256 checksum GitHub publishes for it, and makes sure the new version starts
+before replacing the old one. Choose **Restart now**, or keep working and
+restart later. Restarting asks about unsaved designs first and opens your saved
+projects again. On Linux and Windows only the program file changes, so the
+guides and examples beside it stay as they are.
+
+A copy can’t replace itself when it was built from source, sits in a folder you
+can’t write to, or runs from the Mac’s Downloads folder without having been
+moved to Applications. The notice then says why and opens the download page.
+A notarized Mac app only accepts an update signed by the same developer.
+
+The check sends GitHub the app’s name and version, and nothing about you or
+your designs. Without a connection the app works as before.
+
 ## Design and print
 
 The strip under the title bar starts with the three workspaces: **Design**,
@@ -622,6 +647,11 @@ and attach all five files to the draft before publishing.
 Manual runs leave releases unchanged. Publishing an empty release starts
 an automatic build that uses ad hoc signatures for macOS. The workflow
 keeps existing packages when the release already has `SHA256SUMS.txt`.
+
+Installed copies look for the four package names above in the latest release,
+so keep the names and the `Cameo Craft` folder inside them. A copy hears about
+a release once its own package is attached. Notarized Mac copies refuse an ad
+hoc package, so publish with the signed ones or replace them soon after.
 
 ## Window controls
 

@@ -132,6 +132,11 @@ impl Studio {
         self.ask.is_some() || self.dialogs.as_ref().is_some_and(|d| d.is_open() || d.queued() > 0)
     }
 
+    /// A save that closes a design or the window when it is done.
+    pub(super) fn saving_before_close(&self) -> bool {
+        self.files.after_save.is_some()
+    }
+
     pub(super) fn file_prompt_pending(&self) -> bool {
         self.files.pending.is_some() || self.files.error.is_some()
     }
@@ -187,6 +192,7 @@ impl Studio {
                     self.files.pending = Some(Next::Close);
                 } else {
                     self.files.close = self.retire_all_drafts();
+                    if self.files.close { self.arrange_restart(); }
                 }
             }
         }

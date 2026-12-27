@@ -1,6 +1,7 @@
 //! One studio per OS process. Craft's visible root owns its event loop, close
 //! policy and native menu. A sibling stays usable even if the first root exits.
 use craft::egui;
+use std::ffi::OsString;
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -35,7 +36,7 @@ impl Windows {
 
     pub fn poll(&mut self, ctx: &egui::Context, light: bool) -> io::Result<()> {
         if std::mem::take(&mut self.requested) {
-            let mut command = launch_command(&std::env::current_exe()?, light, cfg!(target_os = "macos"));
+            let mut command = launch_command(&crate::update::exe()?, light, cfg!(target_os = "macos"), &[SECOND.into()]);
             let errors = self.errors.0.clone();
             let ctx = ctx.clone();
             // Reap the child off the UI thread. On macOS this waits for the
@@ -76,25 +77,34 @@ fn claim(dir: &Path) -> io::Result<Slot> {
 
 // Ask Launch Services for a fresh instance of this exact bundle. Using the
 // bundle ID could open a different installed version. Also support cargo run.
-fn mac_bundle(exe: &Path) -> Option<&Path> {
+pub(super) fn mac_bundle(exe: &Path) -> Option<&Path> {
     let bundle = exe.ancestors().nth(3)?;
     (bundle.extension()? == "app" && exe == bundle.join("Contents/MacOS/cameo-craft")).then_some(bundle)
 }
 
-fn launch_command(exe: &Path, light: bool, macos: bool) -> Command {
-    // Never replay a project path, --connect or --mcp from the first window.
+/// Tells a new window that the user has already been greeted.
+pub(super) const SECOND: &str = "--second-window";
+
+/// The updated app, with the saved projects that were open.
+pub(super) fn restart_command(exe: &Path, light: bool, projects: &[PathBuf]) -> Command {
+    let projects: Vec<OsString> = projects.iter().map(|path| std::path::absolute(path).unwrap_or_else(|_| path.clone()).into()).collect();
+    launch_command(exe, light, cfg!(target_os = "macos"), &projects)
+}
+
+fn launch_command(exe: &Path, light: bool, macos: bool, args: &[OsString]) -> Command {
+    // Never replay --connect or --mcp from the first window.
+    let args = light.then(|| "--light".into()).into_iter().chain(args.iter().cloned());
     let mut command = if macos && let Some(bundle) = mac_bundle(exe) {
         let mut open = Command::new("/usr/bin/open");
         open.arg("-n").arg(bundle);
-        if light {
-            open.args(["--args", "--light"]);
+        let mut args = args.peekable();
+        if args.peek().is_some() {
+            open.arg("--args").args(args);
         }
         open
     } else {
         let mut app = Command::new(exe);
-        if light {
-            app.arg("--light");
-        }
+        app.args(args);
         app
     };
     #[cfg(unix)]
@@ -160,18 +170,21 @@ mod tests {
     }
 
     #[test]
-    fn launch_forwards_only_the_appearance() {
+    fn launch_forwards_the_appearance_and_named_files_only() {
         let path = Path::new("Cameo Craft/cameo-craft");
-        let cmd = launch_command(path, false, false);
+        let cmd = launch_command(path, false, false, &[]);
         assert_eq!(cmd.get_program(), path);
         assert_eq!(cmd.get_args().count(), 0);
-        assert!(launch_command(path, true, false).get_args().eq(["--light"]));
+        assert!(launch_command(path, true, false, &[]).get_args().eq(["--light"]));
         let app = Path::new("/Applications/Cameo Craft.app");
         let bin = app.join("Contents/MacOS/cameo-craft");
-        let open = launch_command(&bin, true, true);
+        let open = launch_command(&bin, true, true, &[]);
         assert_eq!(open.get_program(), "/usr/bin/open");
         assert!(open.get_args().eq(["-n", "/Applications/Cameo Craft.app", "--args", "--light"]));
-        assert!(launch_command(&bin, false, true).get_args().eq(["-n", "/Applications/Cameo Craft.app"]));
-        assert_eq!(launch_command(path, false, true).get_program(), path);
+        assert!(launch_command(&bin, false, true, &[]).get_args().eq(["-n", "/Applications/Cameo Craft.app"]));
+        assert_eq!(launch_command(path, false, true, &[]).get_program(), path);
+        let files = ["/tmp/A b.cameo".into()];
+        assert!(launch_command(path, true, false, &files).get_args().eq(["--light", "/tmp/A b.cameo"]));
+        assert!(launch_command(&bin, false, true, &files).get_args().eq(["-n", "/Applications/Cameo Craft.app", "--args", "/tmp/A b.cameo"]));
     }
 }

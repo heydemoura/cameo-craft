@@ -848,9 +848,11 @@ dependencies = [
  "postcard",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "winit",
+ "zip",
 ]
 
 [[package]]

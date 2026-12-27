@@ -31,6 +31,13 @@ egui = { workspace = true }
 eframe = { workspace = true }
 winit = { workspace = true }
 
+# Releases are a tar.gz on Linux and a ZIP on Windows. macOS brings its own ditto.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+
 # Finder double-clicks, Open With and Dock drops arrive as Apple events.
 [target.'cfg(target_os = "macos")'.dependencies]
 craft = { workspace = true, features = ["platform-apple-events"] }
