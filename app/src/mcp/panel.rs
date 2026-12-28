@@ -11,7 +11,7 @@ use craft::ui::style::TypeRole;
 use serde_json::json;
 
 fn config() -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::update::exe().map_err(|e| e.to_string())?;
     let command = exe.to_str().ok_or("The application path is not valid Unicode.")?;
     Ok(json!({"mcpServers":{"cameo-craft":{"command":command,"args":["--mcp"]}}}).to_string())
 }

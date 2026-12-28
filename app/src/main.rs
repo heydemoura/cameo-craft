@@ -51,6 +51,7 @@ mod trace_canvas;
 mod start;
 mod svg_io;
 mod tabs;
+mod update;
 mod weed;
 mod windows;
 
@@ -276,6 +277,7 @@ struct Studio {
     windows: windows::Windows,
     untitled: Option<windows::Slot>,
     tabs: tabs::Tabs,
+    updates: update::Updates,
     start: start::Start,
     command_states: Tracked<CommandStates>,
     view: View,
@@ -401,6 +403,7 @@ impl Studio {
             windows: windows::Windows::default(),
             untitled: None,
             tabs: tabs::Tabs::default(),
+            updates: update::Updates::default(),
             start: start::Start::default(),
             command_states: Tracked::new(CommandStates::new()),
             view: View::default(),
@@ -1866,6 +1869,7 @@ impl ShellApp for Studio {
         self.dialogs_host.run(ui);
         let _ = self.dialogs_host.take::<craft::ui::patterns::form_dialogs::HostedAbout>();
         self.recovery_ui(ui);
+        self.update_ui(ui);
         self.autosave(&ctx);
         self.cancel_edit_on_escape(&ctx);
         // Escape left over by dialogs, fields and an active canvas tool closes one group level.
@@ -1886,8 +1890,10 @@ const WINDOW_ICON: &[u8] = include_bytes!("../assets/icon/mac-256.png");
 #[cfg(not(target_os = "macos"))]
 const WINDOW_ICON: &[u8] = include_bytes!("../assets/icon/icon-256.png");
 
+const APP_ID: &str = "br.app.playbot.cameo-craft";
+
 fn window_spec() -> AppSpec {
-    let spec = AppSpec::new("br.app.playbot.cameo-craft", "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]))
+    let spec = AppSpec::new(APP_ID, "Cameo Craft", Defaults::new([1360.0, 860.0], [960.0, 640.0]))
         .icon(WINDOW_ICON);
     // The native window and AppShell must agree on who draws and handles the title bar.
     let frame = policy::decide_for(Prefix::new("CAMEO"), spec.shell_info.backend, policy::TitleBarPref::Integrated);
@@ -1910,6 +1916,8 @@ fn main() {
         }
         return;
     }
+    // Asked before an update can move the file.
+    let _ = update::exe();
     chrome::register_icons();
     // The intake exists before the event loop so the Apple event that launched
     // the app (a Finder double-click) is caught; it wakes the UI once the UI exists.
@@ -1935,6 +1943,9 @@ fn main() {
         studio.tabs.empty = studio.open_args.is_empty();
         studio.tabs.start = studio.tabs.empty;
         studio.init_recovery();
+        if let Some(root) = dirs::data_local_dir() {
+            studio.updates.watch(ctx, root.join("Cameo Craft"), std::env::args_os().any(|arg| arg == windows::SECOND));
+        }
         if std::env::args_os().any(|arg| arg == "--light") {
             studio.env = look::appearance(craft::theme::Mode::Light);
         }
@@ -1945,6 +1956,7 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     }
+    update::restart_if_asked();
 }
 
 #[cfg(test)]

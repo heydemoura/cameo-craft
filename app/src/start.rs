@@ -196,7 +196,7 @@ fn rail(ui: &mut Ui, s: &mut Studio, at: egui::Rect) {
             let groups: [&[(&str, Action)]; 3] = [
                 &[("New", Action::New), ("Open", Action::Open), ("Recover drafts", Action::RecoverDrafts)],
                 &[("Save", Action::Save), ("Save as", Action::SaveAs), ("Print", Action::Print), ("Close", Action::CloseTab)],
-                &[("New window", Action::NewWindow), ("Experimental features", Action::Experiments), ("About Cameo Craft", Action::About)],
+                &[("New window", Action::NewWindow), ("Experimental features", Action::Experiments), ("Check for updates", Action::Updates), ("About Cameo Craft", Action::About)],
             ];
             for (at, group) in groups.into_iter().enumerate() {
                 // Nothing to save, print or close before a design is open.

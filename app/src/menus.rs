@@ -79,7 +79,7 @@ fn model(preview: bool) -> MenuBar {
     view.extend([Separator, item(Action::NextTab), item(Action::PreviousTab), Separator, item(Action::Reset)]);
     if !preview { view.extend([Separator, item(Action::Agents)]); }
     menus.push(Menu::new("View", view).role(MenuRole::View));
-    menus.push(Menu::new("Help", vec![item(Action::Experiments), Separator, item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
+    menus.push(Menu::new("Help", vec![item(Action::Experiments), item(Action::Updates), Separator, item(Action::About).role(ItemRole::About)]).role(MenuRole::Help));
     MenuBar::new(menus)
 }
 

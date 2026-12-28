@@ -154,7 +154,7 @@ impl Tabs {
     pub(super) fn allows_on_start(&self, action: Action) -> bool {
         match action {
             Action::New | Action::NewWindow | Action::Open | Action::RecoverDrafts | Action::Start | Action::Import
-            | Action::Experiments | Action::About | Action::NextTab | Action::PreviousTab => true,
+            | Action::Experiments | Action::Updates | Action::About | Action::NextTab | Action::PreviousTab => true,
             Action::Save | Action::SaveAs | Action::Print | Action::CloseTab => !self.empty,
             _ => false,
         }

@@ -7,7 +7,7 @@ Silhouette CAMEO 5 Alpha over Bluetooth LE or a CAMEO 2 over USB
 
 [Project guide](README.md) · [Roadmap](ROADMAP.md) · [Manual test checklist](EXPERIMENTAL.md)
 
-This guide covers Cameo Craft 0.6.0. Open **Help → Experimental features**
+This guide covers Cameo Craft 0.7.0. Open **Help → Experimental features**
 to see which workflows still need manual verification. The checklist includes
 the manual checks for roadmap items 01–12 and the new tools below.
 
@@ -18,6 +18,12 @@ the manual checks for roadmap items 01–12 and the new tools below.
 - Each design opens in its own tab with its own undo history, zoom and
   workspace. Copy and paste between tabs.
 - Closing a tab or the window asks about unsaved work first.
+
+## Updates
+
+- [Cameo Craft tells you about new releases](README.md#updates) when it opens
+  and installs them for you. Skip the notice, or turn it off and use the
+  title bar’s **Update available** button when you like.
 
 ## Open and save artwork
 
