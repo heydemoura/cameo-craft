@@ -7,7 +7,7 @@ use craft::behavior::kurbo::Rect;
 use crate::arrange::nesting::first_fit;
 use crate::doc::{Channel, Contour, Doc, Kind, Output, Pt, Rgb, bounds, inside};
 use crate::materials::Preset;
-use crate::{Job, JobMat, Studio, cut_plan};
+use crate::{Job, Studio, cut_plan};
 
 pub(super) struct Options {
     pub channel: Option<Channel>,
@@ -98,12 +98,12 @@ pub(super) struct Batch {
     pub(super) stopped: bool,
     pub(super) version: u64,
     revision: u64,
-    mat: JobMat,
+    area: (f64, f64),
 }
 
 impl Batch {
     pub(super) fn current(&self, s: &Studio) -> bool {
-        self.revision == s.doc.revision && self.mat == s.machine().setup.mat && !s.marks.enabled
+        self.revision == s.doc.revision && self.area == s.mat_area() && !s.marks.enabled
     }
 
     pub(super) fn sheet(&self) -> &Sheet {
@@ -154,7 +154,7 @@ impl Studio {
             return;
         }
         self.batch.error = None;
-        match build(&self.doc, setup.mat, self.marks.enabled, options, setup.mirror) {
+        match build(&self.doc, self.mat_area(), self.marks.enabled, options, setup.mirror) {
             Ok(batch) => {
                 self.confirm = None;
                 self.checked_setup = false;
@@ -267,7 +267,7 @@ fn pieces(doc: &Doc, options: &Options, presets: &mut Vec<Preset>) -> Result<Vec
     Ok(items)
 }
 
-fn build(doc: &Doc, mat: JobMat, registered: bool, options: &Options, mirror: bool) -> Result<Batch, String> {
+fn build(doc: &Doc, area: (f64, f64), registered: bool, options: &Options, mirror: bool) -> Result<Batch, String> {
     if registered {
         return Err("Registered sheets use their printed positions. Use Send to machine for each sheet.".into());
     }
@@ -289,7 +289,7 @@ fn build(doc: &Doc, mat: JobMat, registered: bool, options: &Options, mirror: bo
             Vec::new()
         }).push(piece);
     }
-    let (w, h) = mat.area_mm();
+    let (w, h) = area;
     let page = Rect::new(0.0, 0.0, w, h).inflate(-3.0, -3.0);
     let mut sheets = Vec::new();
     let mut budget = 20_000_000;
@@ -351,7 +351,7 @@ fn build(doc: &Doc, mat: JobMat, registered: bool, options: &Options, mirror: bo
     }
     Ok(Batch {
         sheets, selected: 0, highlight: None, inside_first: options.inside_first,
-        stopped: false, version: 0, revision: doc.revision, mat,
+        stopped: false, version: 0, revision: doc.revision, area,
     })
 }
 
@@ -411,6 +411,7 @@ fn inside_first(paths: &mut Vec<Contour>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JobMat;
     use crate::doc::Shape;
     use crate::machine::{Cmd, Event, test_link};
     use crate::Conn;
@@ -438,7 +439,7 @@ mod tests {
     fn two_colours_overflow_four_mats_with_every_grouped_copy_and_hole() {
         let doc = design();
         let options = Options { copies: Some(2.0), ..Options::default() };
-        let plan = build(&doc, JobMat::M12x12, false, &options, false).unwrap();
+        let plan = build(&doc, JobMat::M12x12.area_mm(), false, &options, false).unwrap();
         assert_eq!(plan.sheets.len(), 4);
         assert_eq!(plan.remaining(), 4);
         assert_eq!(plan.sheets.iter().flat_map(|sheet| sheet.pieces.iter().cloned()).collect::<Vec<_>>(),
@@ -449,18 +450,18 @@ mod tests {
             assert_eq!(bounds(&sheet.paths[1..2]), Some(((3., 3.), (173., 173.))));
             assert_ne!(sheet.paths[2].first(), sheet.paths[2].last());
         }
-        assert!(build(&doc, JobMat::M12x12, true, &options, false).is_err());
+        assert!(build(&doc, JobMat::M12x12.area_mm(), true, &options, false).is_err());
         let saved_settings = crate::machines::Setup { force: 17.0, ..Default::default() };
         let saved = Preset::from_setup("Workshop vinyl".into(), crate::materials::Profile::AlphaAutoBlade, saved_settings);
         let options = Options {
             split_material: true, assignments: HashMap::from([(RED, saved.clone()), (BLUE, saved.clone())]),
             ..Options::default()
         };
-        let plan = build(&doc, JobMat::M12x12, false, &options, false).unwrap();
+        let plan = build(&doc, JobMat::M12x12.area_mm(), false, &options, false).unwrap();
         assert!(plan.sheets.iter().all(|sheet| sheet.preset.as_ref() == Some(&saved)));
         let mut incompatible_group = design();
         incompatible_group.shapes[2].fill = None;
-        assert!(build(&incompatible_group, JobMat::M12x12, false, &options, false).is_err());
+        assert!(build(&incompatible_group, JobMat::M12x12.area_mm(), false, &options, false).is_err());
     }
 
     #[test]

@@ -10,6 +10,8 @@ description = "Drive a Silhouette CAMEO 5 Alpha over BLE or CAMEO 2 over USB"
 default = ["ble"]
 ble = ["dep:btleplug", "dep:tokio", "dep:futures", "dep:uuid"]
 usb = ["dep:nusb"]
+# Cricut Maker over classic Bluetooth
+cricut = ["dep:aes", "dep:getrandom", "dep:dbus", "dep:libc", "dep:windows-sys", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
 gui = ["ble", "dep:eframe", "dep:rfd"]
 
 [[bin]]
@@ -20,6 +22,10 @@ required-features = ["gui"]
 [[example]]
 name = "scan_probe"
 required-features = ["ble"]
+
+[[example]]
+name = "cricut_probe"
+required-features = ["cricut"]
 
 [dependencies]
 anyhow = "1"
@@ -32,3 +38,17 @@ futures = { version = "0.3", optional = true }
 uuid = { version = "1", optional = true }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 rfd = { version = "0.17", optional = true }
+aes = { version = "0.9", optional = true }
+getrandom = { version = "0.4", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = { version = "0.9", optional = true }
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Devices_Bluetooth", "Win32_Foundation", "Win32_Networking_WinSock"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", optional = true }
+objc2-io-bluetooth = { version = "0.3", optional = true }

@@ -3,6 +3,7 @@
 
 use anyhow::{Context as _, ensure};
 use cameo5a::ble::{self, Cancel, Cancelled, Cutter, Progress};
+use cameo5a::cricut;
 use cameo5a::job::{self, Contour, Settings};
 use cameo5a::protocol::{Esc, Status, parse_holders, tool_name};
 use cameo5a::usb;
@@ -19,6 +20,7 @@ use tokio::sync::mpsc as tmpsc;
 pub enum Target {
     Usb(usb::Device),
     Bluetooth(ble::Device),
+    Cricut(cricut::Device),
 }
 
 impl Target {
@@ -30,11 +32,12 @@ impl Target {
         match self {
             Self::Usb(d) => &d.id,
             Self::Bluetooth(d) => &d.id,
+            Self::Cricut(d) => &d.id,
         }
     }
 
     pub fn same_device(&self, other: &Self) -> bool {
-        self.is_usb() == other.is_usb() && self.id() == other.id()
+        std::mem::discriminant(self) == std::mem::discriminant(other) && self.id() == other.id()
     }
 
     // Each window opens its own handle. Keep the empty file in place so a
@@ -42,7 +45,7 @@ impl Target {
     fn reserve_in(&self, dir: &Path) -> anyhow::Result<File> {
         std::fs::create_dir_all(dir).context("Couldn't create the machine lock folder")?;
         // Transport IDs can contain path separators and other reserved characters.
-        let transport = if self.is_usb() { "usb" } else { "bluetooth" };
+        let transport = match self { Self::Usb(_) => "usb", Self::Bluetooth(_) => "bluetooth", Self::Cricut(_) => "cricut" };
         let mut key = DefaultHasher::new();
         self.id().hash(&mut key);
         let path = dir.join(format!("{transport}-{:016x}.lock", key.finish()));
@@ -72,6 +75,16 @@ pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
         match usb::discover() {
             Ok(found) => devices.extend(found.into_iter().map(Target::Usb)),
             Err(e) => warnings.push(format!("USB scan failed. {e}")),
+        }
+        match cricut::paired() {
+            Ok(found) => devices.extend(found.into_iter().map(Target::Cricut)),
+            // The search below reports a missing or switched-off radio.
+            Err(e) if cfg!(target_os = "macos") => warnings.push(format!("Cricut search failed. {e:#}")),
+            Err(_) => {}
+        }
+        // Lets the whole flow be tried without a machine.
+        if std::env::var_os("CAMEO_PRETEND_CRICUT").is_some() {
+            devices.push(Target::Cricut(cricut::sim::device()));
         }
         let hint = remembered_cutter().and_then(|p| std::fs::read_to_string(p).ok());
         match runtime().and_then(|rt| rt.block_on(ble::discover(5, hint.as_deref()))) {
@@ -108,6 +121,7 @@ pub enum Cmd {
     Stop,
     ReadMarks(job::Registration),
     Cut { contours: Vec<Contour>, settings: Settings, registration: Option<job::Registration> },
+    Cricut { contours: Vec<Contour>, options: cricut::Options },
 }
 
 pub struct Link {
@@ -175,12 +189,15 @@ impl Link {
 }
 
 fn machine_error(e: anyhow::Error) -> String {
+    // Says whether anything had already moved.
+    if e.is::<cricut::Cancelled>() { return e.to_string(); }
     if e.is::<Cancelled>() { "Stopped".to_string() } else { format!("{e:#}") }
 }
 
 enum Session {
     Bluetooth(Cutter),
     Usb(usb::Cutter),
+    Cricut(cricut::Cutter),
 }
 
 impl Session {
@@ -195,6 +212,10 @@ impl Session {
                 let model = c.model().to_owned();
                 Ok((Self::Usb(c), model, vec![]))
             }
+            Target::Cricut(d) => {
+                let key = cricut_key().transpose()?;
+                Ok((Self::Cricut(cricut::Cutter::connect(&d.id, key.as_ref())?), d.name.clone(), vec![]))
+            }
         }
     }
 
@@ -202,6 +223,7 @@ impl Session {
         match self {
             Self::Bluetooth(c) => &c.cancel,
             Self::Usb(c) => &c.cancel,
+            Self::Cricut(c) => &c.cancel,
         }
     }
 
@@ -209,6 +231,7 @@ impl Session {
         match self {
             Self::Bluetooth(c) => c.status().await,
             Self::Usb(c) => c.status(),
+            Self::Cricut(c) => c.status(),
         }
     }
 
@@ -227,6 +250,7 @@ impl Session {
                 ensure!(registration.is_none(), "Four-mark jobs require a CAMEO 5 Alpha.");
                 c.run_job(settings, contours, |done, total| send(Event::Progress { done, total }))
             }
+            Self::Cricut(_) => anyhow::bail!("This job was prepared for another cutter."),
             Self::Bluetooth(c) => {
                 let plan = match registration {
                     Some(reg) => job::build_registered(settings, contours, reg),
@@ -268,19 +292,37 @@ async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &Atomic
                             cutter.close().await;
                             return Ok(());
                         }
-                        Some(Cmd::Stop) => if let Session::Bluetooth(c) = &mut cutter {
-                            match c.stop().await {
+                        Some(Cmd::Stop) => {
+                            let stopped = match &mut cutter {
+                                Session::Bluetooth(c) => c.stop().await,
+                                Session::Cricut(c) => c.stop(),
+                                Session::Usb(_) => continue,
+                            };
+                            match stopped {
                                 Ok(()) => send(Event::Note("Stop sent".into())),
                                 Err(e) => send(Event::Note(format!("Stop failed: {e:#}"))),
                             }
-                        },
+                        }
+                        Some(Cmd::Cricut { contours, options }) => {
+                            let result = match &mut cutter {
+                                Session::Cricut(c) => c.run_job(&options, &contours, |step| send(match step {
+                                    cricut::Step::WaitingForGo => Event::Note("Press Go on the machine to start.".into()),
+                                    cricut::Step::Sent { done, total } => Event::Progress { done, total },
+                                    cricut::Step::Finishing => Event::Progress { done: 1, total: 1 },
+                                })),
+                                _ => Err(anyhow::anyhow!("This job was prepared for another cutter.")),
+                            };
+                            cutter.cancel().store(false, Ordering::SeqCst);
+                            send(Event::JobDone(result.map_err(machine_error)));
+                            tick.reset_immediately();
+                        }
                         Some(Cmd::ReadMarks(reg)) => {
                             let result = match &mut cutter {
                                 Session::Bluetooth(c) => {
                                     send(Event::ReadingMarks);
                                     c.read_marks(reg).await.map_err(machine_error)
                                 }
-                                Session::Usb(_) => Err("Four-mark jobs require a CAMEO 5 Alpha.".into()),
+                                _ => Err("Four-mark jobs require a CAMEO 5 Alpha.".into()),
                             };
                             cutter.cancel().store(false, Ordering::SeqCst);
                             send(Event::ScanDone(result));
@@ -322,6 +364,32 @@ async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &Atomic
         }
         opened = again.ok_or_else(|| lost.context("Lost the Bluetooth connection"))?;
     }
+}
+
+fn cricut_key_file() -> anyhow::Result<std::path::PathBuf> {
+    Ok(dirs::data_local_dir().context("Couldn't find the local app data folder")?.join("Cameo Craft/cricut-key"))
+}
+
+/// The machine key the person typed in, if any. The app ships without one.
+pub fn cricut_key() -> Option<anyhow::Result<cricut::Key>> {
+    let text = std::fs::read_to_string(cricut_key_file().ok()?).ok()?;
+    Some(cricut::Key::parse(&text).context("The saved machine key is damaged. Enter it again"))
+}
+
+/// Saved for this account only, never in projects or logs.
+pub fn save_cricut_key(key: &cricut::Key) -> anyhow::Result<()> {
+    let path = cricut_key_file()?;
+    std::fs::create_dir_all(path.parent().expect("inside the data folder"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        File::options().write(true).create(true).truncate(false).mode(0o600).open(&path)?;
+    }
+    std::fs::write(&path, key.to_hex()).context("Couldn't save the machine key")
+}
+
+pub fn forget_cricut_key() -> anyhow::Result<()> {
+    std::fs::remove_file(cricut_key_file()?).context("Couldn't remove the machine key")
 }
 
 // Use the peripheral identifier assigned by this Mac. It is only a lookup
