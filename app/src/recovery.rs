@@ -1,11 +1,12 @@
 //! Window-owned local drafts. Only a project snapshot goes into a draft.
 
-use std::fs::{self, File, TryLockError};
+use crate::sys::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use crate::sys::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
+use crate::sys::Instant;
 
 use craft::egui::{self, Ui};
 use craft::i18n::AgeStyle;
@@ -16,7 +17,12 @@ use serde::{Deserialize, Serialize};
 use crate::{Doc, Studio, paper::Paper, project, regmarks::RegMarks};
 
 /// Projects the Start page remembers.
-const RECENT: usize = 24;
+const RECENT: usize = if cfg!(target_arch = "wasm32") {
+    // In a browser this list is the only way to a kept project.
+    usize::MAX
+} else {
+    24
+};
 const INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -46,6 +52,7 @@ impl Draft {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(reason)?;
         let dir = root.join(format!("{:032x}", u128::from_ne_bytes(bytes)));
+        #[cfg_attr(not(unix), expect(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -55,7 +62,7 @@ impl Draft {
         builder.create(&dir).map_err(reason)?;
         let draft = Self::acquire(dir).map_err(reason)?.ok_or("The new draft is already in use.")?;
         let metadata = serde_json::to_vec(origin).map_err(reason)?;
-        craft::atomic::atomic_write(&draft.dir.join("origin.json"), &metadata).map_err(reason)?;
+        crate::sys::atomic::atomic_write(&draft.dir.join("origin.json"), &metadata).map_err(reason)?;
         Ok(draft)
     }
 
@@ -64,7 +71,7 @@ impl Draft {
     }
 
     fn available(&self) -> bool {
-        !self.dir.join("retired").exists() && self.contents().is_file()
+        !crate::sys::exists(&self.dir.join("retired")) && crate::sys::is_file(&self.contents())
     }
 
     fn origin(&self) -> Result<Origin, String> {
@@ -75,7 +82,7 @@ impl Draft {
     fn retire(&self) -> Result<(), String> {
         // A queued write may still finish. A durable marker hides the draft
         // even if the process exits before the writer makes its final cleanup.
-        craft::atomic::atomic_write(&self.dir.join("retired"), b"").map_err(reason)?;
+        crate::sys::atomic::atomic_write(&self.dir.join("retired"), b"").map_err(reason)?;
         self.retired.store(true, Ordering::Release);
         Ok(())
     }
@@ -129,14 +136,14 @@ fn candidates(root: &Path) -> Result<Vec<Candidate>, String> {
             continue;
         }
         let Ok(Some(draft)) = Draft::acquire(entry.path()) else { continue };
-        if draft.dir.join("retired").exists() {
+        if crate::sys::exists(&draft.dir.join("retired")) {
             // A process interrupted after committing the discard may
             // leave its retired data. No live writer holds this lease.
             draft.retired.store(true, Ordering::Release);
             continue;
         }
         if !draft.available() { continue; }
-        if let (Ok(origin), Ok(time)) = (draft.origin(), fs::metadata(draft.contents()).and_then(|meta| meta.modified())) {
+        if let (Ok(origin), Ok(time)) = (draft.origin(), fs::metadata(&draft.contents()).and_then(|meta| meta.modified())) {
             result.push(Candidate { key, origin, time });
         }
     }
@@ -177,7 +184,11 @@ impl Active {
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Recent {
+    #[cfg(not(target_arch = "wasm32"))]
     path: std::ffi::OsString,
+    // serde has no OsString for a page.
+    #[cfg(target_arch = "wasm32")]
+    path: String,
     saved: Option<SystemTime>,
 }
 
@@ -219,7 +230,9 @@ impl Recovery {
     }
 
     pub fn record(&self, path: &Path, saved: Option<SystemTime>) -> Result<(), String> {
-        let path = std::path::absolute(path).map_err(reason)?.into_os_string();
+        let path = crate::sys::absolute(path).map_err(reason)?.into_os_string();
+        #[cfg(target_arch = "wasm32")]
+        let path = path.to_string_lossy().into_owned();
         self.edit_recent(|recent| {
             recent.retain(|entry| entry.path != path);
             recent.insert(0, Recent { path, saved });
@@ -257,7 +270,7 @@ impl Recovery {
         let mut recent = read_recent(&index)?;
         edit(&mut recent);
         let bytes = serde_json::to_vec(&recent).map_err(reason)?;
-        craft::atomic::atomic_write(&index, &bytes).map_err(reason)
+        crate::sys::atomic::atomic_write(&index, &bytes).map_err(reason)
     }
 
     pub(super) fn check(&self, key: &str) -> Result<(), String> {
@@ -285,7 +298,7 @@ impl Recovery {
 
 impl Studio {
     pub(super) fn init_recovery(&mut self) {
-        if let Some(root) = dirs::data_local_dir() {
+        if let Some(root) = crate::sys::data_dir() {
             self.recovery = Recovery::at(root.join("Cameo Craft"));
             self.recovery.request = Some(true);
         }
@@ -367,7 +380,7 @@ impl Studio {
                 return;
             }
         };
-        let age = |time: SystemTime| SystemTime::now().duration_since(time).unwrap_or_default();
+        let age = |time: SystemTime| crate::sys::now().duration_since(time).unwrap_or_default();
         let env = Env::of(ui);
         let documents = list.iter().map(|item| {
             let saved = item.origin.saved.map_or_else(|| "Never saved.".to_owned(), |time| {

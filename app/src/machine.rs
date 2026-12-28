@@ -8,7 +8,7 @@ use cameo5a::job::{self, Contour, Settings};
 use cameo5a::protocol::{Esc, Status, parse_holders, tool_name};
 use cameo5a::usb;
 use craft::egui::Context;
-use std::fs::{File, TryLockError};
+use crate::sys::fs::{File, TryLockError};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,7 +43,7 @@ impl Target {
     // Each window opens its own handle. Keep the empty file in place so a
     // concurrent opener never locks a different file while this one is held.
     fn reserve_in(&self, dir: &Path) -> anyhow::Result<File> {
-        std::fs::create_dir_all(dir).context("Couldn't create the machine lock folder")?;
+        crate::sys::fs::create_dir_all(dir).context("Couldn't create the machine lock folder")?;
         // Transport IDs can contain path separators and other reserved characters.
         let transport = match self { Self::Usb(_) => "usb", Self::Bluetooth(_) => "bluetooth", Self::Cricut(_) => "cricut" };
         let mut key = DefaultHasher::new();
@@ -66,10 +66,26 @@ pub struct Scan {
     pub warnings: Vec<String>,
 }
 
-/// No connections or motion while looking. Either transport can be absent.
+/// The browser shows its own list, so a scan finds the one cutter picked there.
+#[cfg(target_arch = "wasm32")]
 pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    wasm_bindgen_futures::spawn_local(async move {
+        let scan = match ble::discover(0, None).await {
+            Ok(found) => Scan { devices: found.into_iter().map(Target::Bluetooth).collect(), warnings: vec![] },
+            Err(e) => Scan { devices: vec![], warnings: vec![format!("{e:#}")] },
+        };
+        let _ = tx.send(scan);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// No connections or motion while looking. Either transport can be absent.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
+    let (tx, rx) = mpsc::channel();
+    crate::sys::thread::spawn(move || {
         let mut devices = Vec::new();
         let mut warnings = Vec::new();
         match usb::discover() {
@@ -86,7 +102,7 @@ pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
         if std::env::var_os("CAMEO_PRETEND_CRICUT").is_some() {
             devices.push(Target::Cricut(cricut::sim::device()));
         }
-        let hint = remembered_cutter().and_then(|p| std::fs::read_to_string(p).ok());
+        let hint = remembered_cutter().and_then(|p| crate::sys::fs::read_to_string(p).ok());
         match runtime().and_then(|rt| rt.block_on(ble::discover(5, hint.as_deref()))) {
             Ok(found) => devices.extend(found.into_iter().map(Target::Bluetooth)),
             Err(e) => {
@@ -133,6 +149,7 @@ pub struct Link {
     closing: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
 }
@@ -142,13 +159,25 @@ impl Link {
         let (tx, rx) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
         let requested = closing.clone();
-        std::thread::spawn(move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        let failed = (tx.clone(), ctx.clone());
+        let run = async move {
             let send = |e: Event| {
                 let _ = tx.send(e);
                 ctx.request_repaint();
             };
-            let result = runtime().and_then(|rt| rt.block_on(worker(target, &send, &requested)));
+            let result = worker(target, &send, &requested).await;
             send(Event::Disconnected(result.err().map(|e| format!("{e:#}"))));
+        };
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(run);
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::spawn(move || match runtime() {
+            Ok(rt) => rt.block_on(run),
+            Err(e) => {
+                let _ = failed.0.send(Event::Disconnected(Some(format!("{e:#}"))));
+                failed.1.request_repaint();
+            }
         });
         Link { tx: None, rx, cancel: None, closing }
     }
@@ -271,7 +300,7 @@ impl Session {
 async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &AtomicBool) -> anyhow::Result<()> {
     // Own the cutter from the first handshake through all reconnect attempts.
     // Leaving this worker (including on error) releases the OS lock.
-    let data = dirs::data_local_dir().context("Couldn't find the local app data folder")?;
+    let data = crate::sys::data_dir().context("Couldn't find the local app data folder")?;
     let _reservation = target.reserve_in(&data.join("Cameo Craft").join("machines"))?;
     let mut opened = Session::open(&target).await.context("Couldn't connect")?;
     loop {
@@ -283,7 +312,7 @@ async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &Atomic
         // A cut queued during a failed poll must never run after reconnect.
         let (tx, mut rx) = tmpsc::unbounded_channel();
         send(Event::Connected { model, holders, tx, cancel: cutter.cancel().clone() });
-        let mut tick = tokio::time::interval(Duration::from_secs(2));
+        let mut tick = clock::interval(Duration::from_secs(2));
         let lost = loop {
             tokio::select! {
                 cmd = rx.recv() => {
@@ -355,7 +384,7 @@ async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &Atomic
         send(Event::Connecting);
         let mut again = None;
         for _ in 0..3 {
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            clock::sleep(Duration::from_secs(2)).await;
             if closing.load(Ordering::SeqCst) { return Ok(()); }
             if let Ok(ok) = Session::open(&target).await {
                 again = Some(ok);
@@ -367,29 +396,29 @@ async fn worker(target: Target, send: &(impl Fn(Event) + Sync), closing: &Atomic
 }
 
 fn cricut_key_file() -> anyhow::Result<std::path::PathBuf> {
-    Ok(dirs::data_local_dir().context("Couldn't find the local app data folder")?.join("Cameo Craft/cricut-key"))
+    Ok(crate::sys::data_dir().context("Couldn't find the local app data folder")?.join("Cameo Craft/cricut-key"))
 }
 
 /// The machine key the person typed in, if any. The app ships without one.
 pub fn cricut_key() -> Option<anyhow::Result<cricut::Key>> {
-    let text = std::fs::read_to_string(cricut_key_file().ok()?).ok()?;
+    let text = crate::sys::fs::read_to_string(cricut_key_file().ok()?).ok()?;
     Some(cricut::Key::parse(&text).context("The saved machine key is damaged. Enter it again"))
 }
 
 /// Saved for this account only, never in projects or logs.
 pub fn save_cricut_key(key: &cricut::Key) -> anyhow::Result<()> {
     let path = cricut_key_file()?;
-    std::fs::create_dir_all(path.parent().expect("inside the data folder"))?;
+    crate::sys::fs::create_dir_all(path.parent().expect("inside the data folder"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
         File::options().write(true).create(true).truncate(false).mode(0o600).open(&path)?;
     }
-    std::fs::write(&path, key.to_hex()).context("Couldn't save the machine key")
+    crate::sys::fs::write(&path, key.to_hex()).context("Couldn't save the machine key")
 }
 
 pub fn forget_cricut_key() -> anyhow::Result<()> {
-    std::fs::remove_file(cricut_key_file()?).context("Couldn't remove the machine key")
+    crate::sys::fs::remove_file(cricut_key_file()?).context("Couldn't remove the machine key")
 }
 
 // Use the peripheral identifier assigned by this Mac. It is only a lookup
@@ -406,7 +435,7 @@ async fn connect(id: &str) -> anyhow::Result<(Cutter, String, Vec<i64>)> {
     #[cfg(target_os = "macos")]
     let path = remembered_cutter();
     #[cfg(target_os = "macos")]
-    let hint = path.as_ref().and_then(|p| std::fs::read_to_string(p).ok());
+    let hint = path.as_ref().and_then(|p| crate::sys::fs::read_to_string(p).ok());
     let verbose = std::env::var_os("CAMEO_VERBOSE").is_some();
     let mut c = Cutter::connect_id(id, 10, verbose).await?;
     match identify(&mut c).await {
@@ -414,8 +443,8 @@ async fn connect(id: &str) -> anyhow::Result<(Cutter, String, Vec<i64>)> {
             #[cfg(target_os = "macos")]
             if let Some(path) = path && let Some(dir) = path.parent() {
                 let id = c.identifier();
-                if hint.as_deref().map(str::trim) != Some(&id) && std::fs::create_dir_all(dir).is_ok() {
-                    let _ = craft::atomic::atomic_write(&path, id.as_bytes());
+                if hint.as_deref().map(str::trim) != Some(&id) && crate::sys::fs::create_dir_all(dir).is_ok() {
+                    let _ = crate::sys::atomic::atomic_write(&path, id.as_bytes());
                 }
             }
             Ok((c, model, holders))
@@ -443,6 +472,38 @@ fn parse_model(reply: &[u8]) -> anyhow::Result<String> {
 
 pub fn holder_name(holders: &[i64]) -> &'static str {
     tool_name(holders.first().copied().unwrap_or(0))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time as clock;
+
+/// The parts of `tokio::time` used above, on the page's clock.
+#[cfg(target_arch = "wasm32")]
+mod clock {
+    use crate::sys::Instant;
+    use std::time::Duration;
+
+    pub use cameo5a::ble::sleep;
+
+    pub struct Interval {
+        every: Duration,
+        next: Instant,
+    }
+
+    pub fn interval(every: Duration) -> Interval {
+        Interval { every, next: Instant::now() }
+    }
+
+    impl Interval {
+        pub async fn tick(&mut self) {
+            sleep(self.next.saturating_duration_since(Instant::now())).await;
+            self.next = Instant::now() + self.every;
+        }
+
+        pub fn reset_immediately(&mut self) {
+            self.next = Instant::now();
+        }
+    }
 }
 
 #[cfg(test)]

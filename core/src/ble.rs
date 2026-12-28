@@ -1,22 +1,45 @@
-//! BLE transport (btleplug: macOS CoreBluetooth, Linux BlueZ, Windows WinRT).
+//! BLE transport (btleplug: macOS CoreBluetooth, Linux BlueZ, Windows WinRT;
+//! Web Bluetooth in the browser).
 
 use crate::job::{self, Job, Mat, Registration};
 use crate::protocol::{self, hex, Esc, Status, ETX};
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use anyhow::Context;
+use anyhow::{anyhow, bail, Result};
+#[cfg(not(target_arch = "wasm32"))]
 use btleplug::api::{Central, CharPropFlags, Characteristic, Manager as _, Peripheral as _, ScanFilter, WriteType};
 #[cfg(target_os = "macos")]
 use btleplug::api::{CentralState, RetrievePeripheralsOptions};
+#[cfg(not(target_arch = "wasm32"))]
 use btleplug::platform::{Adapter, Manager, Peripheral};
+#[cfg(not(target_arch = "wasm32"))]
 use futures::StreamExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
-use tokio::time::{sleep, timeout, Instant};
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time::{sleep, sleep_until, timeout, Instant};
+#[cfg(not(target_arch = "wasm32"))]
 use uuid::Uuid;
 
+#[cfg(not(target_arch = "wasm32"))]
 mod discovery;
-pub use discovery::{discover, Device};
+#[cfg(not(target_arch = "wasm32"))]
+pub use discovery::discover;
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub use web::{discover, sleep};
+#[cfg(target_arch = "wasm32")]
+use web::{sleep_until, timeout, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    /// Pass this host-local identifier unchanged to [`Cutter::connect_id`].
+    pub id: String,
+    pub name: String,
+}
 
 /// Device replies for a mat configuration check, without a cutting job.
 #[derive(Debug)]
@@ -26,10 +49,12 @@ pub struct MatReport {
     pub units: Vec<u8>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn uuid(s: &str) -> Uuid {
     Uuid::parse_str(s).expect("static uuid")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn matches_name(filter: Option<&str>, local: Option<&str>, advertised: Option<&str>) -> bool {
     [local, advertised].into_iter().flatten().any(|name| match filter {
         Some(needle) => name.to_lowercase().contains(&needle.to_lowercase()),
@@ -37,10 +62,12 @@ fn matches_name(filter: Option<&str>, local: Option<&str>, advertised: Option<&s
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn matches_id(selected: Option<&str>, id: &str) -> bool {
     selected.is_none_or(|target| id == target)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 async fn open_adapter() -> Result<Adapter> {
     let manager = bounded(Duration::from_secs(10), "opening Bluetooth", Manager::new()).await??;
     let adapter = bounded(Duration::from_secs(10), "listing adapters", manager.adapters())
@@ -102,7 +129,10 @@ pub enum Progress {
 }
 
 enum Transport {
+    #[cfg(not(target_arch = "wasm32"))]
     Bluetooth { dev: Peripheral, write_char: Characteristic },
+    #[cfg(target_arch = "wasm32")]
+    Web(web::Link),
     #[cfg(test)]
     Simulated(mpsc::UnboundedSender<Vec<u8>>),
 }
@@ -115,6 +145,7 @@ pub struct Cutter {
     pub verbose: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Cutter {
     /// Find a CAMEO by its service or name, including existing links on macOS.
     pub async fn connect(name: Option<&str>, scan_secs: u64, verbose: bool) -> Result<Cutter> {
@@ -324,12 +355,17 @@ impl Cutter {
         let transport = Transport::Bluetooth { dev: dev.clone(), write_char };
         Ok(Cutter { transport, cancel: Cancel::default(), replies, status, verbose })
     }
+}
 
+impl Cutter {
     async fn write(&self, data: &[u8]) -> Result<()> {
         if self.verbose {
             eprintln!("-> {}", hex(data));
         }
         match &self.transport {
+            #[cfg(target_arch = "wasm32")]
+            Transport::Web(link) => bounded(Duration::from_secs(10), "writing", link.write(data)).await?,
+            #[cfg(not(target_arch = "wasm32"))]
             Transport::Bluetooth { dev, write_char } => {
                 bounded(Duration::from_secs(10), "writing", dev.write(write_char, data, WriteType::WithResponse))
                     .await?
@@ -575,6 +611,12 @@ impl Cutter {
 
     pub async fn disconnect(self) -> Result<()> {
         match self.transport {
+            #[cfg(target_arch = "wasm32")]
+            Transport::Web(link) => {
+                link.close();
+                Ok(())
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             Transport::Bluetooth { dev, .. } => {
                 bounded(Duration::from_secs(3), "disconnecting", dev.disconnect()).await?.map_err(Into::into)
             }
@@ -599,7 +641,7 @@ async fn registration_reply(
         }
         tokio::select! {
             biased;
-            _ = tokio::time::sleep_until(deadline) => bail!("Registration timed out. Check all four marks and reload the mat."),
+            _ = sleep_until(deadline) => bail!("Registration timed out. Check all four marks and reload the mat."),
             chunk = replies.recv() => {
                 let chunk = chunk.ok_or_else(|| anyhow!("Lost the connection while reading registration marks."))?;
                 if !SUCCESS[received..].starts_with(&chunk) {

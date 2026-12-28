@@ -44,6 +44,9 @@ pub(super) struct Card {
 impl Card {
     pub(super) fn new(path: PathBuf, opened: Option<SystemTime>) -> Self {
         let name = path.file_stem().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+        #[cfg(target_arch = "wasm32")]
+        let folder = crate::sys::place(&path).to_owned();
+        #[cfg(not(target_arch = "wasm32"))]
         let folder = path.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         Self { path, name, folder, opened }
     }
@@ -94,9 +97,9 @@ impl Start {
         let paths: Vec<PathBuf> = self.cards.iter().map(|card| card.path.clone()).collect();
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        self.checking = std::thread::Builder::new().name("recent-projects".into()).spawn(move || {
+        self.checking = crate::sys::thread::Builder::new().name("recent-projects".into()).spawn(move || {
             let found = paths.into_iter().map(|path| {
-                let found = match std::fs::metadata(&path) {
+                let found = match crate::sys::fs::metadata(&path) {
                     Ok(meta) => Found::Here(meta.modified().ok()),
                     // An unreachable drive is not a deleted file.
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => Found::Missing,
@@ -306,12 +309,12 @@ fn recent(ui: &mut Ui, s: &mut Studio) {
                 let Some(card) = shown.iter().find(|card| &card.path == path) else { return Tile::new("") };
                 let missing = found.get(path) == Some(&Found::Missing);
                 let age = card.opened.map(|time| {
-                    env.relative_age(SystemTime::now().duration_since(time).unwrap_or_default().as_secs(), AgeStyle::Short)
+                    env.relative_age(crate::sys::now().duration_since(time).unwrap_or_default().as_secs(), AgeStyle::Short)
                 });
                 let detail = [Some(card.folder.clone()).filter(|folder| !folder.is_empty()), age].into_iter().flatten().collect::<Vec<_>>().join("  ·  ");
                 let drawn = &drawn;
                 let key = path.clone();
-                let mut tile = Tile::new(card.name.clone()).detail(detail).tooltip(card.path.display().to_string())
+                let mut tile = Tile::new(card.name.clone()).detail(detail).tooltip(crate::sys::shown(&card.path))
                     .thumb(ThumbAspect::new(16, 10), move |cx, rect| {
                         if !pictures.paint_cell(cx, rect.shrink(8.0), drawn, &key, None) {
                             let side = cx.style_cx().tokens.size.icon.lg;
@@ -333,12 +336,18 @@ fn recent(ui: &mut Ui, s: &mut Studio) {
             }
         }
     });
+    // In a browser the list may hold the only copy.
+    #[cfg(target_arch = "wasm32")]
+    let remove = remove.filter(|path| crate::sys::discard(path));
     if let Some(path) = remove {
         match s.recovery.forget(&path) {
             Ok(()) => s.start.cards.retain(|card| card.path != path),
             Err(error) => s.note = format!("Couldn’t update the recent projects. {error}"),
         }
     } else if let Some(path) = open {
+        #[cfg(target_arch = "wasm32")]
+        crate::sys::open_recent(path);
+        #[cfg(not(target_arch = "wasm32"))]
         s.open_project(path);
     }
 }

@@ -28,6 +28,7 @@ mod machine;
 mod machines;
 mod materials;
 mod menus;
+#[cfg_attr(target_arch = "wasm32", path = "web/mcp.rs")]
 mod mcp;
 mod about;
 mod arrange;
@@ -38,6 +39,7 @@ mod regmarks;
 mod print_sheet;
 mod print_scale;
 mod paper;
+#[cfg_attr(target_arch = "wasm32", path = "web/printing.rs")]
 mod printing;
 mod project;
 mod replicate;
@@ -50,9 +52,13 @@ mod trace;
 mod trace_canvas;
 mod start;
 mod svg_io;
+#[cfg_attr(target_arch = "wasm32", path = "web/sys.rs")]
+mod sys;
 mod tabs;
+#[cfg_attr(target_arch = "wasm32", path = "web/update.rs")]
 mod update;
 mod weed;
+#[cfg_attr(target_arch = "wasm32", path = "web/windows.rs")]
 mod windows;
 
 use cameo5a::job::{Mat as JobMat, Settings, supports_registration};
@@ -62,7 +68,7 @@ use craft::behavior::IconId;
 use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, Permissions, SplitSize, Workspace};
 use craft::behavior::flow::Axis;
 use craft::behavior::placement::Defaults;
-use craft::dialogs::{Answer, Dialogs, FileDialog, Wake};
+use crate::sys::dialogs::{Answer, Dialogs, FileDialog, Wake};
 use craft::egui::{self, Ui};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
@@ -94,7 +100,9 @@ use machine::{Cmd, Event, Link};
 use std::path::PathBuf;
 use trace::TraceMode;
 use std::sync::Arc;
-use craft::platform::open::{FileIntake, Intake};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::platform::open::FileIntake;
+use craft::platform::open::Intake;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::PlainData)]
 enum Panel {
@@ -254,7 +262,7 @@ struct Studio {
     cut_filter: CutFilter,
     paper: paper::Paper,
     other_view: View,
-    print_job: Option<std::thread::JoinHandle<Result<String, String>>>,
+    print_job: Option<crate::sys::thread::JoinHandle<Result<String, String>>>,
     sheet_problem: Option<String>,
     review: review::Review,
     slots: Tracked<Vec<ToolSlot<Tool>>>,
@@ -301,6 +309,8 @@ struct Studio {
     dialogs: Option<Dialogs<Ask>>,
     /// `--connect`: connect to the cutter on the first frame
     auto_connect: bool,
+    #[cfg(target_arch = "wasm32")]
+    fonts_chosen: sys::fonts::Chosen,
     /// The installed font families, for the text font picker (filled on first use).
     font_entries: Vec<Entry<String>>,
     curve_gesture: Option<craft::behavior::GestureId>,
@@ -427,6 +437,8 @@ impl Studio {
             dialogs: None,
             auto_connect: std::env::args().any(|a| a == "--connect"),
             curve_gesture: None,
+            #[cfg(target_arch = "wasm32")]
+            fonts_chosen: Default::default(),
             font_entries: {
                 text::warm_up();
                 vec![]
@@ -575,7 +587,7 @@ impl Studio {
         let snapshot = self.doc.scratch();
         let (marks, cuts) = (self.marks, self.print_cut_lines);
         self.note = if save { "Preparing PDF…" } else { "Preparing to print…" }.into();
-        self.print_job = Some(std::thread::spawn(move || {
+        self.print_job = Some(crate::sys::thread::spawn(move || {
             let bytes = print_sheet::sheet_pdf(&snapshot, &marks, w, h, cuts);
             #[cfg(target_os = "macos")]
             if save {
@@ -916,7 +928,7 @@ impl Studio {
         let placed = match placed {
             Ok(p) => p,
             Err(e) => {
-                self.note = format!("Couldn't open {}: {e:#}", path.display());
+                self.note = format!("Couldn't open {}: {e:#}", sys::shown(&path));
                 return;
             }
         };
@@ -951,14 +963,14 @@ impl Studio {
     fn save_sheet(&mut self, path: PathBuf) {
         let (w, h) = self.paper.area();
         match print_sheet::write_pdf_opts(&self.doc, &self.marks, w, h, &path, self.print_cut_lines) {
-            Ok(()) => self.note = format!("Saved the print sheet to {}", path.display()),
+            Ok(()) => self.note = format!("Saved the print sheet to {}", sys::shown(&path)),
             Err(e) => self.report_sheet_problem(format!("Couldn't save the print sheet. {e}")),
         }
     }
 
     fn save_scale_check(&mut self, path: PathBuf) {
         let result = print_sheet::scale_check(self.paper.area()).and_then(|pdf| {
-            craft::atomic::atomic_write(&path, &pdf).map_err(|error| error.to_string())
+            crate::sys::atomic::atomic_write(&path, &pdf).map_err(|error| error.to_string())
         });
         match result {
             Ok(()) => self.note = "Scale check saved. Print at actual size and measure both sides.".into(),
@@ -967,7 +979,7 @@ impl Studio {
     }
 
     fn save_photo_grid(&mut self, path: PathBuf) {
-        match craft::atomic::atomic_write(&path, &print_sheet::photo_grid()) {
+        match crate::sys::atomic::atomic_write(&path, &print_sheet::photo_grid()) {
             Ok(()) => self.note = "Calibration grid saved. Print at actual size and measure both sides.".into(),
             Err(reason) => self.report_sheet_problem(format!("Couldn’t save the calibration grid. {reason}")),
         }
@@ -1319,6 +1331,18 @@ fn text_fields(ui: &mut Ui, s: &mut Studio, spec: &text::TextSpec, edited: &mut 
     Field::new("Font").show(ui, |ui, _| {
         ComboBox::new("Font", Bind::bound(&mut t.family), fonts).show(ui);
     });
+    #[cfg(target_arch = "wasm32")]
+    {
+        if Button::new("Add a font…").show(ui).clicked() { s.fonts_chosen.choose(); }
+        match s.fonts_chosen.take() {
+            Some(Ok(family)) => {
+                t.family = family;
+                s.font_entries.clear();
+            }
+            Some(Err(why)) => s.note = why,
+            None => {}
+        }
+    }
     let names = text::styles(&t.family);
     // Selecting a saved shape must not reshape it with a fallback font
     // just because its original family isn't installed here.
@@ -1729,6 +1753,9 @@ impl ShellApp for Studio {
                 _ => {}
             }
         }
+        // The next frame shows the file picker. Browsers allow one only soon after a key or click.
+        #[cfg(target_arch = "wasm32")]
+        if self.ask.is_some() { sys::wake(); }
     }
 
     fn ui(&mut self, ui: &mut Ui) {
@@ -1801,8 +1828,12 @@ impl ShellApp for Studio {
             self.dialogs(&ctx).ask(dialog, ask);
         }
         // files dropped on the window open as designs
+        #[cfg(not(target_arch = "wasm32"))]
         let dropped: Vec<PathBuf> =
             ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        // The page reads them first and hands over its copies.
+        #[cfg(target_arch = "wasm32")]
+        let dropped = sys::take_incoming();
         for p in dropped {
             if self.prompt_pending() || self.file_busy() || self.recovery.showing() { break; }
             if self.preview && !self.tabs.start && !files::is_project(&p) {
@@ -1862,7 +1893,10 @@ impl ShellApp for Studio {
             ctx.request_repaint();
         }
         if let Some(d) = &mut self.dialogs {
+            #[cfg(not(target_arch = "wasm32"))]
             d.show_pending(None::<&winit::window::Window>);
+            #[cfg(target_arch = "wasm32")]
+            d.show_pending();
             let answers = d.take_answers();
             for (ask, answer) in answers {
                 ctx.request_repaint();
@@ -1911,6 +1945,8 @@ impl ShellApp for Studio {
         if self.print_job.is_some() || self.cutting || self.machines.working() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        #[cfg(target_arch = "wasm32")]
+        self.tend_page();
     }
 }
 
@@ -1931,6 +1967,43 @@ fn window_spec() -> AppSpec {
     spec.frame(frame)
 }
 
+/// The browser build: the same window on the page's canvas.
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    use eframe::wasm_bindgen::{JsCast as _, JsValue};
+    use eframe::web_sys::{HtmlCanvasElement, window};
+
+    wasm_bindgen_futures::spawn_local(async {
+        // The page's own handler tells the user what this throws.
+        let stop = |why: &str| eframe::wasm_bindgen::throw_val(js_sys::Error::new(why).into());
+        if let Err(error) = sys::start().await { stop(&error); }
+        let canvas = window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.get_element_by_id("app"))
+            .and_then(|element| element.dyn_into::<HtmlCanvasElement>().ok());
+        let Some(canvas) = canvas else { return stop("The page has no canvas") };
+        chrome::register_icons();
+        let make = |ctx: &egui::Context| {
+            sys::attach(ctx);
+            let mut studio = Studio::new();
+            look::install_fonts(ctx);
+            studio.untitled = studio.windows.number();
+            studio.tabs.empty = true;
+            studio.tabs.start = true;
+            studio.init_recovery();
+            if sys::prefers_light() { studio.env = look::appearance(craft::theme::Mode::Light); }
+            studio.menus.install(ctx);
+            studio
+        };
+        match craft::ui::shell::app::start_web(canvas, window_spec(), make).await {
+            // Dropping the runner would leave the app without its events.
+            Ok(runner) => std::mem::forget(runner),
+            Err(error) => eframe::wasm_bindgen::throw_val(JsValue::from(error)),
+        }
+    });
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn main() {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--experimental")) {
         print!("{}", experimental::checklist());
@@ -1978,7 +2051,7 @@ fn main() {
         studio.tabs.empty = studio.open_args.is_empty();
         studio.tabs.start = studio.tabs.empty;
         studio.init_recovery();
-        if let Some(root) = dirs::data_local_dir() {
+        if let Some(root) = crate::sys::data_dir() {
             studio.updates.watch(ctx, root.join("Cameo Craft"), std::env::args_os().any(|arg| arg == windows::SECOND));
         }
         if std::env::args_os().any(|arg| arg == "--light") {

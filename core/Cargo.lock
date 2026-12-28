@@ -645,6 +645,7 @@ dependencies = [
  "eframe",
  "futures",
  "getrandom",
+ "js-sys",
  "libc",
  "nusb",
  "objc2 0.6.5",
@@ -654,6 +655,9 @@ dependencies = [
  "tokio",
  "usvg",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
  "windows-sys 0.61.2",
 ]
 

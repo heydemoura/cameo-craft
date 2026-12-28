@@ -2,8 +2,8 @@
 //! can cost unsaved work. A successful save resumes an interrupted close, and
 //! cancelling a picker keeps the work.
 use super::{Ask, Doc, Shape, Studio, paper::Paper, project, regmarks::RegMarks};
-use craft::dialogs::Answer;
-use craft::platform::watch::FileStamp;
+use crate::sys::dialogs::Answer;
+use crate::sys::FileStamp;
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,7 @@ pub(super) struct Files {
     error: Option<String>,
     pub close: bool,
     #[cfg(target_os = "macos")]
-    picker: Option<std::thread::JoinHandle<Answer>>,
+    picker: Option<crate::sys::thread::JoinHandle<Answer>>,
     #[cfg(target_os = "macos")]
     laser_picker: bool,
 }
@@ -86,7 +86,7 @@ impl Studio {
     }
 
     fn remember(&mut self, path: PathBuf, stamp: FileStamp) {
-        self.files.saved_time = std::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
+        self.files.saved_time = crate::sys::fs::metadata(&path).and_then(|meta| meta.modified()).ok();
         self.files.recovered = None;
         self.files.path = Some(path);
         // Its number is free for the next blank design.
@@ -217,7 +217,7 @@ impl Studio {
                 self.note = format!("Opened {}", self.project_name());
                 self.record_recent();
             }
-            Err(e) => self.files.error = Some(format!("Couldn’t open {}. {e}", path.display())),
+            Err(e) => self.files.error = Some(format!("Couldn’t open {}. {e}", crate::sys::shown(&path))),
         }
     }
 
@@ -282,9 +282,9 @@ impl Studio {
         if !is_project(&path) {
             path.add_extension(project::EXT);
             // The picker only confirmed the exact path the user chose.
-            if path.exists() {
+            if crate::sys::exists(&path) {
                 self.keep_everything();
-                self.files.error = Some(format!("{} already exists. Choose that file explicitly to replace it.", path.display()));
+                self.files.error = Some(format!("{} already exists. Choose that file explicitly to replace it.", crate::sys::shown(&path)));
                 return;
             }
         }
@@ -298,7 +298,7 @@ impl Studio {
             }
             Err(e) => {
                 self.keep_everything();
-                self.files.error = Some(format!("Couldn’t save {}. {e}", path.display()));
+                self.files.error = Some(format!("Couldn’t save {}. {e}", crate::sys::shown(&path)));
             }
         }
     }
@@ -316,7 +316,7 @@ impl Studio {
             } else {
                 (self.save_name(), project::EXT, "Save Cameo Craft project")
             };
-            self.files.picker = Some(std::thread::spawn(move || {
+            self.files.picker = Some(crate::sys::thread::spawn(move || {
                 let script = r#"
                     const panel = $.NSSavePanel.savePanel
                     panel.title = argv[2]

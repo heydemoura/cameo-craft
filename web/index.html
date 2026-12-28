@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cameo Craft</title>
+<meta name="description" content="Design and cut on Silhouette CAMEO cutters, in the browser.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#343840">
+<meta name="color-scheme" content="dark light">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
+<link rel="apple-touch-icon" href="icons/icon-256.png">
+<link rel="modulepreload" href="@APP@/cameo-craft.js">
+<script>
+  // The app needs room. A narrow phone shows it smaller instead of cut off.
+  const fit = () => {
+    const sides = [screen.width, screen.height].sort((a, b) => a - b), wide = matchMedia("(orientation: portrait)").matches ? sides[0] : sides[1];
+    document.querySelector("meta[name=viewport]").content = wide < 720 ? "width=720, viewport-fit=cover" : "width=device-width, initial-scale=1, viewport-fit=cover";
+  };
+  fit();
+  matchMedia("(orientation: portrait)").addEventListener("change", fit);
+  // The loading screen opens in the tone the app last had here.
+  try { document.documentElement.dataset.tone = localStorage.getItem("cameo.tone") === "light" ? "light" : "dark"; } catch {}
+</script>
+<style>
+  @font-face { font-family: "Plex"; src: url("@APP@/plex.woff2") format("woff2"); font-display: swap; }
+  :root { --bg: #1f232b; --sheet: #2f343e; --line: #4a5160; --text: #dee2e8; --muted: #b4bbc8; --accent: #7fb2f4; --on: #14181f; }
+  :root[data-tone=light] { --bg: #eef1f5; --sheet: #fff; --line: #c3c9d3; --text: #262a32; --muted: #4a5564; --accent: #236ead; --on: #fff; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: var(--bg); }
+  body, button, input { font: 15px/1.5 "Plex", system-ui, sans-serif; color: var(--text); }
+  #app { position: fixed; inset: 0; width: 100%; height: 100%; height: 100dvh; display: block; outline: none; touch-action: none; }
+  #loading { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 20px; padding: 24px; background: var(--bg); text-align: center; }
+  #loading img { width: 88px; height: 88px; }
+  #loading p { margin: 0; max-width: 34em; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #bar { width: min(280px, 70vw); height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  #bar div { height: 100%; width: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left; }
+  button { min-height: 40px; padding: 0 16px; border: 1px solid var(--line); border-radius: 6px; background: transparent; cursor: pointer; }
+  button.main { border-color: var(--accent); background: var(--accent); color: var(--on); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #app:focus-visible { outline: none; }
+  [hidden] { display: none !important; }
+  dialog.ask { width: min(440px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--sheet); color: var(--text); }
+  dialog.ask::backdrop { background: #0008; }
+  dialog.ask h2 { margin: 0 0 16px; font-size: 17px; line-height: 1.3; }
+  dialog.ask label { display: block; margin-bottom: 4px; color: var(--muted); }
+  dialog.ask input { width: 100%; min-height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font-size: 16px; }
+  dialog.ask p { margin: 12px 0 0; color: var(--muted); }
+  dialog.ask p:empty { display: none; }
+  dialog.fonts ul { height: min(320px, 40dvh); margin: 12px 0 0; padding: 0; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 6px; }
+  dialog.fonts li button { width: 100%; border: 0; border-radius: 0; font-size: 18px; text-align: left; }
+  dialog.fonts li button:hover { background: var(--bg); }
+  dialog.ask form > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<canvas id="app" tabindex="0"></canvas>
+<div id="loading">
+  <img src="icons/icon-256.png" alt="">
+  <div id="bar" role="progressbar" aria-label="Loading Cameo Craft" aria-valuemin="0" aria-valuemax="100"><div></div></div>
+  <p id="said" role="status">Loading Cameo Craft…</p>
+  <button id="retry" type="button" class="main" hidden>Try again</button>
+</div>
+<noscript><p>Cameo Craft needs JavaScript.</p></noscript>
+<script type="module">
+  const SIZE = @SIZE@;
+  const $ = (id) => document.getElementById(id);
+  let stopped = false;
+  // Before the first frame this fills the loading screen. After it, the app has
+  // stopped for good, and drafts bring the work back.
+  const fail = (error) => {
+    if (stopped) return;
+    let loading = $("loading");
+    if (!loading) return;
+    stopped = true;
+    $("bar").hidden = true;
+    const why = String(error?.message ?? error).replace(/\.+$/, "");
+    $("said").textContent = !("WebAssembly" in window) || /webgl|webgpu|adapter|canvas/i.test(why)
+      ? `This browser can’t draw Cameo Craft: ${why}. Turn on graphics acceleration in its settings, or try another browser.`
+      : navigator.onLine === false ? "You’re offline, and this browser hasn’t kept Cameo Craft yet. Connect, then try again."
+      : `Cameo Craft couldn’t start: ${why}.`;
+    $("retry").hidden = false;
+  };
+  $("retry").onclick = () => location.reload();
+  addEventListener("error", (e) => fail(e.error ?? e.message));
+  addEventListener("unhandledrejection", (e) => fail(e.reason));
+  // The app calls this when it hits a bug it can't go on from.
+  window.cameoStopped = (why) => {
+    console.error(why);
+    if ($("loading")) return fail(new Error(why));
+    const dialog = Object.assign(document.createElement("dialog"), { className: "ask" });
+    dialog.innerHTML = `<form method="dialog"><h2>Cameo Craft has stopped</h2><p>Open it again to continue. It offers the drafts it kept.</p><p id="why"></p><div><button class="main">Open again</button></div></form>`;
+    dialog.querySelector("#why").textContent = why.split("\n")[0].slice(0, 300);
+    dialog.addEventListener("close", () => location.reload());
+    document.body.append(dialog);
+    dialog.showModal();
+  };
+
+  const draw = (got) => {
+    const part = Math.min(got / SIZE, 1), mb = (n) => (n / 1e6).toFixed(1);
+    $("bar").firstElementChild.style.transform = `scaleX(${part})`;
+    $("bar").setAttribute("aria-valuenow", Math.round(part * 100));
+    $("said").textContent = part < 1 ? `Loading Cameo Craft: ${mb(got)} of ${mb(SIZE)} MB` : "Starting…";
+  };
+  const started = import("./@APP@/cameo-craft.js");
+  const response = await fetch("@APP@/cameo-craft.pack");
+  if (!response.ok) throw new Error(`the server answered ${response.status}`);
+  let got = 0;
+  const counted = response.body.pipeThrough(new TransformStream({
+    transform(part, out) { got += part.byteLength; if ($("loading")) draw(got); out.enqueue(part); },
+  })).pipeThrough(new DecompressionStream("gzip"));
+  const app = await started;
+  await app.default({ module_or_path: new Response(counted, { headers: { "Content-Type": "application/wasm" } }) });
+</script>
+<script>
+  if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+</script>
+</body>
+</html>

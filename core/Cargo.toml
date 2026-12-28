@@ -8,7 +8,7 @@ description = "Drive a Silhouette CAMEO 5 Alpha over BLE or CAMEO 2 over USB"
 
 [features]
 default = ["ble"]
-ble = ["dep:btleplug", "dep:tokio", "dep:futures", "dep:uuid"]
+ble = ["dep:btleplug", "dep:tokio", "dep:futures", "dep:uuid", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-time"]
 usb = ["dep:nusb"]
 # Cricut Maker over classic Bluetooth
 cricut = ["dep:aes", "dep:getrandom", "dep:dbus", "dep:libc", "dep:windows-sys", "dep:objc2", "dep:objc2-foundation", "dep:objc2-io-bluetooth"]
@@ -31,15 +31,25 @@ required-features = ["cricut"]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 usvg = "0.48"
-nusb = { version = "0.2.9", optional = true }
-btleplug = { version = "0.13.6", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal"], optional = true }
+tokio = { version = "1", features = ["macros", "sync"], optional = true }
 futures = { version = "0.3", optional = true }
 uuid = { version = "1", optional = true }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
 rfd = { version = "0.17", optional = true }
 aes = { version = "0.9", optional = true }
 getrandom = { version = "0.4", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nusb = { version = "0.2.9", optional = true }
+btleplug = { version = "0.13.6", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "signal"], optional = true }
+
+# The browser build reaches the cutter through Web Bluetooth.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-time = { version = "1.1", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = { version = "0.9", optional = true }

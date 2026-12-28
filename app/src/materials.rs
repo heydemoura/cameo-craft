@@ -1,6 +1,6 @@
 //! Local material presets. Applying one updates a machine's working settings.
 
-use std::fs::{self, File};
+use crate::sys::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use craft::egui::Ui;
@@ -160,7 +160,7 @@ impl Library {
             _ => return Err("This preset changed in another window. Save a copy with a new name.".into()),
         }
         let bytes = serde_json::to_vec_pretty(&library).map_err(|error| error.to_string())?;
-        craft::atomic::atomic_write(path, &bytes).map_err(|error| error.to_string())?;
+        crate::sys::atomic::atomic_write(path, &bytes).map_err(|error| error.to_string())?;
         Ok(library)
     }
 }
@@ -194,7 +194,7 @@ impl Store {
 }
 
 fn path() -> Result<PathBuf, String> {
-    dirs::data_local_dir().map(|path| path.join("Cameo Craft/materials.json")).ok_or("Local app data is unavailable.".into())
+    crate::sys::data_dir().map(|path| path.join("Cameo Craft/materials.json")).ok_or("Local app data is unavailable.".into())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
