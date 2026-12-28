@@ -79,7 +79,11 @@ pub fn regular_of(names: &[String]) -> String {
 }
 
 pub fn default_family() -> String {
+    #[cfg(target_arch = "wasm32")]
+    return crate::sys::fonts::FIRST.into();
+    #[cfg(not(target_arch = "wasm32"))]
     let c = catalog();
+    #[cfg(not(target_arch = "wasm32"))]
     c.generic_family(Generic::SansSerif)
         .or_else(|| c.families().first().cloned())
         .unwrap_or_else(|| "Sans".into())

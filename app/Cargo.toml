@@ -12,24 +12,36 @@ description = "Design and cut studio for Silhouette CAMEO cutters, built on the 
 laser-motion = ["cameo-laser-usb/motion"]
 
 [dependencies]
-cameo-laser-usb = { path = "../laser-usb" }
-tempfile = "3"
 cameo-laser = { path = "../laser" }
 cameo5a = { workspace = true, features = ["ble", "usb", "cricut"] }
 anyhow = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
-craft = { workspace = true, features = ["atomic", "platform", "menu", "platform-clipboard-system"] }
+tokio = { version = "1", features = ["macros", "sync"] }
+craft = { workspace = true, features = ["platform", "menu"] }
 flate2 = "1"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
-dirs = "7"
 getrandom = "0.4"
 harfrust = "0.13"
 egui = { workspace = true }
 eframe = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cameo-laser-usb = { path = "../laser-usb" }
+craft = { workspace = true, features = ["atomic", "dialogs", "update", "platform-clipboard-system"] }
+dirs = "7"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 winit = { workspace = true }
+
+# The browser build. See web/README.md.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-time = "1.1"
 
 # Releases are a tar.gz on Linux and a ZIP on Windows. macOS brings its own ditto.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

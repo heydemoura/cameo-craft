@@ -27,6 +27,7 @@ is disabled by default. The examples use placeholder settings.
 [Included features](FEATURES.md) · [Roadmap](ROADMAP.md) · [Experimental checklist](EXPERIMENTAL.md) · [Competitor research](COMPETITORS.md)
 
 - `app/` contains the desktop app for drawing, printing, tracing and cutting.
+- `web/` builds the same app [for the browser](web/README.md).
 - `core/` — the `cameo5a` crate for USB and Bluetooth links, job building
   (overlap, mat bounds) and a CLI (`info`, `status`, `stop`, `cut`).
 

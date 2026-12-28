@@ -1,6 +1,7 @@
 //! One source for experimental labels, the Help list and the offline checklist.
 //! Adding an item here puts it in every list. An entry never grants device access.
 use craft::egui::{Ui, vec2};
+#[cfg(not(target_arch = "wasm32"))]
 use craft::platform::clipboard::{Clipboard, SystemClipboard, Written};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
@@ -130,6 +131,7 @@ pub(super) fn checklist() -> String {
 pub(super) struct Browser {
     pub(super) open: bool,
     area: Area,
+    #[cfg(not(target_arch = "wasm32"))]
     clipboard: Option<Clipboard>,
     copied: Option<bool>,
 }
@@ -187,8 +189,16 @@ impl Browser {
             .picked;
         if picked == Some(0) {
             // Keep ownership of the desktop clipboard even after closing the list.
-            let clipboard = self.clipboard.get_or_insert_with(|| Clipboard::new(SystemClipboard::new()));
-            self.copied = Some(matches!(clipboard.write_text(&checklist()), Ok(Written::Written)));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let clipboard = self.clipboard.get_or_insert_with(|| Clipboard::new(SystemClipboard::new()));
+                self.copied = Some(matches!(clipboard.write_text(&checklist()), Ok(Written::Written)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                ui.ctx().copy_text(checklist());
+                self.copied = Some(true);
+            }
             ui.ctx().request_repaint();
         }
         if !self.open {

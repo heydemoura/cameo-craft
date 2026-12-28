@@ -1,7 +1,7 @@
 //! A review is specific to the complete plan, the workspace and a single output.
 use super::*;
 use crate::Ask;
-use craft::dialogs::Answer;
+use crate::sys::dialogs::Answer;
 
 pub(super) fn confirm(ui: &mut Ui, s: &mut Studio) -> bool {
     let Some(plan) = s.laser.plan() else { return false };
@@ -129,6 +129,8 @@ pub(crate) fn answer(s: &mut Studio, answer: Answer) {
         }
         let data = reviewed(s)?;
         media::save(&path, data.as_bytes(), s.laser.card)?;
+        // The browser writes the file later, out of the app's sight.
+        if cfg!(target_arch = "wasm32") { return Ok(format!("Saved {}. Check it before you run it.", crate::sys::shown(&path))); }
         Ok(format!("Verified {} bytes in {}.", data.len(), path.display()))
     })();
     s.laser.checked = false;

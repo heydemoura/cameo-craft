@@ -3,7 +3,9 @@
 pub(super) mod export;
 mod grid;
 mod kerf;
+#[cfg_attr(target_arch = "wasm32", path = "../web/laser_media.rs")]
 mod media;
+#[cfg_attr(target_arch = "wasm32", path = "../web/laser_usb.rs")]
 mod usb;
 use super::{Doc, Kind, Mat, Studio};
 use crate::laser_setup::Op;

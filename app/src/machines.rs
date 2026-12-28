@@ -263,7 +263,8 @@ impl Studio {
 
     pub(super) fn find_machines(&mut self, ctx: &egui::Context, auto: bool) {
         if self.cutting || self.machines.working() { return; }
-        self.machines.auto = auto;
+        // In a browser the search is a choice already.
+        self.machines.auto = auto || cfg!(target_arch = "wasm32");
         self.machines.warnings.clear();
         self.machines.scan = Some(machine::discover(ctx.clone()));
     }
@@ -345,7 +346,9 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     let searching = s.machines.scan.is_some();
     let empty = s.machines.len() == 0;
     if empty {
-        let help = if searching {
+        let help = if cfg!(target_arch = "wasm32") {
+            "Turn on Bluetooth on a CAMEO 5 Alpha, then pick it in the browser’s list. This works in Chrome and Edge. A CAMEO 2 or a Cricut needs the desktop app."
+        } else if searching {
             "Looking for USB and Bluetooth cutters…"
         } else if s.machines.searched {
             "No cutters found. Check power, USB or Bluetooth and search again. Pair a Cricut in your computer's Bluetooth settings first."
@@ -420,7 +423,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
                 s.connect_machine(ui.ctx());
             }
         }
-        let label = if searching { "Searching…" } else if empty { "Find machines" } else { "Refresh" };
+        let label = if searching { "Searching…" } else if empty { if cfg!(target_arch = "wasm32") { "Find a cutter…" } else { "Find machines" } } else { "Refresh" };
         if Button::new(label).variant(if empty { Variant::PRIMARY } else { Variant::SECONDARY })
             .enabled(!s.machines.working() && !s.cutting)
             .show(ui).clicked()

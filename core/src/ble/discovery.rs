@@ -1,20 +1,13 @@
 //! Passive enumeration for the machine picker. The cutter's name is only a
 //! label. The app still checks the FG response when it opens a connection.
 
-use super::{bounded, matches_name, open_adapter, protocol, uuid};
+use super::{bounded, matches_name, open_adapter, protocol, uuid, Device};
 use anyhow::Result;
 use btleplug::api::{Central, Peripheral as _, PeripheralProperties, ScanFilter};
 use futures::future::join_all;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Device {
-    /// Pass this host-local identifier unchanged to [`super::Cutter::connect_id`].
-    pub id: String,
-    pub name: String,
-}
 
 /// Collect the entire scan window without opening a connection or sending
 /// any commands. On macOS include a remembered cutter and already connected
