@@ -29,7 +29,7 @@ projects saved in a browser behind, so keep it where it is.
 
 | | Browser |
 | --- | --- |
-| CAMEO 5 Alpha | Bluetooth, in Chrome and Edge. The browser shows its own list of cutters. |
+| CAMEO 5 Alpha | Bluetooth, in Chrome and Edge. The browser shows its own list of cutters, and “Show all devices…” widens it for one that was renamed. Chrome on Linux needs `chrome://flags/#enable-web-bluetooth`, and Brave needs `brave://flags/#brave-web-bluetooth-api`. |
 | CAMEO 2, Cricut Maker 3, Falcon A1 over USB | Desktop app only. Laser jobs can still be saved as G-code. |
 | Projects | Saved to a file where the browser allows it (Chrome and Edge on a computer). Elsewhere they stay in the browser's storage, listed under Recent, and can be downloaded. |
 | Drafts | Kept in the browser's storage and offered after a crash or a closed tab. |

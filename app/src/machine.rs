@@ -68,10 +68,10 @@ pub struct Scan {
 
 /// The browser shows its own list, so a scan finds the one cutter picked there.
 #[cfg(target_arch = "wasm32")]
-pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
+pub fn discover(ctx: Context, all: bool) -> mpsc::Receiver<Scan> {
     let (tx, rx) = mpsc::channel();
     wasm_bindgen_futures::spawn_local(async move {
-        let scan = match ble::discover(0, None).await {
+        let scan = match ble::discover(all).await {
             Ok(found) => Scan { devices: found.into_iter().map(Target::Bluetooth).collect(), warnings: vec![] },
             Err(e) => Scan { devices: vec![], warnings: vec![format!("{e:#}")] },
         };
@@ -83,7 +83,7 @@ pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
 
 /// No connections or motion while looking. Either transport can be absent.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn discover(ctx: Context) -> mpsc::Receiver<Scan> {
+pub fn discover(ctx: Context, _all: bool) -> mpsc::Receiver<Scan> {
     let (tx, rx) = mpsc::channel();
     crate::sys::thread::spawn(move || {
         let mut devices = Vec::new();

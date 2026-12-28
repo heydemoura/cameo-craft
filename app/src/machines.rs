@@ -124,6 +124,8 @@ impl Machine {
         match &self.target {
             Some(Target::Usb(d)) => format!("CAMEO 2 · {}", d.label.split(" · ").next().unwrap_or("USB")),
             Some(Target::Bluetooth(d)) => {
+                // A browser's id is random. The name is what the user just picked.
+                if cfg!(target_arch = "wasm32") { return d.name.clone(); }
                 let tag = &d.id[d.id.char_indices().rev().nth(4).map_or(0, |(i, _)| i)..];
                 let label = if matches!(self.conn, Conn::On { .. }) || d.name.eq_ignore_ascii_case("CAMEO 5 ALPHA") {
                     "CAMEO 5 Alpha"
@@ -138,6 +140,7 @@ impl Machine {
     pub fn detail(&self) -> String {
         match &self.target {
             Some(Target::Usb(d)) => d.label.clone(),
+            Some(Target::Bluetooth(_)) if cfg!(target_arch = "wasm32") => "Bluetooth".into(),
             Some(Target::Bluetooth(d)) => format!("Bluetooth · {}", d.id),
             Some(Target::Cricut(d)) => format!("Bluetooth · {}", d.id),
             None => String::new(),
@@ -228,7 +231,8 @@ impl Machines {
         self.searched = true;
         for item in &mut self.items[1..] {
             // Connected cutters may stop advertising.
-            item.found = item.conn != Conn::Off;
+            // A browser keeps its permission for every cutter picked before.
+            item.found = item.conn != Conn::Off || cfg!(target_arch = "wasm32");
         }
         for device in scan.devices {
             if let Some(slot) = self.items.iter_mut().find(|m| m.target.as_ref().is_some_and(|d| d.same_device(&device))) {
@@ -262,11 +266,15 @@ impl Studio {
     pub(super) fn machine_mut(&mut self) -> &mut Machine { self.machines.active_mut() }
 
     pub(super) fn find_machines(&mut self, ctx: &egui::Context, auto: bool) {
+        self.search(ctx, auto, false);
+    }
+
+    fn search(&mut self, ctx: &egui::Context, auto: bool, all: bool) {
         if self.cutting || self.machines.working() { return; }
         // In a browser the search is a choice already.
         self.machines.auto = auto || cfg!(target_arch = "wasm32");
         self.machines.warnings.clear();
-        self.machines.scan = Some(machine::discover(ctx.clone()));
+        self.machines.scan = Some(machine::discover(ctx.clone(), all));
     }
 
     fn select_machine(&mut self, index: usize) {
@@ -306,9 +314,16 @@ impl Studio {
             };
             if let Some(scan) = scan {
                 self.machines.scan = None;
+                let picked = scan.devices.first().filter(|_| cfg!(target_arch = "wasm32")).cloned();
                 self.machines.merge(scan);
                 let auto = std::mem::take(&mut self.machines.auto);
-                if self.machines.selected == 0 && self.machines.items.len() == 2 {
+                if let Some(picked) = picked {
+                    let at = self.machines.items.iter().position(|m| m.target.as_ref().is_some_and(|d| d.same_device(&picked)));
+                    if let Some(at) = at { self.select_machine(at); }
+                    self.connect_machine(ctx);
+                } else if cfg!(target_arch = "wasm32") {
+                    // Closing the browser's list changes nothing.
+                } else if self.machines.selected == 0 && self.machines.items.len() == 2 {
                     self.select_machine(1);
                     if auto { self.connect_machine(ctx); }
                 } else if auto {
@@ -347,7 +362,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     let empty = s.machines.len() == 0;
     if empty {
         let help = if cfg!(target_arch = "wasm32") {
-            "Turn on Bluetooth on a CAMEO 5 Alpha, then pick it in the browser’s list. This works in Chrome and Edge. A CAMEO 2 or a Cricut needs the desktop app."
+            "Turn on Bluetooth on a CAMEO 5 Alpha and disconnect it from other apps. Then find it here and pick it in the browser’s list. This works in Chrome and Edge. A CAMEO 2 or a Cricut needs the desktop app."
         } else if searching {
             "Looking for USB and Bluetooth cutters…"
         } else if s.machines.searched {
@@ -423,12 +438,18 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
                 s.connect_machine(ui.ctx());
             }
         }
-        let label = if searching { "Searching…" } else if empty { if cfg!(target_arch = "wasm32") { "Find a cutter…" } else { "Find machines" } } else { "Refresh" };
+        let label = if searching { "Searching…" } else if empty { if cfg!(target_arch = "wasm32") { "Find a cutter…" } else { "Find machines" } } else if cfg!(target_arch = "wasm32") { "Find another…" } else { "Refresh" };
         if Button::new(label).variant(if empty { Variant::PRIMARY } else { Variant::SECONDARY })
             .enabled(!s.machines.working() && !s.cutting)
             .show(ui).clicked()
         {
             s.find_machines(ui.ctx(), false);
+        }
+        // For a renamed cutter, which the browser's short list leaves out.
+        if cfg!(target_arch = "wasm32") && s.machines.searched
+            && Button::new("Show all devices…").enabled(!s.machines.working() && !s.cutting).show(ui).clicked()
+        {
+            s.search(ui.ctx(), false, true);
         }
     });
     for warning in &s.machines.warnings {
