@@ -1,0 +1,4 @@
+9b9ad40551acd7dbe3a4b5aa4c23bb9e6e00b6824690275cce4ba36849e2ac00  Cameo-Craft-linux-x86_64.tar.gz
+aacbed765d28a582a2db756af0024b40b86943bb5d52eeb1d85978544a21fafa  Cameo-Craft-macos-arm64.zip
+f7e5f607a2db4d3c2bfdb148f78a92ed2d922459651445b49faddd31fdae00b5  Cameo-Craft-macos-x86_64.zip
+df1b4ac446ad0b89fed4c12a45babb1ccc1186d7dedaa840e68aceb01ff73831  Cameo-Craft-windows-x86_64.zip

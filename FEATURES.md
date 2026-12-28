@@ -24,6 +24,8 @@ the manual checks for roadmap items 01–12 and the new tools below.
 - [Cameo Craft tells you about new releases](README.md#updates) when it opens
   and installs them for you. Skip the notice, or turn it off and use the
   title bar’s **Update available** button when you like.
+- Updates must be signed. A release that can’t be confirmed as the original
+  isn’t offered or downloaded.
 
 ## Open and save artwork
 
