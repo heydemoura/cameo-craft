@@ -5,3 +5,5 @@ pub mod svg;
 pub mod ble;
 #[cfg(feature = "usb")]
 pub mod usb;
+#[cfg(feature = "cricut")]
+pub mod cricut;

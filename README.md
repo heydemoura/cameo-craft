@@ -12,7 +12,8 @@
 </p>
 
 A desktop design-and-cut app for the CAMEO 5 Alpha over Bluetooth LE and
-the [CAMEO 2 over USB](#choose-a-machine) (experimental), built on the
+the [CAMEO 2 over USB](#choose-a-machine) and
+[Cricut Maker 3 over Bluetooth](#cricut-maker-3-over-bluetooth) (both experimental), built on the
 Craft UI kit (craft-libs).
 
 Draw or trace artwork, curve text, nest designs on a sheet and preview
@@ -494,6 +495,25 @@ If Bluetooth drops while idle, the app tries the same peripheral again.
 A lost USB connection needs an explicit reconnect. Never assume an address
 is permanent after unplugging. Check the selected device and its serial
 number when available. Interrupted jobs are never replayed automatically.
+
+### Cricut Maker 3 over Bluetooth
+
+This is **experimental** and no Maker 3 has confirmed it. It follows what
+others observed on an original Maker. See the [protocol notes](core/CRICUT.md).
+
+1. Quit Design Space. Pair the machine in your computer's Bluetooth settings.
+2. Choose **Find machines**, select it and **Connect**. This reads its status
+   and moves nothing.
+3. Drawing and cutting also need the machine key, which Cameo Craft does not
+   include. **Add machine key** keeps it on this computer, outside projects.
+4. Choose the pen in clamp A or the fine-point blade in clamp B. Start with a
+   pen and **Test cut**, and measure the square.
+5. After sending, press **Go** on the machine. Nothing moves before that.
+
+**Stop** tells the machine to drop the job. That is unconfirmed on a Maker 3,
+so keep a hand near its power button. The cut area is 11.5 in wide. Pressures
+start from Explore Air 2 values. Speed is fixed. Registration marks, other
+tools and cutting without a mat aren't supported.
 
 ### CAMEO 2 over USB
 

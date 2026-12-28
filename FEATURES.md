@@ -136,6 +136,9 @@ machine.
   1–5 passes and optional 1 mm overlap on closed shapes. On the CAMEO 2,
   set depth manually, use speed 1–10 and force 1–33. Acceleration and
   four-mark registration are Alpha-only.
+- A **Cricut Maker 3** (experimental, unconfirmed) uses a pen or the fine-point
+  blade with its own pressures. It needs [your machine key](README.md#cricut-maker-3-over-bluetooth)
+  and starts only when you press Go on the machine.
 - **Test cut** makes a 10 mm square on unmarked material.
   [Print and cut](README.md#print-and-cut-on-a-cameo-5-alpha) uses four
   registration marks. On marked sheets, **Read marks** replaces the test

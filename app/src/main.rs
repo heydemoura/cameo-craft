@@ -466,7 +466,7 @@ impl Studio {
     }
 
     fn mat_area(&self) -> (f64, f64) {
-        self.machine().setup.mat.area_mm()
+        self.machine().mat_area()
     }
 
     fn choose_tool(&mut self, tool: Tool) {
@@ -704,7 +704,7 @@ impl Studio {
         if sheet_preset.or(self.machine().preset.as_ref()).is_some_and(|preset| !preset.compatible(self.machine().profile())) {
             return Err("Choose a material preset for this cutter and tool.".into());
         }
-        if !self.machine().usb() && holders.first() != Some(&2) {
+        if !self.machine().manual() && holders.first() != Some(&2) {
             return Err("Put the AutoBlade in holder 1.".into());
         }
         if job == Job::Design && self.doc.shapes.iter().any(|x| !matches!(x.kind, Kind::Picture(_)) && x.output == doc::Output::Sketch) {
@@ -712,7 +712,7 @@ impl Studio {
         }
         let contours = self.job_contours(job);
         if matches!(job, Job::Mat(_)) {
-            if contours.is_empty() || review::outside_mat(&contours, setup.mat.area_mm(), setup.overlap) {
+            if contours.is_empty() || review::outside_mat(&contours, self.mat_area(), setup.overlap) {
                 return Err("Check the blade paths on this mat before sending.".into());
             }
         } else if let Some(reason) = self.path_problem(&contours) {
@@ -731,6 +731,15 @@ impl Studio {
                 let noun = if issues == 1 { "issue" } else { "issues" };
                 return Err(format!("Fix {issues} print {noun} in Sheet checks before cutting."));
             }
+        }
+        if self.machine().cricut() {
+            if !self.machines.key_ready() {
+                return Err("Add the machine key under Machines to draw or cut.".into());
+            }
+            if !self.machine().keyed {
+                return Err("Disconnect and connect again to use the machine key.".into());
+            }
+            return Ok(Cmd::Cricut { contours, options: self.machine().cricut_options(setup) });
         }
         let settings = Self::blade_settings(setup);
         if self.machine().usb() {
@@ -769,8 +778,8 @@ impl Studio {
                 return;
             }
         };
-        if self.machine().usb() && !std::mem::take(&mut self.checked_setup) {
-            self.note = "Check the mat, carriage and manual blade first.".into();
+        if self.machine().manual() && !std::mem::take(&mut self.checked_setup) {
+            self.note = "Check the mat and the fitted tool first.".into();
             return;
         }
         if !self.machine().link.as_ref().is_some_and(|l| l.send(command)) {
@@ -824,7 +833,11 @@ impl Studio {
                 }
                 if s != Status::Ready { self.checked_setup = false; }
             }
-            Event::Progress { done, total } => self.progress = Some((done, total)),
+            Event::Progress { done, total } => {
+                // "Press Go" has been answered.
+                if self.machine().cricut() && self.progress.is_none() { self.note.clear(); }
+                self.progress = Some((done, total));
+            }
             Event::ReadingMarks => {
                 self.mark_read = Some(MarkRead::Reading);
                 self.note = "Reading registration marks…".into();
@@ -865,6 +878,7 @@ impl Studio {
                     Ok(()) if self.machine().usb() => "USB transfer finished. Check the cut on the machine.".into(),
                     Ok(()) if test.is_some() => "Test cut finished. Check the material before saving the preset.".into(),
                     Ok(()) if batch_done => "Mat finished.".into(),
+                    Ok(()) if self.machine().setup.pen => "Drawing finished".into(),
                     Ok(()) => "Cut finished".into(),
                     Err(e) => e,
                 };
@@ -1260,6 +1274,8 @@ fn status_words(s: &Studio) -> (String, Tone) {
             Some(MarkRead::Preparing) => ("Preparing scan…".into(), Tone::Info),
             Some(MarkRead::Reading) => ("Reading marks…".into(), Tone::Info),
             _ if s.paused => ("Paused".into(), Tone::Warn),
+            _ if s.machine().cricut() && s.progress.is_none() => ("Waiting for Go".into(), Tone::Warn),
+            _ if s.machine().setup.pen => ("Drawing…".into(), Tone::Info),
             _ => ("Cutting…".into(), Tone::Info),
         };
     }
@@ -1399,6 +1415,10 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             Notice::new(Tone::Info, message).announce(Politeness::Polite).show(ui);
             Progress::indeterminate().label("Registration scan").show(ui);
         } else {
+            if s.machine().cricut() && s.progress.is_none() {
+                Notice::new(Tone::Info, "Press Go on the machine to start. Nothing moves before that.")
+                    .title("Waiting for you").announce(Politeness::Polite).show(ui);
+            }
             let (done, total) = s.progress.unwrap_or((0, 1));
             if s.machine().usb() {
                 let state = if done == total { "Sent. Waiting for the cutter." } else { "Sending over USB…" };
@@ -1440,17 +1460,24 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
                 }
             }
         };
+        let question = if s.machine().setup.pen { question.replacen("Cut ", "Draw ", 1) } else { question };
         let why = s.blocked(job);
         let ready = why.is_none();
         Notice::new(if ready { Tone::Info } else { Tone::Warn }, why.unwrap_or(question))
             .title(s.machine().name()).announce(Politeness::Polite).show(ui);
-        if ready && !s.machine().usb() && s.machine().setup.mat == JobMat::M12x24 {
+        if ready && !s.machine().manual() && s.machine().setup.mat == JobMat::M12x24 {
             Text::new(experimental::LONG_MAT.label("Verify the 12 × 24 in mat by hand")).show(ui);
         }
         if ready && !s.machine().usb() {
             Text::new(s.machine().detail()).show(ui);
         }
-        if ready && job != Job::ReadMarks {
+        if ready && s.machine().cricut() {
+            let setup = s.job_setup(job).unwrap_or(s.machine().setup);
+            let (tool, clamp) = if setup.pen { ("pen", "A") } else { ("fine-point blade", "B") };
+            Text::new(experimental::CRICUT.title()).role(craft::ui::style::TypeRole::BodyStrong).show(ui);
+            Text::new(format!("Pressure {}. After sending, press Go on the machine. Nothing moves before that.", setup.force.round())).show(ui);
+            Checkbox::new(Bind::bound(&mut s.checked_setup)).label(format!("The mat is loaded and the {tool} is in clamp {clamp}")).show(ui);
+        } else if ready && job != Job::ReadMarks {
             let settings = Studio::blade_settings(s.job_setup(job).unwrap_or(s.machine().setup));
             let blade = if s.machine().usb() { "Manual blade" } else { "Blade depth" };
             Text::new(format!("{blade} {} · Force {} · Speed {}", settings.depth, settings.force, settings.speed)).show(ui);
@@ -1461,9 +1488,13 @@ fn cut_controls(ui: &mut Ui, s: &mut Studio) {
             Text::new(format!("Load the mat, check the head is parked left and set the blade to {depth} by hand.")).show(ui);
             Checkbox::new(Bind::bound(&mut s.checked_setup)).label("I checked the mat, head and blade").show(ui);
         }
-        let enabled = ready && (!s.machine().usb() || s.checked_setup);
+        let enabled = ready && (!s.machine().manual() || s.checked_setup);
         Row::new().wrap(true).show(ui, |ui, _| {
-            let action = if job == Job::ReadMarks { "Read now" } else { "Cut now" };
+            let action = match job {
+                Job::ReadMarks => "Read now",
+                _ if s.machine().cricut() => "Send to the machine",
+                _ => "Cut now",
+            };
             // Reading marks moves the mat, not the blade.
             let go = if job == Job::ReadMarks {
                 Button::new(action).variant(Variant::PRIMARY).enabled(enabled).show(ui).clicked()
@@ -1552,7 +1583,7 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     }
     let (w, h) = s.mat_area();
     Text::new(format!("Cut area {w:.1} × {h:.1} mm")).show(ui);
-    if s.machine().setup.mat == JobMat::M12x24 && !s.machine().usb() {
+    if s.machine().setup.mat == JobMat::M12x24 && !s.machine().manual() {
         Notice::new(Tone::Warn, "Check the loaded mat. Automatic size verification is unavailable.")
             .title(experimental::LONG_MAT.title()).show(ui);
     }
@@ -1586,7 +1617,7 @@ fn mat_panel(ui: &mut Ui, s: &mut Studio) {
     if s.marks.enabled {
         match s.marks.registration((pw, ph), s.machine().setup.mat) {
             Err(reason) => { Notice::new(Tone::Warn, reason).show(ui); }
-            Ok(_) if s.machine().usb() => {
+            Ok(_) if s.machine().manual() => {
                 Notice::new(Tone::Warn, "Four marks require a CAMEO 5 Alpha. For a plain cut, turn off marks in Page Setup.").show(ui);
             }
             Ok(_) => { Text::new("Place the printed sheet at the top left of the mat. Keep paths inside the registration border and clear of hatched areas.").show(ui); }
@@ -1918,6 +1949,10 @@ fn main() {
     }
     // Asked before an update can move the file.
     let _ = update::exe();
+    // On macOS this same program also runs as the Cricut Bluetooth helper.
+    if cameo5a::cricut::bridge() {
+        return;
+    }
     chrome::register_icons();
     // The intake exists before the event loop so the Apple event that launched
     // the app (a Finder double-click) is caught; it wakes the UI once the UI exists.

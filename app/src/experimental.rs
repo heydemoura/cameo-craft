@@ -59,6 +59,8 @@ experiments! {
         "Check fill holes, transparency, scan interval and overscan. Measure banding and kerf on approved scrap. Use the simulator for dense USB jobs.";
     USB: Cutters, "usb", "CAMEO 2 USB",
         "Measure a supervised 10 mm test square. Check interruption and reconnect. Stop sending can leave buffered motion. Use the touchscreen to stop the blade.";
+    CRICUT: Cutters, "cricut", "Cricut Maker 3",
+        "Connect and read the status with no mat loaded. Then draw a 10 mm square with a pen on scrap and measure its size and position. Cut only after the pen lands where the preview shows it. Check Stop with a pen fitted.";
     LONG_MAT: Cutters, "long-mat", "Alpha 12 × 24 in mat",
         "The cutter’s size reply is unverified. Compare 12 × 12 and 12 × 24 mat reports with the same tools. Check that a mismatched reply is rejected before enabling automatic detection.";
     PEN: Cutters, "pen", "Sketch · Tool 2",

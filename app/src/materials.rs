@@ -23,6 +23,8 @@ use crate::{MATERIALS, Studio, machines::Setup};
 pub(super) enum Profile {
     AlphaAutoBlade,
     Cameo2Manual,
+    CricutBlade,
+    CricutPen,
 }
 
 impl Profile {
@@ -30,6 +32,8 @@ impl Profile {
         match self {
             Self::AlphaAutoBlade => "CAMEO 5 Alpha · AutoBlade",
             Self::Cameo2Manual => "CAMEO 2 · Manual blade",
+            Self::CricutBlade => "Cricut Maker 3 · Fine-point blade",
+            Self::CricutPen => "Cricut Maker 3 · Pen",
         }
     }
 }
@@ -64,6 +68,8 @@ impl Values {
                 && self.acceleration.is_some_and(|n| (1..=10).contains(&n)),
             Profile::Cameo2Manual => (1..=33).contains(&self.force) && (1..=10).contains(&self.speed)
                 && self.acceleration.is_none(),
+            // The Maker's speed isn't understood, so it is stored but never sent.
+            Profile::CricutBlade | Profile::CricutPen => cameo5a::cricut::FORCE.contains(&self.force) && self.acceleration.is_none(),
         }
     }
 
@@ -197,6 +203,12 @@ enum Choice {
     Saved(String),
 }
 
+/// Pressures an Explore Air 2 uses for the same materials, in tens. Whether
+/// a Maker 3 presses equally hard is not known: start with a test cut.
+pub(super) fn cricut_force(material: usize) -> f64 {
+    [16., 25., 23., 18., 20., 18.].get(material).copied().unwrap_or(12.)
+}
+
 const CUSTOM: usize = MATERIALS.len() - 1;
 const HEAT_TRANSFER: usize = 4;
 
@@ -239,13 +251,28 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
             let entries = [
                 Entry::new(Profile::AlphaAutoBlade, Profile::AlphaAutoBlade.label()),
                 Entry::new(Profile::Cameo2Manual, Profile::Cameo2Manual.label()),
+                Entry::new(Profile::CricutBlade, Profile::CricutBlade.label()),
+                Entry::new(Profile::CricutPen, Profile::CricutPen.label()),
             ];
             Select::new("Offline cutter", Bind::bound(&mut profile), &entries).sizing(Sizing::FillWidth).show(ui);
             if profile != s.machine().offline_profile {
                 s.machine_mut().set_offline_profile(profile);
                 s.materials.reset_panel();
+                s.view.refit();
+            }
+        } else if s.machine().cricut() {
+            let mut pen = s.machine().setup.pen;
+            let entries = [Entry::new(false, "Fine-point blade in clamp B"), Entry::new(true, "Pen in clamp A")];
+            Select::new("Tool", Bind::bound(&mut pen), &entries).sizing(Sizing::FillWidth).show(ui);
+            if pen != s.machine().setup.pen {
+                let machine = s.machine_mut();
+                machine.setup.pen = pen;
+                machine.setup.force = if pen { 12. } else { cricut_force(machine.setup.material) };
+                machine.preset = None;
+                s.materials.reset_panel();
             }
         }
+        let cricut = s.machine().cricut();
         let profile = s.machine().profile();
         let manual = s.machine().usb() || profile == Some(Profile::Cameo2Manual);
         let library = s.materials.library.get_or_insert_with(|| path().and_then(|path| Library::read(&path)));
@@ -268,6 +295,8 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
                         let m = MATERIALS[index];
                         (machine.setup.depth, machine.setup.force, machine.setup.speed, machine.setup.passes) =
                             (m.depth.into(), m.force.into(), m.speed.into(), m.passes.into());
+                        if cricut && !machine.setup.pen { machine.setup.force = cricut_force(index); }
+                        if machine.setup.pen { machine.setup.force = 12.; }
                         machine.setup.heat_transfer = index == HEAT_TRANSFER;
                     }
                 }
@@ -285,12 +314,15 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
         let marks = s.marks.enabled;
         let setup = &mut s.machine_mut().setup;
         FieldGroup::new("Cut settings").labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            let force = if cricut { f64::from(*cameo5a::cricut::FORCE.end()) } else if manual { 33.0 } else { 40.0 };
             for (label, value, range) in [
                 (if manual { "Set blade to" } else { "Blade depth" }, &mut setup.depth, 0.0..=10.0),
-                ("Force", &mut setup.force, 1.0..=if manual { 33.0 } else { 40.0 }),
+                (if cricut { "Pressure" } else { "Force" }, &mut setup.force, 1.0..=force),
                 ("Speed", &mut setup.speed, 1.0..=if manual { 10.0 } else { 30.0 }),
                 ("Passes", &mut setup.passes, 1.0..=5.0),
             ] {
+                // A Maker's blade has no depth to set and its speed is fixed.
+                if cricut && matches!(label, "Blade depth" | "Speed") { continue; }
                 Field::new(label).show(ui, |ui, _| {
                     SliderField::new(label, Bind::bound(value), range.clone()).layout(SliderFieldLayout::Inline)
                         .field_sizing(Sizing::Content).step(1.0).show(ui);
@@ -301,10 +333,10 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
             Text::new("Set the blade depth by hand.").shade(Shade::Muted).show(ui);
         }
         Section::new("More").initially_open(false).show(ui, |ui, _| {
-            if !manual {
+            if !manual && !cricut {
                 SliderField::new("Acceleration", Bind::bound(&mut setup.accel), 1.0..=10.0).step(1.0).show(ui);
             }
-            Switch::new(Bind::bound(&mut setup.overlap)).label("Overlap closed shapes by 1 mm").show(ui);
+            if !setup.pen { Switch::new(Bind::bound(&mut setup.overlap)).label("Overlap closed shapes by 1 mm").show(ui); }
             Switch::new(Bind::bound(&mut setup.heat_transfer)).label("Heat-transfer material").show(ui);
         });
         if setup.heat_transfer {

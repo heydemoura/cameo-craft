@@ -1,6 +1,6 @@
 //! Offline checks for the sheet, shared by Page Setup and Cut Preview.
 
-use super::{CutFilter, Doc, JobMat, Kind, Studio};
+use super::{CutFilter, Doc, Kind, Studio};
 use crate::doc::{Contour, Output, Pt};
 use crate::print_sheet::{SheetIssue, sheet_issues};
 use crate::regmarks::RegMarks;
@@ -17,7 +17,7 @@ struct SheetKey {
     revision: u64,
     size: Pt,
     marks: RegMarks,
-    mat: JobMat,
+    area: Pt,
     overlap: bool,
     mirror: bool,
     filter: CutFilter,
@@ -104,7 +104,7 @@ fn cut_issues(doc: &Doc, key: SheetKey) -> Vec<CutIssue> {
         if duplicate {
             issues.push(CutIssue::Duplicate(shape.id));
         }
-        if outside_mat(&paths, key.mat.area_mm(), key.overlap) {
+        if outside_mat(&paths, key.area, key.overlap) {
             issues.push(CutIssue::OutsideMat(shape.id));
         }
         if check_registration && outside_registration(&paths, key.marks, key.size) {
@@ -129,7 +129,7 @@ fn sheet_key(s: &Studio) -> SheetKey {
         revision: s.doc.revision,
         size: s.paper.area(),
         marks: s.marks,
-        mat: s.machine().setup.mat,
+        area: s.mat_area(),
         overlap: s.machine().setup.overlap,
         mirror: s.machine().setup.mirror && !s.marks.enabled,
         filter: s.cut_filter,
@@ -222,6 +222,7 @@ pub(super) fn locate_object(s: &mut Studio, ctx: &craft::egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::JobMat;
 
     #[test]
     fn cached_print_count_expires_after_artwork_or_page_changes() {
@@ -281,7 +282,7 @@ mod tests {
             revision: doc.revision,
             size: (210., 297.),
             marks: RegMarks { enabled: true, ..RegMarks::default() },
-            mat: JobMat::M12x12,
+            area: JobMat::M12x12.area_mm(),
             overlap: true,
             mirror: false,
             filter: CutFilter::All,

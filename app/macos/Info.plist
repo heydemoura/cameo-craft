@@ -11,7 +11,7 @@
 <key>NSHumanReadableCopyright</key><string>© 2026 Heyde Moura. Licensed under the GNU GPL v3 or later.</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>NSBluetoothAlwaysUsageDescription</key>
-<string>Cameo Craft talks to your CAMEO cutter over Bluetooth.</string>
+<string>Cameo Craft talks to your cutter over Bluetooth.</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>UTExportedTypeDeclarations</key>
