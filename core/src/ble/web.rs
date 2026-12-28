@@ -15,12 +15,34 @@ pub(super) use web_time::Instant;
 
 #[wasm_bindgen(inline_js = r#"
 const chosen = new Map();
-export function bluetooth_available() { return !!globalThis.navigator?.bluetooth; }
+const BRAVE = "Open brave://flags/#brave-web-bluetooth-api, choose Enabled and restart Brave. Or use Chrome or Edge.";
+// Why this browser has no Bluetooth for pages, or nothing when it has.
+export function bluetooth_missing() {
+  const { bluetooth, userAgent, brave } = navigator;
+  if (bluetooth) return;
+  if (/iP(hone|ad|od)|Macintosh.*Mobile/.test(userAgent) || (/Macintosh/.test(userAgent) && navigator.maxTouchPoints > 1))
+    return "Browsers on iPhone and iPad can’t reach Bluetooth cutters. Use Chrome or Edge on a computer or Android phone.";
+  if (brave) return `Brave keeps Bluetooth off for pages. ${BRAVE} On Linux, also enable brave://flags/#enable-web-bluetooth.`;
+  if (/Linux/.test(userAgent) && !/Android/.test(userAgent) && /Chrome\//.test(userAgent))
+    return "On Linux this browser keeps Bluetooth off for pages. Open chrome://flags/#enable-web-bluetooth, choose Enabled and restart the browser, or use the desktop app.";
+  return "This browser can’t reach Bluetooth devices. Use Chrome or Edge on a computer or Android phone, or the desktop app.";
+}
 
-export async function bluetooth_choose(service) {
-  const device = await navigator.bluetooth.requestDevice({
-    filters: [{ services: [service] }, { namePrefix: "CAMEO" }], optionalServices: [service],
-  });
+export async function bluetooth_choose(service, all) {
+  // The browser compares names letter by letter.
+  const named = ["CAMEO", "Cameo", "cameo"].map((namePrefix) => ({ namePrefix }));
+  const which = all ? { acceptAllDevices: true } : { filters: [{ services: [service] }, ...named] };
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice({ ...which, optionalServices: [service] });
+  } catch (e) {
+    // Brave offers the search but refuses it until a setting is on.
+    if (/globally disabled/i.test(e.message))
+      throw new Error(navigator.brave ? `Brave keeps Bluetooth off for pages. ${BRAVE}` : "This browser’s settings keep Bluetooth off for pages. Allow it there, or use Chrome or Edge.");
+    if (e.name === "NotFoundError" && !(await navigator.bluetooth.getAvailability().catch(() => true)))
+      throw new Error("Bluetooth is off or missing. Turn it on in this device’s settings, allow it for the browser and search again.");
+    throw e;
+  }
   chosen.set(device.id, device);
   return [device.id, device.name ?? ""];
 }
@@ -34,7 +56,9 @@ export async function bluetooth_open(id, service, write, reply, status, on_reply
   const close = () => { open = false; device.removeEventListener("gattserverdisconnected", gone); device.gatt.disconnect(); };
   const set_up = async () => {
     const server = await device.gatt.connect();
-    const parts = await server.getPrimaryService(service);
+    const parts = await server.getPrimaryService(service).catch((e) => {
+      throw e.name === "NotFoundError" ? new Error("This device isn’t a CAMEO 5 Alpha. Search again and pick the cutter.") : e;
+    });
     const listen = async (uuid, tell, needed) => {
       const part = await parts.getCharacteristic(uuid);
       if (!part.properties.notify && !part.properties.indicate) {
@@ -88,9 +112,9 @@ export function worker_sleep(ms) {
 }
 "#)]
 extern "C" {
-    fn bluetooth_available() -> bool;
+    fn bluetooth_missing() -> Option<String>;
     #[wasm_bindgen(catch)]
-    async fn bluetooth_choose(service: &str) -> Result<JsValue, JsValue>;
+    async fn bluetooth_choose(service: &str, all: bool) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     #[allow(clippy::too_many_arguments)]
     async fn bluetooth_open(
@@ -105,7 +129,7 @@ extern "C" {
 fn reason(e: JsValue) -> anyhow::Error {
     let error = e.dyn_ref::<js_sys::Error>();
     match error.map(|e| (String::from(e.name()), String::from(e.message()))) {
-        Some((name, _)) if name == "NotFoundError" => anyhow!("No cutter was chosen."),
+        Some((name, _)) if name == "NotFoundError" => anyhow!("No cutter was chosen. Check that Bluetooth is on here and on the cutter, and that no other app or computer is connected to it."),
         Some((name, _)) if name == "SecurityError" => anyhow!("This page isn’t allowed to use Bluetooth. Open Cameo Craft in its own tab."),
         Some((_, message)) => anyhow!("{message}"),
         None => anyhow!("Bluetooth failed."),
@@ -139,11 +163,12 @@ pub(super) async fn timeout<T>(limit: Duration, work: impl Future<Output = T>) -
 }
 
 /// Shows the browser's list. Call this from a click, or the browser refuses.
-pub async fn discover(_: u64, _: Option<&str>) -> Result<Vec<Device>> {
-    if !bluetooth_available() {
-        bail!("This browser can’t reach Bluetooth devices. Use Chrome or Edge on a computer or Android, or the desktop app.");
+/// `all` also lists devices that don't look like a cutter, for one that was renamed.
+pub async fn discover(all: bool) -> Result<Vec<Device>> {
+    if let Some(why) = bluetooth_missing() {
+        bail!(why);
     }
-    let picked = js_sys::Array::from(&bluetooth_choose(protocol::SERVICE).await.map_err(reason)?);
+    let picked = js_sys::Array::from(&bluetooth_choose(protocol::SERVICE, all).await.map_err(reason)?);
     let text = |i| picked.get(i).as_string().unwrap_or_default();
     let name = Some(text(1)).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "CAMEO".into());
     Ok(vec![Device { id: text(0), name }])
