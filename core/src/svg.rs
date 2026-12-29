@@ -7,9 +7,20 @@ use usvg::tiny_skia_path::{PathSegment, Point};
 
 const PX_TO_MM: f64 = 25.4 / 96.0;
 
+/// Only outlines are read. Without a resolver a drawing can't make the program open other files or network paths.
+fn options() -> usvg::Options<'static> {
+    usvg::Options {
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        ..Default::default()
+    }
+}
+
 pub fn load(path: &std::path::Path, tolerance_mm: f64, offset_mm: (f64, f64)) -> Result<Vec<Contour>> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let tree = usvg::Tree::from_data(&data, &usvg::Options::default()).context("parsing SVG")?;
+    let tree = usvg::Tree::from_data(&data, &options()).context("parsing SVG")?;
     let mut out = vec![];
     walk(tree.root(), tolerance_mm, offset_mm, &mut out);
     Ok(out)
@@ -69,14 +80,7 @@ fn inspect_xml(text: &str, tol: f64) -> Result<Import> {
         allow_dtd: true,
         ..Default::default()
     }).context("reading SVG elements")?;
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _| None),
-            resolve_string: Box::new(|_, _| None),
-        },
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_xmltree(&xml, &options).context("parsing SVG paths")?;
+    let tree = usvg::Tree::from_xmltree(&xml, &options()).context("parsing SVG paths")?;
     let mut import = Import {
         size_mm: (f64::from(tree.size().width()) * PX_TO_MM, f64::from(tree.size().height()) * PX_TO_MM),
         outlines: Vec::new(),

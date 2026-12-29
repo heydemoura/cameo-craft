@@ -20,6 +20,13 @@ pub fn print_pdf(bytes: &[u8], w_mm: f64, h_mm: f64) -> Result<String, String> {
     }
 }
 
+/// osascript reads options after its script as well, so a file named "-e…" would
+/// run as code. With a mark in front nothing is an option. The script takes it off.
+#[cfg(any(target_os = "macos", test))]
+fn plain_args(args: &[String]) -> impl Iterator<Item = String> + '_ {
+    args.iter().map(|arg| format!("={arg}"))
+}
+
 // Run AppKit's modal loop on the helper's main thread. PDF data is passed
 // as bytes via stdin so even large sheets require no persistent scratch file.
 #[cfg(target_os = "macos")]
@@ -31,6 +38,7 @@ pub(super) fn mac_dialog(bytes: &[u8], action: &str, args: &[String]) -> Result<
         r#"
 ObjC.import('AppKit')
 function run(argv) {{
+    argv = argv.map(a => a.slice(1))
     const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
     const app = $.NSApplication.sharedApplication
     app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
@@ -41,7 +49,7 @@ function run(argv) {{
     );
     let mut child = Command::new("/usr/bin/osascript")
         .args(["-l", "JavaScript", "-e", &script])
-        .args(args)
+        .args(plain_args(args))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -156,6 +164,22 @@ mod tests {
             assert!(print_pdf(b"%PDF-1.4", bad, 297.).is_err());
             assert!(print_pdf(b"%PDF-1.4", 210., bad).is_err());
         }
+    }
+
+    #[test]
+    fn a_file_name_never_becomes_an_option_of_the_dialog_helper() {
+        let names = ["-e1+1.cameo", "--", "-", "", "=a", "Sunny Days"].map(String::from);
+        let sent: Vec<_> = plain_args(&names).collect();
+        assert!(sent.iter().all(|arg| arg.starts_with('=')));
+        assert!(sent.iter().zip(&names).all(|(arg, name)| &arg[1..] == name));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn osascript_hands_every_name_to_the_script_as_it_is() {
+        let names = ["-e(() => { throw Error('ran') })()", "-", "--", "", "=a", "Sunny Days"].map(String::from);
+        let said = mac_dialog(b"", "return JSON.stringify(argv)", &names).unwrap();
+        assert_eq!(serde_json::from_str::<Vec<String>>(&said).unwrap(), names);
     }
 
     #[cfg(not(target_os = "macos"))]
