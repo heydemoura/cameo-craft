@@ -643,6 +643,7 @@ dependencies = [
  "clap",
  "dbus",
  "eframe",
+ "flate2",
  "futures",
  "getrandom",
  "js-sys",
