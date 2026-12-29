@@ -31,6 +31,8 @@ eframe = { workspace = true }
 cameo-laser-usb = { path = "../laser-usb" }
 craft = { workspace = true, features = ["atomic", "dialogs", "update", "platform-clipboard-system"] }
 dirs = "7"
+# Checks the signature of updates. The same version as craft-update uses.
+ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 winit = { workspace = true }

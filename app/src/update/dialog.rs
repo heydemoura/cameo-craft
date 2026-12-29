@@ -53,6 +53,7 @@ impl UpdateDialog {
             Phase::Checking => ("Checking for updates".into(), vec![("Cancel", Choice::Leave)]),
             Phase::Current => (format!("{} is up to date", about::APP_NAME), vec![("Close", Choice::Leave)]),
             Phase::Unreachable(_) => ("Couldn’t check for updates".into(), vec![("Try again", Choice::Check), ("Close", Choice::Leave)]),
+            Phase::Unconfirmed(version) => (format!("Couldn’t confirm {} {version}", about::APP_NAME), vec![("Try again", Choice::Check), ("Close", Choice::Leave)]),
             Phase::Offer if blocked => (format!("{} {version} is available", about::APP_NAME), vec![("Open download page", Choice::Page), ("Skip for now", Choice::Leave)]),
             Phase::Offer => (format!("{} {version} is available", about::APP_NAME), vec![("Update now", Choice::Update), ("Skip for now", Choice::Leave)]),
             Phase::Downloading { .. } => (format!("Updating to {version}"), vec![("Cancel", Choice::Leave)]),
@@ -67,6 +68,10 @@ impl UpdateDialog {
             Phase::Checking => busy(ui, "Asking GitHub for the latest version…"),
             Phase::Current => { Text::new(format!("You have {}, the latest version.", about::VERSION)).show(ui); }
             Phase::Unreachable(why) => { Notice::new(Tone::Warn, why.clone()).show(ui); }
+            Phase::Unconfirmed(version) => {
+                Notice::new(Tone::Warn, format!("Version {version} couldn’t be confirmed as the original, so it wasn’t downloaded. A new release can take a while to be ready. Try again later.")).show(ui);
+                Text::new(format!("You still have {}.", about::VERSION)).shade(Shade::Muted).show(ui);
+            }
             Phase::Offer => {
                 let Some(found) = &self.found else { return };
                 Stack::new().id_salt("what").fill_width().pad(Pad::None).gap(Gap::Row).show(ui, |ui, _| {

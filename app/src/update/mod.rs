@@ -7,6 +7,7 @@
 mod dialog;
 mod install;
 mod release;
+mod signature;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Studio, about, windows};
 use dialog::{Choice, UpdateDialog};
 use install::Target;
-use release::Found;
+use release::{Found, Trouble};
 
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const AFTER_FAILURE: Duration = Duration::from_secs(30 * 60);
@@ -34,6 +35,8 @@ enum Phase {
     Checking,
     Current,
     Unreachable(String),
+    /// This newer version couldn't be confirmed as the original.
+    Unconfirmed(String),
     Offer,
     Downloading { done: u64, total: u64 },
     Installing,
@@ -42,11 +45,11 @@ enum Phase {
 }
 
 enum Event {
-    Checked { asked: bool, answer: Result<Option<(Found, Option<String>)>, String> },
+    Checked { asked: bool, answer: Result<Option<(Found, Option<String>)>, Trouble> },
     Downloading { done: u64, total: u64 },
     Installing,
     /// The version now in place.
-    Installed(Result<String, String>),
+    Installed(Result<String, Trouble>),
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -161,8 +164,8 @@ impl Updates {
                         (self.found, self.blocked, self.phase) = (Some(found), blocked, Phase::Offer);
                     }
                     Ok(None) => (self.found, self.notice, self.phase) = (None, false, Phase::Current),
-                    // Being offline is no news unless someone asked.
-                    Err(why) if asked => self.phase = Phase::Unreachable(why),
+                    // Being offline or early for a release is no news unless someone asked.
+                    Err(why) if asked => self.refuse(why, Phase::Unreachable),
                     Err(_) => {}
                 }
             }
@@ -173,8 +176,18 @@ impl Updates {
                 self.phase = Phase::Ready;
             }
             Event::Installed(Err(_)) if self.stop.check().is_err() => self.phase = Phase::Offer,
-            Event::Installed(Err(why)) => self.phase = Phase::Failed(why),
+            Event::Installed(Err(why)) => self.refuse(why, Phase::Failed),
         }
+    }
+
+    fn refuse(&mut self, why: Trouble, other: fn(String) -> Phase) {
+        self.phase = match why {
+            Trouble::Unconfirmed(version) => {
+                self.found = None;
+                Phase::Unconfirmed(version)
+            }
+            Trouble::Other(why) => other(why),
+        };
     }
 
     /// The user closed the window.
@@ -207,7 +220,7 @@ impl Updates {
                 let _ = events.send(event);
                 ctx.request_repaint();
             };
-            let done = exe().map_err(|error| error.to_string())
+            let done = exe().map_err(|error| Trouble::Other(error.to_string()))
                 .and_then(|exe| fetch_and_replace(&exe, about::VERSION, &folder.join("updates"), &stop, &tell));
             tell(Event::Installed(done));
         });
@@ -215,8 +228,8 @@ impl Updates {
 }
 
 /// The newest release and why this copy couldn't take it, if it can't.
-fn look() -> Result<Option<(Found, Option<String>)>, String> {
-    let found = release::latest(&release::client()?, about::VERSION)?;
+fn look() -> Result<Option<(Found, Option<String>)>, Trouble> {
+    let found = release::latest(&release::client()?, &release::Source::github()?, about::VERSION)?;
     Ok(found.map(|found| {
         let blocked = match &found.package {
             None => Some("There is no ready-made version for this computer. Build this one from source.".into()),
@@ -227,16 +240,16 @@ fn look() -> Result<Option<(Found, Option<String>)>, String> {
 }
 
 /// Put the newest release where `exe` is. Returns its version.
-fn fetch_and_replace(exe: &Path, running: &str, folder: &Path, stop: &Stop, tell: &dyn Fn(Event)) -> Result<String, String> {
+fn fetch_and_replace(exe: &Path, running: &str, folder: &Path, stop: &Stop, tell: &dyn Fn(Event)) -> Result<String, Trouble> {
     let target = Target::of(exe)?;
     fs::create_dir_all(folder).map_err(|error| format!("Couldn’t make room for the download. {error}"))?;
     let lock = File::options().write(true).create(true).truncate(false).open(folder.join("lock")).map_err(|error| error.to_string())?;
     if lock.try_lock().is_err() { return Err("Another Cameo Craft window is updating. Restart when it has finished.".into()); }
     // The notice may be hours old, and packages can be replaced by signed ones.
     let http = release::client()?;
-    let found = release::latest(&http, running)?.ok_or("The update is no longer available.")?;
+    let found = release::latest(&http, &release::Source::github()?, running)?.ok_or("The update is no longer available.")?;
     let package = found.package.ok_or("There is no ready-made version for this computer.")?;
-    let sha256 = package.sha256.as_deref().ok_or("The release has no checksum, so it wasn’t downloaded.")?;
+    let sha256 = package.sha256.as_deref().ok_or("The release has no checksum for this package, so it wasn’t downloaded.")?;
     let file = folder.join(&package.name);
     let mut told = Instant::now();
     tell(Event::Downloading { done: 0, total: package.size });
@@ -247,7 +260,7 @@ fn fetch_and_replace(exe: &Path, running: &str, folder: &Path, stop: &Stop, tell
             tell(Event::Downloading { done, total });
         }
     }).map_err(|error| if error == craft::update::protocol::PAUSED {
-        "The connection dropped. Try again to carry on where it stopped.".into()
+        "The connection dropped. Try again to carry on where it stopped.".to_owned()
     } else {
         format!("Couldn’t download the update: {error}.")
     })?;
@@ -256,7 +269,8 @@ fn fetch_and_replace(exe: &Path, running: &str, folder: &Path, stop: &Stop, tell
     let done = target.replace(&file, &found.version);
     // Kept after a failure: the next try checks it and skips the download.
     if done.is_ok() { let _ = fs::remove_file(&file); }
-    done.map(|()| found.version)
+    done?;
+    Ok(found.version)
 }
 
 impl Studio {
@@ -412,6 +426,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unconfirmed_release_is_quiet_until_someone_asks() {
+        let unconfirmed = |asked| Event::Checked { asked, answer: Err(Trouble::Unconfirmed("9.0.0".into())) };
+        let mut updates = opening(false);
+        updates.receive(unconfirmed(false));
+        assert_eq!((updates.phase.clone(), updates.notice, updates.alert()), (Phase::Current, false, None));
+
+        updates.receive(unconfirmed(true));
+        assert_eq!(updates.phase, Phase::Unconfirmed("9.0.0".into()));
+        updates.leave();
+        assert_eq!((updates.phase.clone(), updates.alert()), (Phase::Current, None));
+
+        // Its files were replaced between the notice and Update now.
+        updates.receive(answer(false, "9.0.0"));
+        updates.install();
+        updates.receive(Event::Installed(Err(Trouble::Unconfirmed("9.0.0".into()))));
+        assert_eq!((updates.phase.clone(), updates.alert()), (Phase::Unconfirmed("9.0.0".into()), None));
+    }
+
+    #[test]
     fn an_update_runs_to_ready_can_be_cancelled_and_reports_a_failure() {
         let mut updates = Updates::default();
         updates.receive(answer(false, "9.0.0"));
@@ -443,6 +476,8 @@ mod tests {
         assert_eq!(choices(&dialog), [Choice::Update, Choice::Leave]);
         dialog.blocked = Some("Built from source".into());
         assert_eq!(choices(&dialog), [Choice::Page, Choice::Leave], "never offer what can't be done");
+        dialog.phase = Phase::Unconfirmed("9.0.0".into());
+        assert_eq!(choices(&dialog), [Choice::Check, Choice::Leave], "nothing leads to an unconfirmed download");
         dialog.phase = Phase::Ready;
         assert_eq!(choices(&dialog), [Choice::Restart, Choice::Leave]);
     }
@@ -505,7 +540,7 @@ mod tests {
         let _ = running.kill();
         let _ = running.wait();
         if std::env::var_os("CAMEO_REFUSES").is_some() {
-            assert!(done.unwrap_err().contains("isn’t signed yet"));
+            assert!(matches!(done, Err(Trouble::Other(why)) if why.contains("isn’t signed yet")));
             return;
         }
         let version = done.unwrap();

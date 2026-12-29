@@ -840,6 +840,7 @@ dependencies = [
  "cameo5a",
  "craft",
  "dirs",
+ "ed25519-dalek",
  "eframe",
  "egui",
  "flate2",

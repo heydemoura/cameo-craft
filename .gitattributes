@@ -1,0 +1,2 @@
+# Signatures cover these files byte for byte.
+app/src/update/testdata/* -text

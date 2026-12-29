@@ -84,8 +84,13 @@ The app checks again every six hours while it is open. A later find only lights
 **Help → Check for updates** asks right away. Clear the checkbox there, when an
 update is available, to bring the notice back.
 
-**Update now** downloads the package for your computer, checks it against the
-SHA-256 checksum GitHub publishes for it, and makes sure the new version starts
+Updates must be signed. Cameo Craft only offers a release whose list of
+checksums carries its maker’s signature. If a new version can’t be confirmed as
+the original, nothing is downloaded and your copy stays as it is. **Help →
+Check for updates** then says so, and the automatic check stays quiet.
+
+**Update now** downloads the package for your computer, checks it against its
+SHA-256 checksum in the signed list, and makes sure the new version starts
 before replacing the old one. Choose **Restart now**, or keep working and
 restart later. Restarting asks about unsaved designs first and opens your saved
 projects again. On Linux and Windows only the program file changes, so the
@@ -638,7 +643,8 @@ are several, choose one in Cut Preview.
 ## Desktop releases
 
 The [latest stable release](https://github.com/heydemoura/cameo-craft/releases/latest)
-includes four desktop packages and `SHA256SUMS.txt`.
+includes four desktop packages, their checksums in `SHA256SUMS.txt` and the
+signature of that list in `SHA256SUMS.txt.sig`.
 
 | Download | Contents |
 | --- | --- |
@@ -662,17 +668,36 @@ its target platform and keeps the build artifacts for seven days.
 
 For a signed release, sign the two Mac apps with Developer ID, notarize
 them with Apple and staple the tickets. Verify both apps after extracting
-the final archives. Generate `SHA256SUMS.txt` from the four final packages
-and attach all five files to the draft before publishing.
+the final archives. Generate `SHA256SUMS.txt` from the four final packages:
 
-Manual runs leave releases unchanged. Publishing an empty release starts
-an automatic build that uses ad hoc signatures for macOS. The workflow
-keeps existing packages when the release already has `SHA256SUMS.txt`.
+    sha256sum Cameo-Craft-linux-x86_64.tar.gz Cameo-Craft-windows-x86_64.zip \
+      Cameo-Craft-macos-{arm64,x86_64}.zip > SHA256SUMS.txt
+
+Then sign the list for the release’s tag. This writes `SHA256SUMS.txt.sig`.
+`scripts/sign-cameo-craft.mjs` in heydemoura/playbot (private) does it, and its
+header says how to pass it the key. The key never goes to GitHub.
+
+    node scripts/sign-cameo-craft.mjs vX.Y.Z path/to/SHA256SUMS.txt
+
+Attach all six files to the draft before publishing. **Sign again whenever the
+list changes**, such as when notarized packages replace the first ones, and
+replace `SHA256SUMS.txt` and `SHA256SUMS.txt.sig` together. Installed copies
+and PlayBot ignore a release until its list and signature match.
+
+The signature is Ed25519, in base64. It covers `Cameo Craft vX.Y.Z`, a newline
+and then the whole list, unchanged. `app/src/update/signature.rs` has the
+public key.
+
+The workflow never changes a release. Publishing one without `SHA256SUMS.txt`
+starts a build with ad hoc signatures for macOS, and leaves the packages and
+their unsigned list as artifacts of the run. Download them, sign the list and
+attach all six files.
 
 Installed copies look for the four package names above in the latest release,
 so keep the names and the `Cameo Craft` folder inside them. A copy hears about
-a release once its own package is attached. Notarized Mac copies refuse an ad
-hoc package, so publish with the signed ones or replace them soon after.
+a release once the signed list names its own package. Notarized Mac copies
+refuse an ad hoc package, so publish with the signed ones or replace them soon
+after.
 
 ## Window controls
 
