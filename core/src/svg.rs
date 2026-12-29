@@ -1,8 +1,9 @@
 //! SVG geometry in physical millimetres for outline and editable imports.
 
 use crate::job::Contour;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Read;
 use usvg::tiny_skia_path::{PathSegment, Point};
 
 const PX_TO_MM: f64 = 25.4 / 96.0;
@@ -18,8 +19,22 @@ fn options() -> usvg::Options<'static> {
     }
 }
 
+/// The most a gzipped drawing may unpack to: a few kilobytes can otherwise be made to fill the memory.
+const MAX_SVG: u64 = 128 << 20;
+
+/// The text of a drawing, plain or gzipped.
+fn unpacked(data: Vec<u8>, max: u64) -> Result<Vec<u8>> {
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Ok(data);
+    }
+    let mut text = Vec::new();
+    flate2::read::GzDecoder::new(&data[..]).take(max + 1).read_to_end(&mut text).context("unpacking SVG")?;
+    ensure!(text.len() as u64 <= max, "This drawing is too large");
+    Ok(text)
+}
+
 pub fn load(path: &std::path::Path, tolerance_mm: f64, offset_mm: (f64, f64)) -> Result<Vec<Contour>> {
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let data = unpacked(std::fs::read(path).with_context(|| format!("reading {}", path.display()))?, MAX_SVG)?;
     let tree = usvg::Tree::from_data(&data, &options()).context("parsing SVG")?;
     let mut out = vec![];
     walk(tree.root(), tolerance_mm, offset_mm, &mut out);
@@ -71,7 +86,7 @@ pub fn inspect(path: &std::path::Path, tolerance_mm: f64) -> Result<Import> {
 
 /// `inspect` for a drawing already in memory, plain or gzipped.
 pub fn inspect_data(data: Vec<u8>, tolerance_mm: f64) -> Result<Import> {
-    let data = if data.starts_with(&[0x1f, 0x8b]) { usvg::decompress_svgz(&data)? } else { data };
+    let data = unpacked(data, MAX_SVG)?;
     inspect_xml(std::str::from_utf8(&data).context("SVG text is not UTF-8")?, tolerance_mm)
 }
 
@@ -292,5 +307,17 @@ mod tests {
         let import = super::inspect_xml(r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
             width="9mm" height="9mm" viewBox="0 0 9 9"><g id="layer1" inkscape:groupmode="layer" inkscape:label="Kiss cut"><path d="M1 1H5V5Z"/></g></svg>"#, 0.05).unwrap();
         assert_eq!(import.groups, ["Kiss cut"]);
+    }
+
+    #[test]
+    fn a_gzipped_drawing_has_a_size_limit() {
+        use std::io::Write;
+        let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="9mm" height="9mm" viewBox="0 0 9 9"><path d="M1 1H5V5Z"/></svg>"#;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text).unwrap();
+        let gz = gz.finish().unwrap();
+        assert_eq!(super::unpacked(gz.clone(), text.len() as u64).unwrap(), text);
+        assert!(super::unpacked(gz, text.len() as u64 - 1).is_err());
+        assert_eq!(super::unpacked(text.to_vec(), 1).unwrap(), text);
     }
 }

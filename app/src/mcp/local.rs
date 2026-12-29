@@ -123,7 +123,8 @@ pub(super) fn authenticate(mut socket: &TcpStream, key: [u8; KEY_LEN]) -> io::Re
     socket.set_read_timeout(Some(TIMEOUT))?;
     let mut received = [0; KEY_LEN];
     socket.read_exact(&mut received)?;
-    if received != key {
+    // every byte is looked at, so how long it takes says nothing about the key
+    if received.iter().zip(&key).fold(0, |all, (a, b)| all | (a ^ b)) != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
     socket.set_read_timeout(None)?;
