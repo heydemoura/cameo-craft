@@ -455,7 +455,7 @@ pub(super) fn photo_grid() -> Vec<u8> {
 pub fn write_pdf_opts(doc: &Doc, marks: &RegMarks, w_mm: f64, h_mm: f64, path: &std::path::Path, print_cut_lines: bool) -> Result<(), String> {
     check_artwork(doc, marks, w_mm, h_mm, print_cut_lines)?;
     let bytes = sheet_pdf(doc, marks, w_mm, h_mm, print_cut_lines);
-    std::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", path.display()))
+    crate::sys::fs::write(path, bytes).map_err(|e| format!("writing {}: {e}", crate::sys::shown(path)))
 }
 
 /// Mat height in PDF points (for the y-flip closure).

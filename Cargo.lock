@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "cameo-craft"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -846,12 +846,16 @@ dependencies = [
  "flate2",
  "getrandom 0.4.4",
  "harfrust 0.13.3",
+ "js-sys",
  "postcard",
  "serde",
  "serde_json",
  "tar",
  "tempfile",
  "tokio",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
  "winit",
  "zip",
 ]
@@ -874,14 +878,26 @@ dependencies = [
 name = "cameo5a"
 version = "0.1.0"
 dependencies = [
+ "aes",
  "anyhow",
  "btleplug",
  "clap",
+ "dbus",
  "futures",
+ "getrandom 0.4.4",
+ "js-sys",
+ "libc",
  "nusb",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-io-bluetooth",
  "tokio",
  "usvg",
  "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5299,6 +5315,18 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-core-graphics",
+]
+
+[[package]]
+name = "objc2-io-bluetooth"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "558b52e7b77f6a68e1e2cc700ff2266779ede47bacb260a33d363b9a623cc761"
+dependencies = [
+ "libc",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

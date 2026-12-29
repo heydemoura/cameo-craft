@@ -29,11 +29,13 @@ impl PendingImport {
         let format = if dxf { "DXF" } else { "SVG" };
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| format.into());
         if !dxf {
-            let drawing = cameo5a::svg::inspect(path, 0.05).map_err(|err| format!("Couldn’t open the SVG. {err:#}"))?;
+            let drawing = crate::sys::fs::read(path).map_err(anyhow::Error::from)
+                .and_then(|data| cameo5a::svg::inspect_data(data, 0.05))
+                .map_err(|err| format!("Couldn’t open the SVG. {err:#}"))?;
             return Ok(Self { name, format, drawing, unitless: None });
         }
         let read = || {
-            let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+            let bytes = crate::sys::fs::read(path).map_err(|err| err.to_string())?;
             crate::dxf::inspect(&bytes, None).map(|drawing| (drawing, bytes))
         };
         let (drawing, bytes) = read().map_err(|err| format!("Couldn’t open the DXF. {err}"))?;
@@ -300,7 +302,7 @@ fn write_path<'a>(
 impl Studio {
     pub(super) fn save_svg(&mut self, path: std::path::PathBuf) {
         let result = export(&self.doc, self.paper.area()).and_then(|(svg, changes)| {
-            craft::atomic::atomic_write(&path, svg.as_bytes()).map_err(|error| error.to_string())?;
+            crate::sys::atomic::atomic_write(&path, svg.as_bytes()).map_err(|error| error.to_string())?;
             Ok(changes)
         });
         self.note = match result {

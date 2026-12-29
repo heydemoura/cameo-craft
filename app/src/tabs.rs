@@ -172,7 +172,7 @@ impl Tabs {
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    let full = |path: &Path| path.canonicalize().or_else(|_| std::path::absolute(path)).unwrap_or_else(|_| path.to_owned());
+    let full = |path: &Path| path.canonicalize().or_else(|_| crate::sys::absolute(path)).unwrap_or_else(|_| path.to_owned());
     a == b || full(a) == full(b)
 }
 
@@ -380,6 +380,12 @@ impl Studio {
             }
         }
         true
+    }
+
+    /// Whether any open design has changes a save would keep.
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn any_unsaved(&self) -> bool {
+        self.modified() || self.tabs.list.iter().any(|tab| tab.parked.is_some() && tab.face.modified)
     }
 
     /// Designs off screen still write their drafts and answer their agents.

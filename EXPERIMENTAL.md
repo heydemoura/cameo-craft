@@ -1,12 +1,13 @@
 # Cameo Craft experimental features
 
-24 checks still need manual testing. Open **Help → Experimental features** in Design or Cut Preview.
+25 checks still need manual testing. Open **Help → Experimental features** in Design or Cut Preview.
 
 Record the build, operating system, equipment, steps, expected and observed results, and measurements. Use copies of projects and scrap material. A local check does not change release status or unlock output.
 
 ## Cutters
 
 - [ ] **CAMEO 2 USB** (`usb`) — Measure a supervised 10 mm test square. Check interruption and reconnect. Stop sending can leave buffered motion. Use the touchscreen to stop the blade.
+- [ ] **Cricut Maker 3** (`cricut`) — Connect and read the status with no mat loaded. Then draw a 10 mm square with a pen on scrap and measure its size and position. Cut only after the pen lands where the preview shows it. Check Stop with a pen fitted.
 - [ ] **Alpha 12 × 24 in mat** (`long-mat`) — The cutter’s size reply is unverified. Compare 12 × 12 and 12 × 24 mat reports with the same tools. Check that a mismatched reply is rejected before enabling automatic detection.
 - [ ] **Sketch · Tool 2** (`pen`) — Sending stays blocked. Compare empty and fitted holder 2 reports. Verify pen identification, wrong-tool rejection and pen-only paths separately before considering mixed jobs.
 - [ ] **Mat photo reference** (`12`) — Cutting stays disabled. Compare the calibrated photo with a measured grid at all four corners and the centre. Record all five errors. The maximum allowed is 1.0 mm.

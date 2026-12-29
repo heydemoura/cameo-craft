@@ -11,13 +11,13 @@
 //! v7 follows layers with an optional mat photo and ordered laser operations.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
+use crate::sys::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use craft::platform::watch::FileStamp;
+use crate::sys::FileStamp;
 use craft::trace::Raster;
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use serde::{Deserialize, Serialize};
@@ -302,7 +302,7 @@ pub fn write_checked(
     }
     // Recheck immediately before replacement too. Another window may have
     // saved the same project while this one was compressing its images.
-    craft::atomic::atomic_write_checked(path, |file| {
+    crate::sys::atomic::atomic_write_checked(path, |file| {
         file.write_all(MAGIC)?;
         file.write_all(&[version])?;
         let mut stream = GzEncoder::new(file, Compression::fast());

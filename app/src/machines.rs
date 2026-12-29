@@ -7,6 +7,9 @@ use craft::ui::display::{Elide, Shade};
 use craft::ui::list::{List, ListRow};
 use machine::{Scan, Target};
 use crate::materials::{Preset, Profile};
+use cameo5a::cricut::{self, Tool as CricutTool};
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::text::TextField;
 use std::borrow::Cow;
 use std::sync::mpsc;
 
@@ -22,6 +25,8 @@ pub(super) struct Setup {
     pub overlap: bool,
     pub heat_transfer: bool,
     pub mirror: bool,
+    /// Draw with a pen. Cricut only.
+    pub pen: bool,
 }
 
 impl Default for Setup {
@@ -30,7 +35,7 @@ impl Default for Setup {
         Self {
             mat: JobMat::M12x12, material: 0, depth: m.depth.into(), force: m.force.into(),
             speed: m.speed.into(), accel: 3.0, passes: m.passes.into(), overlap: true,
-            heat_transfer: false, mirror: false,
+            heat_transfer: false, mirror: false, pen: false,
         }
     }
 }
@@ -41,6 +46,8 @@ pub(super) struct Machine {
     pub setup: Setup,
     pub preset: Option<Preset>,
     pub offline_profile: Profile,
+    /// This connection opened with a machine key, so it can carry a job. Cricut only.
+    pub keyed: bool,
     pub link: Option<Link>,
     pub conn: Conn,
     pub status: Option<Status>,
@@ -53,13 +60,17 @@ impl Machine {
             setup.speed = setup.speed.min(10.);
             setup.force = setup.force.min(33.);
         }
+        if matches!(target, Some(Target::Cricut(_))) {
+            setup.force = crate::materials::cricut_force(setup.material);
+        }
         Self { target, found: true, setup, link: None, conn: Conn::Off, status: None, problem: None,
-            preset: None, offline_profile: Profile::AlphaAutoBlade }
+            preset: None, offline_profile: Profile::AlphaAutoBlade, keyed: false }
     }
 
     pub fn profile(&self) -> Option<Profile> {
         match (&self.target, &self.conn) {
             (Some(Target::Usb(_)), _) => Some(Profile::Cameo2Manual),
+            (Some(Target::Cricut(_)), _) => Some(if self.setup.pen { Profile::CricutPen } else { Profile::CricutBlade }),
             (Some(Target::Bluetooth(_)), Conn::On { model, .. }) =>
                 supports_registration(model).then_some(Profile::AlphaAutoBlade),
             (Some(Target::Bluetooth(d)), _) =>
@@ -72,11 +83,37 @@ impl Machine {
     pub fn set_offline_profile(&mut self, profile: Profile) {
         self.offline_profile = profile;
         self.setup = Setup { mat: self.setup.mat, ..Setup::default() };
+        if self.cricut() {
+            self.setup.pen = profile == Profile::CricutPen;
+            self.setup.force = crate::materials::cricut_force(self.setup.material);
+        }
         self.preset = None;
     }
 
     pub fn usb(&self) -> bool {
         self.target.as_ref().is_some_and(Target::is_usb)
+    }
+
+    pub fn cricut(&self) -> bool {
+        matches!(self.profile(), Some(Profile::CricutBlade | Profile::CricutPen))
+    }
+
+    /// Nothing on these machines tells the app which tool is fitted.
+    pub fn manual(&self) -> bool {
+        self.usb() || self.cricut()
+    }
+
+    pub fn mat_area(&self) -> (f64, f64) {
+        if self.cricut() { cricut::area_mm(self.setup.mat) } else { self.setup.mat.area_mm() }
+    }
+
+    pub fn cricut_options(&self, setup: Setup) -> cricut::Options {
+        cricut::Options {
+            mat: setup.mat,
+            tool: if setup.pen { CricutTool::Pen } else { CricutTool::Blade },
+            force: setup.force.round() as u8,
+            overlap: if setup.overlap && !setup.pen { 1.0 } else { 0.0 },
+        }
     }
 
     pub fn target_key(&self) -> Option<(bool, &str)> {
@@ -87,12 +124,15 @@ impl Machine {
         match &self.target {
             Some(Target::Usb(d)) => format!("CAMEO 2 · {}", d.label.split(" · ").next().unwrap_or("USB")),
             Some(Target::Bluetooth(d)) => {
+                // A browser's id is random. The name is what the user just picked.
+                if cfg!(target_arch = "wasm32") { return d.name.clone(); }
                 let tag = &d.id[d.id.char_indices().rev().nth(4).map_or(0, |(i, _)| i)..];
                 let label = if matches!(self.conn, Conn::On { .. }) || d.name.eq_ignore_ascii_case("CAMEO 5 ALPHA") {
                     "CAMEO 5 Alpha"
                 } else { "CAMEO" };
                 format!("{label} · BLE {tag}")
             }
+            Some(Target::Cricut(d)) => d.name.clone(),
             None => "No machine selected".into(),
         }
     }
@@ -100,7 +140,9 @@ impl Machine {
     pub fn detail(&self) -> String {
         match &self.target {
             Some(Target::Usb(d)) => d.label.clone(),
+            Some(Target::Bluetooth(_)) if cfg!(target_arch = "wasm32") => "Bluetooth".into(),
             Some(Target::Bluetooth(d)) => format!("Bluetooth · {}", d.id),
+            Some(Target::Cricut(d)) => format!("Bluetooth · {}", d.id),
             None => String::new(),
         }
     }
@@ -138,6 +180,10 @@ pub(super) struct Machines {
     searched: bool,
     warnings: Vec<String>,
     auto: bool,
+    key_draft: Option<String>,
+    key_problem: Option<String>,
+    /// Read from disk once, then after every change.
+    key_saved: Option<bool>,
 }
 
 impl Default for Machines {
@@ -145,6 +191,7 @@ impl Default for Machines {
         Self {
             items: vec![Machine::new(None, Setup::default())], selected: 0,
             scan: None, searched: false, warnings: vec![], auto: false,
+            key_draft: None, key_problem: None, key_saved: None,
         }
     }
 }
@@ -152,6 +199,16 @@ impl Default for Machines {
 impl Machines {
     pub fn active(&self) -> &Machine { &self.items[self.selected] }
     pub fn active_mut(&mut self) -> &mut Machine { &mut self.items[self.selected] }
+
+    fn has_key(&mut self) -> bool {
+        let ready = self.key_ready();
+        *self.key_saved.insert(ready)
+    }
+
+    /// A damaged key counts as none, so the panel asks for it again.
+    pub fn key_ready(&self) -> bool {
+        self.key_saved.unwrap_or_else(|| machine::cricut_key().is_some_and(|key| key.is_ok()))
+    }
 
     pub fn clear_mirror(&mut self) {
         for machine in &mut self.items {
@@ -174,7 +231,8 @@ impl Machines {
         self.searched = true;
         for item in &mut self.items[1..] {
             // Connected cutters may stop advertising.
-            item.found = item.conn != Conn::Off;
+            // A browser keeps its permission for every cutter picked before.
+            item.found = item.conn != Conn::Off || cfg!(target_arch = "wasm32");
         }
         for device in scan.devices {
             if let Some(slot) = self.items.iter_mut().find(|m| m.target.as_ref().is_some_and(|d| d.same_device(&device))) {
@@ -208,10 +266,15 @@ impl Studio {
     pub(super) fn machine_mut(&mut self) -> &mut Machine { self.machines.active_mut() }
 
     pub(super) fn find_machines(&mut self, ctx: &egui::Context, auto: bool) {
+        self.search(ctx, auto, false);
+    }
+
+    fn search(&mut self, ctx: &egui::Context, auto: bool, all: bool) {
         if self.cutting || self.machines.working() { return; }
-        self.machines.auto = auto;
+        // In a browser the search is a choice already.
+        self.machines.auto = auto || cfg!(target_arch = "wasm32");
         self.machines.warnings.clear();
-        self.machines.scan = Some(machine::discover(ctx.clone()));
+        self.machines.scan = Some(machine::discover(ctx.clone(), all));
     }
 
     fn select_machine(&mut self, index: usize) {
@@ -230,9 +293,11 @@ impl Studio {
 
     fn connect_machine(&mut self, ctx: &egui::Context) {
         if self.cutting || !self.machines.can_connect() { return; }
+        let keyed = self.machines.key_ready();
         let m = self.machine_mut();
         let Some(target) = m.target.clone() else { return };
         m.problem = None;
+        m.keyed = keyed;
         m.conn = Conn::Connecting;
         m.link = Some(Link::spawn(ctx.clone(), target));
         self.note = format!("Connecting to {}…", self.machine().name());
@@ -249,9 +314,16 @@ impl Studio {
             };
             if let Some(scan) = scan {
                 self.machines.scan = None;
+                let picked = scan.devices.first().filter(|_| cfg!(target_arch = "wasm32")).cloned();
                 self.machines.merge(scan);
                 let auto = std::mem::take(&mut self.machines.auto);
-                if self.machines.selected == 0 && self.machines.items.len() == 2 {
+                if let Some(picked) = picked {
+                    let at = self.machines.items.iter().position(|m| m.target.as_ref().is_some_and(|d| d.same_device(&picked)));
+                    if let Some(at) = at { self.select_machine(at); }
+                    self.connect_machine(ctx);
+                } else if cfg!(target_arch = "wasm32") {
+                    // Closing the browser's list changes nothing.
+                } else if self.machines.selected == 0 && self.machines.items.len() == 2 {
                     self.select_machine(1);
                     if auto { self.connect_machine(ctx); }
                 } else if auto {
@@ -289,12 +361,14 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     let searching = s.machines.scan.is_some();
     let empty = s.machines.len() == 0;
     if empty {
-        let help = if searching {
+        let help = if cfg!(target_arch = "wasm32") {
+            "Turn on Bluetooth on a CAMEO 5 Alpha and disconnect it from other apps. Then find it here and pick it in the browser’s list. This works in Chrome and Edge. A CAMEO 2 or a Cricut needs the desktop app."
+        } else if searching {
             "Looking for USB and Bluetooth cutters…"
         } else if s.machines.searched {
-            "No cutters found. Check power, USB or Bluetooth and search again."
+            "No cutters found. Check power, USB or Bluetooth and search again. Pair a Cricut in your computer's Bluetooth settings first."
         } else {
-            "Plug in a CAMEO 2 by USB or turn on Bluetooth on a CAMEO 5 Alpha."
+            "Plug in a CAMEO 2 by USB or turn on Bluetooth on a CAMEO 5 Alpha. Pair a Cricut Maker 3 in your computer's Bluetooth settings first."
         };
         Text::new(help).show(ui);
     } else {
@@ -326,10 +400,12 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
     if let Some(target) = &s.machine().target {
         let m = s.machine();
         let details = match &m.conn {
+            _ if m.cricut() => m.profile().map_or("", Profile::label).to_owned(),
             Conn::On { model, holders } if !m.usb() => format!("{model} · {}", machine::holder_name(holders)),
             Conn::On { model, .. } => format!("{model} · Manual blade"),
             _ => match target {
                 Target::Bluetooth(d) => d.name.clone(),
+                Target::Cricut(d) => d.name.clone(),
                 Target::Usb(_) => "CAMEO 2 · Manual blade".into(),
             },
         };
@@ -339,6 +415,7 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
             Notice::new(Tone::Warn, "Physical cutting with Cameo Craft still needs verification.")
                 .title(crate::experimental::USB.title()).show(ui);
         }
+        if m.cricut() { cricut_panel(ui, s); }
     } else if !empty {
         Text::new("Select the cutter you want to use.").show(ui);
     }
@@ -361,16 +438,72 @@ pub(super) fn panel(ui: &mut Ui, s: &mut Studio) {
                 s.connect_machine(ui.ctx());
             }
         }
-        let label = if searching { "Searching…" } else if empty { "Find machines" } else { "Refresh" };
+        let label = if searching { "Searching…" } else if empty { if cfg!(target_arch = "wasm32") { "Find a cutter…" } else { "Find machines" } } else if cfg!(target_arch = "wasm32") { "Find another…" } else { "Refresh" };
         if Button::new(label).variant(if empty { Variant::PRIMARY } else { Variant::SECONDARY })
             .enabled(!s.machines.working() && !s.cutting)
             .show(ui).clicked()
         {
             s.find_machines(ui.ctx(), false);
         }
+        // For a renamed cutter, which the browser's short list leaves out.
+        if cfg!(target_arch = "wasm32") && s.machines.searched
+            && Button::new("Show all devices…").enabled(!s.machines.working() && !s.cutting).show(ui).clicked()
+        {
+            s.search(ui.ctx(), false, true);
+        }
     });
     for warning in &s.machines.warnings {
         Text::new(warning.clone()).shade(Shade::Muted).show(ui);
+    }
+}
+
+/// Nothing in the app contains the machine key, so say what works without it.
+fn cricut_panel(ui: &mut Ui, s: &mut Studio) {
+    Notice::new(Tone::Warn, "Built from tests on an original Maker. No Maker 3 has confirmed it yet.")
+        .title(crate::experimental::CRICUT.title()).show(ui);
+    let saved = s.machines.has_key();
+    if !saved {
+        Text::new("Cricut machines only draw and cut for an app that has their machine key. Without it you can connect and read the status.").show(ui);
+    }
+    if s.machines.key_draft.is_none() {
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if Button::new(if saved { "Replace machine key" } else { "Add machine key" }).enabled(!s.cutting).show(ui).clicked() {
+                s.machines.key_draft = Some(String::new());
+            }
+            if saved && Button::new("Remove key").enabled(!s.cutting).show(ui).clicked() {
+                s.machines.key_problem = machine::forget_cricut_key().err().map(|e| format!("{e:#}"));
+                s.machines.key_saved = None;
+            }
+        });
+    } else {
+        let draft = s.machines.key_draft.as_mut().expect("checked above");
+        FieldGroup::new("Machine key").show(ui, |ui, _| {
+            Field::new("Machine key").show(ui, |ui, _| { TextField::new("Machine key", Bind::bound(draft)).show(ui); });
+        });
+        let draft = draft.clone();
+        Row::new().wrap(true).show(ui, |ui, _| {
+            if Button::new("Save key").variant(Variant::PRIMARY).enabled(!draft.trim().is_empty()).show(ui).clicked() {
+                match cricut::Key::parse(&draft).and_then(|key| machine::save_cricut_key(&key)) {
+                    Ok(()) => {
+                        s.machines.key_draft = None;
+                        s.machines.key_problem = None;
+                        s.machines.key_saved = None;
+                        // The key is only used while connecting.
+                        if matches!(s.machine().conn, Conn::On { .. }) {
+                            s.note = "Key saved. Disconnect and connect again to use it.".into();
+                        }
+                    }
+                    Err(e) => s.machines.key_problem = Some(format!("{e:#}")),
+                }
+            }
+            if Button::new("Cancel").show(ui).clicked() {
+                s.machines.key_draft = None;
+                s.machines.key_problem = None;
+            }
+        });
+    }
+    if let Some(problem) = &s.machines.key_problem {
+        Notice::new(Tone::Bad, problem.clone()).announce(Politeness::Assertive).show(ui);
     }
 }
 
@@ -386,6 +519,81 @@ mod tests {
 
     fn alpha(id: &str) -> Target {
         Target::Bluetooth(ble::Device { id: id.into(), name: "CAMEO 5 Alpha".into() })
+    }
+
+    fn maker(id: &str) -> Target {
+        Target::Cricut(cricut::Device { id: id.into(), name: "Cricut Maker 3".into() })
+    }
+
+    fn maker_ready() -> Studio {
+        let mut s = Studio::new();
+        s.machines.merge(scan(vec![maker("AA:BB:CC:DD:EE:FF"), alpha("2")]));
+        s.select_machine(1);
+        s.machine_mut().conn = Conn::On { model: "Cricut Maker 3".into(), holders: vec![] };
+        s.machine_mut().status = Some(Status::Ready);
+        s.machines.key_saved = Some(true);
+        s.machine_mut().keyed = true;
+        s
+    }
+
+    #[test]
+    fn a_maker_gets_its_own_area_pressure_and_job() {
+        let mut s = maker_ready();
+        assert_eq!(s.mat_area(), (292.1, 292.1));
+        assert_eq!(s.machine().setup.force, 16.);
+        assert_eq!(s.machine().profile(), Some(Profile::CricutBlade));
+        let Ok(Cmd::Cricut { options, contours }) = s.prepare(Job::Test) else { panic!("expected a Maker job") };
+        assert!(!contours.is_empty());
+        assert_eq!((options.tool, options.force, options.overlap), (CricutTool::Blade, 16, 1.0));
+        s.machine_mut().setup.pen = true;
+        assert_eq!(s.machine().profile(), Some(Profile::CricutPen));
+        let Ok(Cmd::Cricut { options, .. }) = s.prepare(Job::Test) else { panic!() };
+        assert_eq!((options.tool, options.overlap), (CricutTool::Pen, 0.0));
+        s.select_machine(2);
+        assert_eq!(s.mat_area(), JobMat::M12x12.area_mm());
+        assert_ne!(s.machine().setup.force, 16.);
+    }
+
+    #[test]
+    fn a_maker_refuses_marks_a_missing_key_and_a_missing_mat() {
+        let mut s = maker_ready();
+        s.machines.key_saved = Some(false);
+        assert!(s.prepare(Job::Test).err().unwrap().contains("machine key"));
+        s.machines.key_saved = Some(true);
+        s.machine_mut().keyed = false;
+        assert!(s.prepare(Job::Test).err().unwrap().contains("connect again"));
+        s.machine_mut().keyed = true;
+        s.marks.enabled = true;
+        assert!(s.prepare(Job::Design).is_err() && s.prepare(Job::ReadMarks).is_err());
+        s.marks.enabled = false;
+        for status in [Some(Status::NoMat), Some(Status::Busy), Some(Status::Unknown(1)), None] {
+            s.machine_mut().status = status;
+            assert!(s.prepare(Job::Test).is_err());
+        }
+    }
+
+    #[test]
+    fn a_maker_job_needs_the_tool_check_and_changing_tools_cancels_it() {
+        let mut s = maker_ready();
+        let (link, mut commands, _) = machine::test_link();
+        s.machine_mut().link = Some(link);
+        s.start(Job::Test);
+        assert!(!s.cutting && commands.try_recv().is_err());
+        s.review_job(Job::Test);
+        s.checked_setup = true;
+        s.machine_mut().setup.pen = true;
+        s.invalidate_confirmation();
+        assert!(s.confirm.is_none(), "a different tool needs a new review");
+        s.checked_setup = true;
+        s.start(Job::Test);
+        assert!(s.cutting && matches!(commands.try_recv(), Ok(Cmd::Cricut { .. })));
+    }
+
+    #[test]
+    fn the_same_address_on_another_kind_of_machine_is_another_machine() {
+        let mut s = Studio::new();
+        s.machines.merge(scan(vec![maker("2"), alpha("2"), wired("2")]));
+        assert_eq!(s.machines.len(), 3);
     }
 
     fn scan(devices: Vec<Target>) -> Scan {

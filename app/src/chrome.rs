@@ -44,20 +44,26 @@ pub(super) fn register_icons() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, CommandSet)]
 #[command(prefix = "cameo")]
+// Browsers keep some shortcuts for their own windows and tabs.
 pub(super) enum Action {
-    #[command(label = "New", icon = "new_file", default = "Cmd+N")]
+    #[command(label = "New", icon = "new_file")]
+    #[cfg_attr(not(target_arch = "wasm32"), command(default = "Cmd+N"))]
     New,
-    #[command(label = "New window", icon = "app_window", default = "Cmd+Shift+N")]
+    #[command(label = "New window", icon = "app_window")]
+    #[cfg_attr(not(target_arch = "wasm32"), command(default = "Cmd+Shift+N"))]
     NewWindow,
     #[command(label = "Open…", icon = "folder_open", default = "Cmd+O")]
     Open,
     #[command(label = "Start page", icon = "home")]
     Start,
-    #[command(label = "Close tab", default = "Cmd+W")]
+    #[command(label = "Close tab")]
+    #[cfg_attr(not(target_arch = "wasm32"), command(default = "Cmd+W"))]
     CloseTab,
-    #[command(label = "Next tab", default = "Ctrl+Tab")]
+    #[command(label = "Next tab")]
+    #[cfg_attr(not(target_arch = "wasm32"), command(default = "Ctrl+Tab"))]
     NextTab,
-    #[command(label = "Previous tab", default = "Ctrl+Shift+Tab")]
+    #[command(label = "Previous tab")]
+    #[cfg_attr(not(target_arch = "wasm32"), command(default = "Ctrl+Shift+Tab"))]
     PreviousTab,
     #[command(label = "Recover drafts…")]
     RecoverDrafts,
@@ -382,7 +388,7 @@ pub(super) fn title_bar(ui: &mut Ui, s: &mut Studio) {
     let mut events = vec![];
     let faces = s.tab_faces();
     let tabs: Vec<_> = faces.iter().map(|(id, face)| {
-        let place = face.path.as_ref().map_or_else(|| "Not saved yet".to_owned(), |path| path.display().to_string());
+        let place = face.path.as_ref().map_or_else(|| "Not saved yet".to_owned(), |path| crate::sys::shown(path));
         DocumentTab::new(*id, face.name.clone()).modified(face.modified).closable(true).tooltip(place)
     }).collect();
     let width = ui.available_width();

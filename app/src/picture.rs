@@ -50,7 +50,7 @@ impl PictureSpec {
 
 /// Reads a PNG, JPEG, GIF, WebP… at 150 dpi (a picture with no size of its own).
 pub fn load_image(path: &Path) -> Result<Placed> {
-    let bytes = std::fs::read(path)?;
+    let bytes = crate::sys::fs::read(path)?;
     let raster = Raster::decode_to_fit(&bytes).map_err(|e| anyhow!("{e}"))?;
     let k = MM_PER_INCH / 150.0;
     let size_mm = (raster.width as f64 * k, raster.height as f64 * k);
@@ -59,7 +59,7 @@ pub fn load_image(path: &Path) -> Result<Placed> {
 
 /// Draws each page of a PDF (up to [`MAX_PAGES`]) at its own paper size.
 pub fn load_pdf(path: &Path) -> Result<Vec<Placed>> {
-    let bytes = std::fs::read(path)?;
+    let bytes = crate::sys::fs::read(path)?;
     let name = file_name(path);
     let pages = pdf_pages(bytes)?;
     let many = pages.len() > 1;

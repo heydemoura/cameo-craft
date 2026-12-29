@@ -1,6 +1,7 @@
 //! One source for experimental labels, the Help list and the offline checklist.
 //! Adding an item here puts it in every list. An entry never grants device access.
 use craft::egui::{Ui, vec2};
+#[cfg(not(target_arch = "wasm32"))]
 use craft::platform::clipboard::{Clipboard, SystemClipboard, Written};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, Gap, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
@@ -59,6 +60,8 @@ experiments! {
         "Check fill holes, transparency, scan interval and overscan. Measure banding and kerf on approved scrap. Use the simulator for dense USB jobs.";
     USB: Cutters, "usb", "CAMEO 2 USB",
         "Measure a supervised 10 mm test square. Check interruption and reconnect. Stop sending can leave buffered motion. Use the touchscreen to stop the blade.";
+    CRICUT: Cutters, "cricut", "Cricut Maker 3",
+        "Connect and read the status with no mat loaded. Then draw a 10 mm square with a pen on scrap and measure its size and position. Cut only after the pen lands where the preview shows it. Check Stop with a pen fitted.";
     LONG_MAT: Cutters, "long-mat", "Alpha 12 × 24 in mat",
         "The cutter’s size reply is unverified. Compare 12 × 12 and 12 × 24 mat reports with the same tools. Check that a mismatched reply is rejected before enabling automatic detection.";
     PEN: Cutters, "pen", "Sketch · Tool 2",
@@ -128,6 +131,7 @@ pub(super) fn checklist() -> String {
 pub(super) struct Browser {
     pub(super) open: bool,
     area: Area,
+    #[cfg(not(target_arch = "wasm32"))]
     clipboard: Option<Clipboard>,
     copied: Option<bool>,
 }
@@ -185,8 +189,16 @@ impl Browser {
             .picked;
         if picked == Some(0) {
             // Keep ownership of the desktop clipboard even after closing the list.
-            let clipboard = self.clipboard.get_or_insert_with(|| Clipboard::new(SystemClipboard::new()));
-            self.copied = Some(matches!(clipboard.write_text(&checklist()), Ok(Written::Written)));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let clipboard = self.clipboard.get_or_insert_with(|| Clipboard::new(SystemClipboard::new()));
+                self.copied = Some(matches!(clipboard.write_text(&checklist()), Ok(Written::Written)));
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                ui.ctx().copy_text(checklist());
+                self.copied = Some(true);
+            }
             ui.ctx().request_repaint();
         }
         if !self.open {

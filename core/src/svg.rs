@@ -55,6 +55,11 @@ pub struct Import {
 
 pub fn inspect(path: &std::path::Path, tolerance_mm: f64) -> Result<Import> {
     let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    inspect_data(data, tolerance_mm)
+}
+
+/// `inspect` for a drawing already in memory, plain or gzipped.
+pub fn inspect_data(data: Vec<u8>, tolerance_mm: f64) -> Result<Import> {
     let data = if data.starts_with(&[0x1f, 0x8b]) { usvg::decompress_svgz(&data)? } else { data };
     inspect_xml(std::str::from_utf8(&data).context("SVG text is not UTF-8")?, tolerance_mm)
 }

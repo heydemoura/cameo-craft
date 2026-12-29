@@ -1,6 +1,10 @@
 //! CAMEO 2 over USB. Use one blocking worker per connected cutter.
 //! This single-carriage firmware has no verified host-side emergency stop.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod bulk;
+#[cfg(target_arch = "wasm32")]
+#[path = "usb/bulk_web.rs"]
 mod bulk;
 mod gpgl;
 #[cfg(test)]
